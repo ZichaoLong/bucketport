@@ -37,6 +37,8 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          python tests/terminal_windows.py ./bin/bucketport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./bin/bucketport.exe install --user
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:Path = "$HOME/.local/bin;$env:Path"
