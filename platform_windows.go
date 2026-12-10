@@ -67,10 +67,6 @@ func allocationInfo(string) (uint64, *uint64) { return 4096, nil }
 // Windows does not support fsync on a directory handle.
 func syncDownloadDir(*os.Root) error { return nil }
 
-func downloadBirth(f *os.File, _ os.FileInfo) int64 {
-	var id windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &id); err != nil {
-		return 0
-	}
-	return id.CreationTime.Nanoseconds()
-}
+// NTFS can inherit a recently deleted name's creation time on rename.
+// Use the volume and file index from fileIdentity plus the content checkpoint.
+func downloadBirth(*os.File, os.FileInfo) int64 { return 0 }
