@@ -42,6 +42,8 @@ type manifest struct {
 	Shards      []shard         `json:"shards"`
 }
 type archiveState struct {
+	Revision             *int64 `json:",omitempty"`
+	Publishing           bool   `json:",omitempty"`
 	Snapshot, Generation string
 	Parent               string
 	Uploads              map[int]string
@@ -245,21 +247,6 @@ func (c *Client) streamUpload(p, id string, r io.Reader, estimate int64) (shard,
 	result.ObjectVersion = obj.Version
 	return result, nil
 }
-func (c *Client) writeBytes(p string, b []byte, ow bool) error {
-	sha := hashString(b)
-	_, e := c.send(Request{Op: "put", Path: p, Archive: path.Base(p) == "manifest.json", SHA: sha, MD5: md5String(b), Overwrite: ow}, bytes.NewReader(b), int64(len(b)))
-	if e != nil {
-		return e
-	}
-	s, e := c.stat(p)
-	if e != nil {
-		return e
-	}
-	if !verified(s, sha, int64(len(b))) {
-		return fail("metadata object verification failed")
-	}
-	return nil
-}
 func (c *Client) readObject(p string, obj Info, w io.Writer) error {
 	return c.readInterval(p, obj, 0, obj.Size, w)
 }
@@ -290,17 +277,7 @@ func (c *Client) readManifest(p string) (manifest, error) {
 	if e != nil {
 		return m, e
 	}
-	if obj.Size > 128<<20 {
-		return m, fail("manifest exceeds 128 MiB")
-	}
-	var b bytes.Buffer
-	if e = c.readObject(p, obj, &b); e != nil {
-		return m, e
-	}
-	if obj.SHA != "" && obj.SHA != hashString(b.Bytes()) {
-		return m, fail("manifest digest mismatch")
-	}
-	if e = json.Unmarshal(b.Bytes(), &m); e != nil {
+	if e = c.archiveJSON(p, obj, 128<<20, &m); e != nil {
 		return m, e
 	}
 	return m, m.validate()
@@ -367,15 +344,7 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 		return nil, e
 	}
 	snap := hashString(data)
-	manifestPath := path.Join(p, "manifest.json")
-	currentManifest := func() (manifest, error) {
-		old, err := c.readManifest(manifestPath)
-		if isCode(err, "not_found") {
-			return manifest{}, nil
-		}
-		return old, err
-	}
-	old, e := currentManifest()
+	old, e := c.publication(p)
 	if e != nil {
 		return nil, e
 	}
@@ -396,11 +365,21 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 		return nil, fail("archive source or shard grouping changed; use archive-abort with the original paths")
 	}
 	m.Generation = state.Generation
-	checkParent := func(old manifest) error {
+	if state.Revision == nil {
+		n := old.revision + 1
+		if n > maxRevision {
+			return nil, fail("archive revision limit reached")
+		}
+		state.Revision = &n
+		if e = writeJSON(journal, state); e != nil {
+			return nil, e
+		}
+	}
+	checkParent := func(old publishedArchive) error {
 		if old.Generation == m.Generation {
 			return nil
 		}
-		if old.Generation != state.Parent {
+		if old.Generation != state.Parent || old.revision+1 != *state.Revision {
 			return fault("conflict", "another generation was published; local sources retained")
 		}
 		if old.Generation != "" && !o.b["overwrite"] {
@@ -410,6 +389,11 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 	}
 	if e = checkParent(old); e != nil {
 		return nil, e
+	}
+	if old.Generation != m.Generation {
+		if e = c.requireCreateOnly(p, state.Generation); e != nil {
+			return nil, e
+		}
 	}
 	for start := 0; start < len(m.Files); {
 		i := m.Files[start].Shard
@@ -522,22 +506,35 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 	if len(data) > 128<<20 {
 		return nil, fail("manifest exceeds 128 MiB; use smaller independent archives")
 	}
-	old, e = currentManifest()
+	old, e = c.publication(p)
 	if e != nil {
 		return nil, e
 	}
 	if e = checkParent(old); e != nil {
 		return nil, e
 	}
-	if old.Generation != m.Generation {
-		// Record exactly what is being replaced before switching the public manifest.
-		// An interruption leaves either the current (ineligible) generation or a retryable receipt.
+	manifestPath := generationManifest(p, m.Generation)
+	if old.Generation == m.Generation {
+		manifestPath = old.manifestKey
+	} else {
+		if e = c.createMetadata(manifestPath, data); e != nil {
+			return nil, e
+		}
 		if old.Generation != "" {
-			if e = c.markRetired(p, old); e != nil {
+			if e = c.markRetired(p, old.manifest); e != nil {
 				return nil, e
 			}
 		}
-		if e = c.writeBytes(manifestPath, data, old.Generation != ""); e != nil {
+		revision := archiveRevision{Version: revisionFormat, Revision: *state.Revision, Generation: m.Generation, Parent: state.Parent, ManifestSHA: hashString(data)}
+		record, er := json.Marshal(revision)
+		if er != nil {
+			return nil, er
+		}
+		state.Publishing = true
+		if e = writeJSON(journal, state); e != nil {
+			return nil, e
+		}
+		if e = c.createMetadata(revisionSlot(p, *state.Revision), record); e != nil {
 			return nil, e
 		}
 	}
@@ -573,8 +570,8 @@ func (c *Client) finishArchiveCleanup(root, p, journal, cleanup string) (any, er
 	if e := readJSON(cleanup, &record); e != nil {
 		return nil, e
 	}
-	manifestPath := path.Join(p, "manifest.json")
-	m, e := c.readManifest(manifestPath)
+	published, e := c.currentArchive(p)
+	m, manifestPath := published.manifest, published.manifestKey
 	if e != nil {
 		return nil, e
 	}
@@ -662,12 +659,38 @@ func (c *Client) abortArchive(local, p string) error {
 	if e = readJSON(journal, &s); e != nil {
 		return e
 	}
-	m, e := c.readManifest(path.Join(p, "manifest.json"))
-	if e != nil && !isCode(e, "not_found") {
+	m, e := c.publication(p)
+	if e != nil {
 		return e
 	}
 	if m.Generation == s.Generation {
 		return safeRemove(journal)
+	}
+	if s.Publishing && s.Revision != nil {
+		key := revisionSlot(p, *s.Revision)
+		i, err := c.stat(key)
+		if isCode(err, "not_found") {
+			// A delayed PUT might still be in flight. Claim its slot with a
+			// cancellation before removing any data that PUT could reference.
+			if err = c.requireCreateOnly(p, s.Generation); err != nil {
+				return err
+			}
+			b, _ := json.Marshal(archiveRevision{Version: revisionFormat, Revision: *s.Revision, Cancelled: s.Generation})
+			if err = c.createMetadata(key, b); err != nil && !isCode(err, "conflict") {
+				return err
+			}
+			i, err = c.stat(key)
+		}
+		if err != nil {
+			return err
+		}
+		r, err := c.readRevision(key, *s.Revision, i, nil)
+		if err != nil {
+			return err
+		}
+		if r.Generation == s.Generation {
+			return safeRemove(journal)
+		}
 	}
 	_, err := c.stat(path.Join(p, ".bucketport-archives", s.Generation, "retired.json"))
 	if err == nil {
@@ -689,6 +712,20 @@ func (c *Client) abortArchive(local, p string) error {
 			}
 		} else if !isCode(e, "not_found") {
 			return e
+		}
+	}
+	if s.Revision != nil {
+		if e = c.removeProbe(path.Join(p, ".bucketport-archives", s.Generation, "create-check"), []byte(s.Generation)); e != nil {
+			return e
+		}
+		key := generationManifest(p, s.Generation)
+		i, err := c.stat(key)
+		if err == nil {
+			if _, err = c.s.Call(Request{Op: "delete", Path: key, Expected: &i}); err != nil {
+				return err
+			}
+		} else if !isCode(err, "not_found") {
+			return err
 		}
 	}
 	return os.Remove(journal)

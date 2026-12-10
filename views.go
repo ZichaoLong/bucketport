@@ -23,7 +23,8 @@ func (c *Client) switchView(args []string) (any, error) {
 		if c.filesView != nil {
 			root = c.archiveRoot
 		}
-		m, e := c.readManifest(path.Join(root, "manifest.json"))
+		a, e := c.currentArchive(root)
+		m := a.manifest
 		if e != nil {
 			return nil, e
 		}
@@ -212,7 +213,8 @@ func (c *Client) inspectArchive(p string, o options) (any, bool, error) {
 		}
 	}
 	result := shardView{View: "shards", Manifest: "ok", Shards: []shardRow{}}
-	m, er := c.readManifest(path.Join(p, "manifest.json"))
+	a, er := c.currentArchive(p)
+	m := a.manifest
 	if er != nil {
 		result.Manifest = er.Error()
 	} else {
@@ -281,7 +283,8 @@ func (c *Client) archiveCommand(args []string, o options) (any, error) {
 	if len(args) != 2 {
 		return nil, fail("unexpected argument")
 	}
-	m, e := c.readManifest(path.Join(p, "manifest.json"))
+	a, e := c.currentArchive(p)
+	m := a.manifest
 	if e != nil {
 		return nil, e
 	}
@@ -289,7 +292,7 @@ func (c *Client) archiveCommand(args []string, o options) (any, error) {
 	case "verify":
 		return c.verifyArchive(p, m, o)
 	case "retire":
-		return c.retireGeneration(p, m, o)
+		return c.retireGeneration(p, a, o)
 	default:
 		sh, e := intOpt(o, "shard", 0, 1, len(m.Shards))
 		if e != nil {
@@ -327,16 +330,9 @@ func (c *Client) markRetired(p string, old manifest) error {
 		return e
 	}
 	key := path.Join(p, ".bucketport-archives", old.Generation, "retired.json")
-	e = c.writeBytes(key, b, false)
-	if isCode(e, "exists") {
-		i, er := c.stat(key)
-		if er == nil && verified(i, hashString(b), int64(len(b))) {
-			return nil
-		}
-	}
-	return e
+	return c.createMetadata(key, b)
 }
-func (c *Client) retireGeneration(p string, current manifest, o options) (any, error) {
+func (c *Client) retireGeneration(p string, current publishedArchive, o options) (any, error) {
 	if _, e := c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
 		return nil, e
 	}
@@ -344,27 +340,25 @@ func (c *Client) retireGeneration(p string, current manifest, o options) (any, e
 	if !validDigest(gen, 16) || gen == current.Generation {
 		return nil, fail("choose a retired generation")
 	}
-	liveKey := path.Join(p, "manifest.json")
-	blob, e := json.Marshal(current)
-	if e != nil {
-		return nil, e
-	}
-	live, e := c.stat(liveKey)
-	if e != nil {
-		return nil, e
-	}
-	if !verified(live, hashString(blob), int64(len(blob))) {
-		return nil, fail("current generation changed; rerun retirement")
-	}
 	checkLive := func() error {
-		info, err := c.stat(liveKey)
+		_, key, err := c.latestSlot(p)
 		if err != nil {
 			return err
 		}
-		if !live.same(info) || live.SHA != info.SHA {
+		if key != current.slot {
+			return fault("conflict", "current generation changed; rerun retirement")
+		}
+		info, err := c.stat(key)
+		if err != nil {
+			return err
+		}
+		if !info.same(current.identity) || info.SHA != current.identity.SHA {
 			return fault("conflict", "current generation changed; rerun retirement")
 		}
 		return nil
+	}
+	if e := checkLive(); e != nil {
+		return nil, e
 	}
 	dir := path.Join(p, ".bucketport-archives", gen)
 	receipt := path.Join(dir, "retired.json")
@@ -412,6 +406,25 @@ func (c *Client) retireGeneration(p string, current manifest, o options) (any, e
 				return nil, e
 			}
 		}
+	}
+	// The receipt remains until all generation-specific objects have been reclaimed.
+	inventory := generationManifest(p, gen)
+	if i, err := c.stat(inventory); err == nil {
+		if !verified(i, hashString(b), int64(len(b))) {
+			return nil, fail("retired inventory changed")
+		}
+		objects = append(objects, strings.TrimPrefix(inventory, p+"/"))
+		bytes += i.Size
+		if !o.b["dry-run"] {
+			if e = checkLive(); e != nil {
+				return nil, e
+			}
+			if _, e = c.s.Call(Request{Op: "delete", Path: inventory, Expected: &i}); e != nil {
+				return nil, e
+			}
+		}
+	} else if !isCode(err, "not_found") {
+		return nil, err
 	}
 	if !o.b["dry-run"] {
 		if e = checkLive(); e != nil {

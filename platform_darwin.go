@@ -23,3 +23,7 @@ func allocationInfo(dir string) (uint64, *uint64) {
 	n := uint64(st.Ffree)
 	return max(1, uint64(st.Bsize)), &n
 }
+
+func downloadBirth(_ *os.File, info os.FileInfo) int64 {
+	return info.Sys().(*syscall.Stat_t).Birthtimespec.Nano()
+}

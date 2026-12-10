@@ -109,6 +109,11 @@ func printHelp(w io.Writer, a []string) error {
 		slices.Sort(children)
 		fmt.Fprintln(w, strings.Join(children, "  "))
 	}
+	if sessionCommand(key) {
+		fmt.Fprintln(w, "  在启动命令或 shell 时选用 --host SSH_ALIAS 或 --profile ALIAS。")
+	} else if personalService(key) {
+		fmt.Fprintln(w, "  --user 可配合 --profile ALIAS 选择个人服务管理的空间。")
+	}
 	if d.flags != "" {
 		for _, f := range strings.Fields(d.flags) {
 			fmt.Fprintf(w, "  --%-16s %s\n", f, flagHints[f])
@@ -118,13 +123,34 @@ func printHelp(w io.Writer, a []string) error {
 	fmt.Fprintf(w, "  bucketport %s\n", d.example)
 	return nil
 }
-func validateFlags(a []string, o options) error {
+func sessionCommand(key string) bool {
+	return key == "shell" || slices.Contains(strings.Fields(fileCommands), key)
+}
+
+func personalService(key string) bool {
+	return key == "serve" || key == "service enable" || key == "service start" || key == "service restart"
+}
+
+func validateFlags(a []string, o options, topLevel bool) error {
 	key := docKey(a)
 	d, ok := commands[key]
 	if !ok {
 		return fail("unknown command %q", key)
 	}
-	allowed := strings.Fields(d.flags + " json host profile help version")
+	allowed := strings.Fields(d.flags + " json help version")
+	if topLevel && sessionCommand(key) {
+		allowed = append(allowed, "host", "profile")
+	} else if topLevel && personalService(key) && o.b["user"] && !o.b["system"] {
+		allowed = append(allowed, "profile")
+	}
+	for _, k := range []string{"host", "profile"} {
+		if v, ok := o.v[k]; ok && v == "" {
+			return fail("--%s requires a non-empty value", k)
+		}
+	}
+	if o.v["host"] != "" && o.v["profile"] != "" {
+		return fail("choose one of --host and --profile")
+	}
 	for f := range o.b {
 		if !slices.Contains(allowed, f) {
 			return fail("--%s does not apply to %s", f, key)

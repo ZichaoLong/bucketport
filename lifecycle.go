@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
@@ -21,6 +22,8 @@ import (
 const unitName = "bucketport.service"
 
 type installRecord struct {
+	Pending        *installRecord         `json:"pending,omitempty"`
+	AccountMarker  string                 `json:"account_marker,omitempty"`
 	Completions    map[string]string      `json:"completion_sha256,omitempty"`
 	Hooks          map[string]profileHook `json:"profile_hooks,omitempty"`
 	UID            string                 `json:"created_uid,omitempty"`
@@ -57,7 +60,7 @@ func managerReachable(system bool) bool {
 }
 func present(p string) bool { _, e := os.Lstat(p); return e == nil }
 func fileHash(p string) (string, error) {
-	f, e := os.Open(p)
+	f, e := openSource(p)
 	if e != nil {
 		return "", e
 	}
@@ -84,6 +87,9 @@ func install(system bool) error {
 		return rootRequired()
 	}
 	bin, unit, receipt := installPaths(system)
+	return installTo(system, bin, unit, receipt)
+}
+func installTo(system bool, bin, unit, receipt string) error {
 	unlock, e := fileLock(receipt + ".lock")
 	if e != nil {
 		return e
@@ -93,49 +99,6 @@ func install(system bool) error {
 	if e = readJSON(receipt, &r); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	if present(bin) {
-		actual, er := fileHash(bin)
-		if er != nil {
-			return er
-		}
-		if actual != r.Hash {
-			return fail("existing unmanaged or modified executable: %s", bin)
-		}
-	}
-	if present(unit) {
-		b, er := os.ReadFile(unit)
-		if er != nil || hashString(b) != r.UnitHash {
-			return fail("existing unmanaged or modified unit: %s", unit)
-		}
-	}
-	files := completionFiles(system)
-	if e = verifyCompletions(files, r); e != nil {
-		return e
-	}
-	hooks, e := completionHooks(files)
-	if e != nil {
-		return e
-	}
-	if system {
-		exists := exec.Command("id", "-u", "bucketport").Run() == nil
-		if exists && !r.CreatedAccount {
-			return fail("service account bucketport already exists outside this installation")
-		}
-		if !exists {
-			if out, er := exec.Command("useradd", "--system", "--user-group", "--home-dir", siteState, "--no-create-home", "--shell", "/usr/sbin/nologin", "bucketport").CombinedOutput(); er != nil {
-				return fail("useradd: %s", out)
-			}
-			u, er := user.Lookup("bucketport")
-			if er != nil {
-				return er
-			}
-			r.UID = u.Uid
-			r.CreatedAccount = true
-			if e = writeJSON(receipt, r); e != nil {
-				return e
-			}
-		}
-	}
 	self, e := os.Executable()
 	if e != nil {
 		return e
@@ -144,31 +107,71 @@ func install(system bool) error {
 	if e != nil {
 		return e
 	}
+	files := completionFiles(system)
+	if r.Pending == nil {
+		hooks, err := completionHooks(files)
+		if err != nil {
+			return err
+		}
+		next := r
+		next.Hash = hashString(data)
+		if unit != "" {
+			next.UnitHash = hashString([]byte(unitText(system, bin)))
+		}
+		next.Completions = make(map[string]string)
+		maps.Copy(next.Completions, r.Completions)
+		for p, body := range files {
+			next.Completions[p] = hashString([]byte(body))
+		}
+		next.Hooks = make(map[string]profileHook)
+		maps.Copy(next.Hooks, r.Hooks)
+		for p, line := range hooks {
+			if _, ok := next.Hooks[p]; !ok {
+				next.Hooks[p] = profileHook{line, !present(p)}
+			}
+		}
+		if system && !next.CreatedAccount {
+			next.AccountMarker = "Bucketport installer " + hexID()
+		}
+		// New paths must be unclaimed before the intent can authorize their contents.
+		if _, e = installedFiles(bin, unit, r, next); e != nil {
+			return e
+		}
+		if system && !next.CreatedAccount && exec.Command("id", "-u", "bucketport").Run() == nil {
+			return fail("service account bucketport already exists outside this installation")
+		}
+		r.Pending = &next
+		if e = writeJSON(receipt, r); e != nil {
+			return e
+		}
+	}
+	next := r.Pending
+	if next.Hash != hashString(data) {
+		return fail("installation is pending; retry with the same release package")
+	}
+	if _, e = installedFiles(bin, unit, r, *next); e != nil {
+		return e
+	}
+	if system {
+		if e = installAccount(next); e != nil {
+			return e
+		}
+		if e = writeJSON(receipt, r); e != nil {
+			return e
+		}
+	}
 	if e = writeAtomic(bin, data, 0755); e != nil {
 		return e
 	}
-	r.Hash = hashString(data)
-	if linuxService {
-		r.UnitHash = hashString([]byte(unitText(system, bin)))
+	bodies := map[string]string{}
+	for _, body := range []string{bashCompletion, zshCompletion, psCompletion} {
+		bodies[hashString([]byte(body))] = body
 	}
-	if r.Completions == nil {
-		r.Completions = map[string]string{}
-	}
-	for p, body := range files {
-		r.Completions[p] = hashString([]byte(body))
-	}
-	if r.Hooks == nil {
-		r.Hooks = map[string]profileHook{}
-	}
-	for p, line := range hooks {
-		if _, ok := r.Hooks[p]; !ok {
-			r.Hooks[p] = profileHook{line, !present(p)}
-		}
-	}
-	if e = writeJSON(receipt, r); e != nil {
-		return e
-	}
-	for p, body := range files {
+	for p, digest := range next.Completions {
+		body, ok := bodies[digest]
+		if !ok {
+			continue
+		} // a retained completion from a previous shell
 		if system {
 			if e = os.MkdirAll(filepath.Dir(p), 0755); e != nil {
 				return e
@@ -178,22 +181,78 @@ func install(system bool) error {
 			return e
 		}
 	}
-	for p := range hooks {
-		if e = editProfile(p, r.Hooks[p], true); e != nil {
+	for p, h := range next.Hooks {
+		if e = editProfile(p, h, true); e != nil {
 			return e
 		}
 	}
-	if !linuxService {
-		return nil
+	if unit != "" {
+		if e = writeAtomic(unit, []byte(unitText(system, bin)), 0644); e != nil {
+			return e
+		}
+		if managerReachable(system) {
+			if e = systemctl(system, "daemon-reload"); e != nil {
+				return e
+			}
+		}
 	}
-	if e = writeAtomic(unit, []byte(unitText(system, bin)), 0644); e != nil {
-		return e
+	return writeJSON(receipt, next)
+}
+
+// Return the exact hashes currently installed. During an interrupted install either
+// the committed or the intended content can be present at each managed path.
+func installedFiles(bin, unit string, committed, next installRecord) (installRecord, error) {
+	out := next
+	out.Completions = maps.Clone(next.Completions)
+	check := func(p, before, after string) (string, error) {
+		if p == "" {
+			return after, nil
+		}
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			return after, nil
+		} else if err != nil {
+			return "", err
+		}
+		actual, err := fileHash(p)
+		if err != nil {
+			return "", err
+		}
+		if actual != before && (committed.Pending == nil || actual != after) {
+			return "", fail("preserving unmanaged or modified file: %s", p)
+		}
+		return actual, nil
 	}
-	// Direct personal mode also works on hosts without a user systemd manager.
-	if !managerReachable(system) {
-		return nil
+	var err error
+	if out.Hash, err = check(bin, committed.Hash, next.Hash); err != nil {
+		return out, err
 	}
-	return systemctl(system, "daemon-reload")
+	if out.UnitHash, err = check(unit, committed.UnitHash, next.UnitHash); err != nil {
+		return out, err
+	}
+	for p, h := range next.Completions {
+		if out.Completions[p], err = check(p, committed.Completions[p], h); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func installAccount(next *installRecord) error {
+	u, err := user.Lookup("bucketport")
+	if _, absent := err.(user.UnknownUserError); absent && !next.CreatedAccount {
+		if out, e := exec.Command("useradd", "--system", "--user-group", "--home-dir", siteState, "--no-create-home", "--shell", "/usr/sbin/nologin", "--comment", next.AccountMarker, "bucketport").CombinedOutput(); e != nil {
+			return fail("useradd: %s", out)
+		}
+		u, err = user.Lookup("bucketport")
+	}
+	if err != nil {
+		return err
+	}
+	if next.CreatedAccount && u.Uid != next.UID || !next.CreatedAccount && (next.AccountMarker == "" || u.Name != next.AccountMarker) {
+		return fail("service account identity differs from the installation receipt")
+	}
+	next.UID, next.CreatedAccount = u.Uid, true
+	return nil
 }
 func safeRemove(p string) error {
 	e := os.Remove(p)
@@ -239,7 +298,11 @@ func cleanState(dir string) error {
 			if e = readJSON(p, &cp); e != nil {
 				return e
 			}
-			if filepath.IsAbs(cp.Partial) && filepath.Base(cp.Partial) == ".bucketport-"+d.Name()+".part" {
+			if cp.ObjectID != "" {
+				if e = cleanDownloadLocator(d.Name(), cp); e != nil {
+					return e
+				}
+			} else if filepath.IsAbs(cp.Partial) && filepath.Base(cp.Partial) == ".bucketport-"+d.Name()+".part" {
 				st, er := os.Lstat(cp.Partial)
 				if er == nil && st.Mode().IsRegular() {
 					m, err := pathIdentity(cp.Partial)
@@ -286,6 +349,9 @@ func removalPaths(system, purge bool) []string {
 	}
 	var r installRecord
 	if readJSON(receipt, &r) == nil {
+		if r.Pending != nil {
+			r = *r.Pending
+		}
 		for p := range r.Completions {
 			out = append(out, p)
 		}
@@ -321,17 +387,18 @@ func uninstall(system, purge bool) error {
 	if e := readJSON(receipt, &r); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	if present(bin) {
-		h, e := fileHash(bin)
-		if e != nil {
-			return e
-		}
-		if h != r.Hash {
-			return fail("preserving unmanaged or modified executable")
+	committed := r
+	if r.Pending != nil {
+		r = *r.Pending
+		if system && !r.CreatedAccount && r.AccountMarker != "" {
+			if u, err := user.Lookup("bucketport"); err == nil && u.Name == r.AccountMarker {
+				r.CreatedAccount, r.UID = true, u.Uid
+			}
 		}
 	}
-	if e := verifyCompletions(r.Completions, r); e != nil {
-		return e
+	actual, err := installedFiles(bin, unit, committed, r)
+	if err != nil {
+		return err
 	}
 	if system && r.CreatedAccount {
 		u, er := user.Lookup("bucketport")
@@ -341,7 +408,7 @@ func uninstall(system, purge bool) error {
 	}
 	if present(unit) {
 		b, e := os.ReadFile(unit)
-		if e != nil || hashString(b) != r.UnitHash {
+		if e != nil || hashString(b) != actual.UnitHash {
 			return fail("preserving unmanaged systemd unit")
 		}
 		if managerReachable(system) {
@@ -373,7 +440,7 @@ func uninstall(system, purge bool) error {
 		if e != nil {
 			return e
 		}
-		if h != r.Hash {
+		if h != actual.Hash {
 			return fail("preserving unmanaged or modified executable")
 		}
 		if e = safeRemove(bin); e != nil {
@@ -391,6 +458,9 @@ func uninstall(system, purge bool) error {
 		}
 	}
 	if !purge {
+		if committed.Pending != nil {
+			return writeJSON(receipt, r)
+		}
 		return nil
 	}
 	if system {

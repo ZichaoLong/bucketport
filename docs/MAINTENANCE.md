@@ -9,32 +9,22 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 | 命令、参数、JSON 和终端 | `main.go`、`command.go`、`help.go`、`completion.go`、`completions/` | 非交互命令与 shell 分别调度。更新帮助、补全和接口文档，并验证 stdout、stderr、退出码 |
 | 配置、安装和服务 | `config.go`、`lifecycle.go`、`completion_install.go` | 系统与个人收据独立。配置导出仅带可移植字段。升级、卸载、重装和清除各有不同的状态保留范围 |
 | 身份、SSH、云权限 | `server_linux.go`、`bindings_linux.go`、`session.go`、`cloud.go` | 从已连接的 Unix socket 取 UID，将虚拟路径解析到成员或公共前缀。SSH bridge 复用控制连接。数据票据限定对象、方法和有效期 |
-| 并发、文件传输和云内复制 | `limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`tree.go` | 数据名额由执行 HTTPS 的机器分配，站点另行调度控制请求。递归传输按文件并发，单个大文件顺序分段。跨入口复制还要核对物理位置和云身份 |
-| 归档、恢复和本机配额 | `archive.go`、`restore.go`、`views.go`、`localfs.go`、`quota_linux.go`、`platform_*.go` | 发布清单、源清理和旧代回收分别持有状态。目录视图、按路径 Range 恢复、整片校验和目标盘预演应使用同一份清单定义 |
+| 并发、文件传输和云内复制 | `limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`download_checkpoint.go`、`tree.go` | 数据名额由执行 HTTPS 的机器分配，站点另行调度控制请求。递归传输按文件并发，单个大文件顺序分段。跨入口复制还要核对物理位置和云身份 |
+| 归档、恢复和本机配额 | `archive.go`、`publication.go`、`restore.go`、`views.go`、`localfs.go`、`quota_linux.go`、`platform_*.go` | 发布清单、源清理和旧代回收分别持有状态。目录视图、按路径 Range 恢复、整片校验和目标盘预演应使用同一份清单定义 |
 
-程序版本和控制协议号在 `config.go`，归档格式版本在 `archive.go`。首次连接系统站点会持久化 UID、登录名和随机前缀的绑定。空家目录可立即浏览，首个对象写入时才在 OBS 中出现实际键。重建站点时，同一区域、桶和前缀还需配合原绑定才能找回原目录。[成员备份与恢复](ADMIN.md#保存账户绑定)
+程序版本和控制协议号在 `config.go`，归档索引和发布记录版本分别在 `archive.go` 和 `publication.go`。首次连接系统站点会持久化 UID、登录名和随机前缀的绑定。空家目录可立即浏览，首个对象写入时才在 OBS 中出现实际键。重建站点时，同一区域、桶和前缀还需配合原绑定才能找回原目录。[成员备份与恢复](ADMIN.md#保存账户绑定)
 
-## v0.3.1 审阅发现
+## v0.4.0 修复与接续
 
-**高 · 命令可能作用在错误的入口。** shell 内的文件命令接受 `--profile`、`--host` 并沿用当前会话。安装、清除和配置等本机命令也接受 `--host`。双别名实测中，在第一个 shell 指定第二个别名的 `pwd` 仍返回第一个家目录。带 SSH 别名的清除预演列出本机路径。[参数校验](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/help.go#L121) · [shell 调度](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/main.go#L467)
+| 问题 | 实现和回归入口 |
+| --- | --- |
+| 选错命令入口 | `validateFlags` 区分顶层与会话内命令，补全使用相同的命令范围。`TestEntryOptions`、`tests/terminal.py` 覆盖参数、管道和终端 |
+| 旧编码名称合并 | CLI、交互分词、协议和归档清单在转换前验证 UTF-8。`put -r --remove-source` 预先遍历名称和类型。`TestUTF8BeforeRemovalAndSerialization` 覆盖两个不同旧编码名称 |
+| 并发覆盖归档 | 每代独立清单，按父修订竞争一个仅创建的发布记录。读取最新记录使用 OBS 排序及一次刷新列表。中止不确定提交前先裁定该修订。`tests/publication_live.py` 覆盖独立客户端的首次发布、覆盖、丢失确认、中止及回收 |
+| 安装中断 | `install.json` 的 `pending` 保存目标版本，直至所有托管文件和服务配置完成。`TestInstallRecoveryAtEachManagedFile` 覆盖新旧哈希组合和外部修改 |
+| 下载断点丢失 | `.part.resume` 与数据在同一目标目录，持有源身份指纹、临时文件身份、已同步长度和前缀哈希。目标名加文件锁。`tests/live_transfer.py` 检查 tmpfs 断点丢失后实际请求的 Range 数量和不同状态目录的并发下载 |
 
-现版在启动 shell 或独立文件命令时选入口，远程运维通过 SSH 到目标主机执行。修改参数校验后，用不同家目录验证入口选择，用 `--dry-run` 验证选错目标在产生副作用前报错。保留 Linux 个人服务的 `--profile` 语义。
-
-**高 · 旧编码的 Linux 文件名可能合并。** Linux 允许文件名含无效 UTF-8 字节。递归上传的路径检查接受这种名称，站点的 JSON 协议随后将无效字节替换为 U+FFFD。隔离测试中，两个不同的名称解析为同一个对象键。覆盖并清理源时有丢数据风险。[文件名检查](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/tree.go#L27) · [协议序列化](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/session.go#L409)
-
-对含旧编码路径的数据先保留原件，将名称转换为互不冲突的 UTF-8 名称。修复时在序列化前验证名称，在会清理源的递归操作开始前检查整棵树。回归用例应覆盖普通上传、归档清单及清源。
-
-**高 · 同名归档并发覆盖会丢失一次发布。** 检查父版本与写入 `manifest.json` 分两步。隔离 HTTPS 测试用两份仅含空子目录的快照同时替换同一父版本，两次操作均返回成功。后一份成为当前清单，前一发布者的新代缺少退役记录。[发布清单](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/archive.go#L525)
-
-并行发布各用独立快照目录。同名覆盖、源清理与回收安排在只有一个发布者的时段。后续验收应覆盖两个独立客户端的竞争，并保证冲突方保留源和可恢复记录。涉及云端条件写时，需在目标 OBS 实证该条件生效。
-
-**中 · 安装中断后可能无法重试。** 安装器在写新收据前已替换程序。个人安装从 v0.3.0 升到 v0.3.1，收据替换失败后，新程序配旧收据。恢复目录可写后重试仍报 `existing unmanaged or modified executable`。[安装与收据写入](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/lifecycle.go#L147)
-
-保留两个发布包、原收据和出错文件，逐项比对。隔离测试中确认仅程序被替换后，从旧包恢复与收据匹配的程序，再次升级成功。回归点包括程序、收据、补全和 unit 各自替换前后，并应保护用户修改过的文件。
-
-**中 · 断点丢失会阻塞普通下载并占用配额。** 目标盘的临时文件与状态目录中的断点分开保存。隔离测试保留了 8 MiB 的 `.part` 并移除断点，原命令重试报文件已存在，状态清理也保留该文件。[下载临时文件](https://github.com/ZichaoLong/bucketport/blob/v0.3.1/transfer.go#L420)
-
-跨会话续传选持久状态目录。若断点确已丢失，只处理经本人确认的单个临时文件。后续验收同时覆盖断点丢失和同名文件已被替换两种情况。[下载恢复](USER.md#可选的冷数据归档)
+用原参数重试中断的工作。归档冲突后需要放弃本机候选时使用 `archive-abort`，退役只对明确停用的代执行。受测桶会忽略 PUT 的 `If-Match` 和 `If-None-Match: *`，发布依靠签名的 `x-obs-forbid-overwrite: true`。历史复现记录见 [v0.3.1 审阅](https://github.com/ZichaoLong/bucketport/blob/5dce1c1/docs/MAINTENANCE.md#v031-审阅发现)。
 
 ## 容量、运维与许可
 
@@ -50,7 +40,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 1. 在 Linux 源码目录运行 `go test -race -count=1 ./...`、`go vet ./...`、`go mod verify`。可用 `go test -cover -count=1 ./...` 查看当前平台的语句覆盖率。v0.3.1 本次 Linux AMD64 验证运行了 24 个顶层测试，覆盖率为 38.7%。另用隔离安装验证了升级、卸载保留配置、重装、清除和外部 CSV 保留。
 2. 构建后在 Unix 运行 `python3 tests/terminal.py /path/to/bucketport` 检查真实终端输入、Tab、退出和管道 JSON。原生 CI 在 Linux、macOS、Windows 的 AMD64、ARM64 上运行源码测试和 vet。发布工作流还会下载对应平台的发行包，核对清单和版本，再用包内二进制验证终端及个人安装。[原生工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml)
-3. 需要真实 OBS 回归时，在有授权的测试前缀运行 `tests/managed_live.py` 或 `tests/live_transfer.py`。这些测试会写入和清理对象。核对数据直传、断点、权限和配额的用例及历次实测平台，见[验收记录](ACCEPTANCE.md)。
+3. 需要真实 OBS 回归时，在有授权的测试前缀运行 `tests/managed_live.py`、`tests/publication_live.py` 或 `tests/live_transfer.py`。这些测试会写入和清理对象。核对数据直传、断点、权限和配额的用例及历次实测平台，见[验收记录](ACCEPTANCE.md)。
 4. 发布新版本时同步程序版本、README 下载示例和固定版本链接，记录协议或归档格式的变化。在对应提交上用 Linux、Go 1.26 或更新工具链及 GNU tar、gzip、zip 运行 `./scripts/release.sh`。产物位于 `dist/v<版本>/`。在产物目录运行 `sha256sum -c SHA256SUMS`，核对六个包名、包内版本和文档。
 5. 把这次构建的六个包和同一份 `SHA256SUMS` 附在对应标签的 GitHub Release。打包脚本生成本地文件，发布事件随后触发原生包验收。维护已有站点时，使用已校验的包并保留原包，原位安装、重启和验证步骤见[管理员指南](ADMIN.md#原位升级)。
 

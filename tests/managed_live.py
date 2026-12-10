@@ -109,8 +109,10 @@ def main():
             second = run("archive", src, cold, "--overwrite", "--shard-mib", "1", "--remove-source")
             assert first["generation"] != second["generation"] and not src.exists()
             old = first["generation"]
-            assert len(run("retire", cold, "--generation", old, "--dry-run")["objects"]) == 2
-            assert len(run("retire", cold, "--generation", old)["objects"]) == 2
+            objects = run("retire", cold, "--generation", old, "--dry-run")["objects"]
+            assert sum(p.endswith(".tar") for p in objects) == 2
+            assert objects[-1].endswith("/inventory.json")
+            assert run("retire", cold, "--generation", old)["objects"] == objects
             assert all(v["status"] == "current" for v in run("ls", cold)["shards"])
             full = work / "restored"
             run("restore", cold, full)

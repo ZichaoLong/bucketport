@@ -23,6 +23,9 @@ type shellToken struct {
 }
 
 func tokenize(line string, partial bool) ([]shellToken, error) {
+	if !utf8.ValidString(line) {
+		return nil, fail("shell input contains an invalid UTF-8 name")
+	}
 	var tokens []shellToken
 	var word strings.Builder
 	var quote rune
@@ -138,7 +141,7 @@ func (c *Client) tabComplete(t *term.Terminal) func(string, int, rune) (string, 
 func sortedMatches(items []string, prefix string) []string {
 	var out []string
 	for _, s := range items {
-		if strings.HasPrefix(s, prefix) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0 {
+		if utf8.ValidString(s) && strings.HasPrefix(s, prefix) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0 {
 			out = append(out, s)
 		}
 	}
@@ -220,6 +223,8 @@ func completions(c *Client, before []string, word string) []string {
 func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	var pos []string
 	local, recursive := false, false
+	user, system := false, false
+	selected := ""
 	valueOpts := strings.Fields(valueFlags)
 	var value string
 	flags := true
@@ -235,6 +240,12 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		if flags && strings.HasPrefix(s, "-") {
 			if s == "--help" || s == "-h" || s == "--version" {
 				return nil, false
+			}
+			user = user || s == "--user"
+			system = system || s == "--system"
+			opt, _, _ := strings.Cut(s, "=")
+			if opt == "--host" || opt == "--profile" {
+				selected = opt
 			}
 			if s == "-r" || s == "--recursive" {
 				recursive = true
@@ -263,13 +274,18 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	}
 	var items []string
 	var choices string
+	siteChoice := c == nil && (cmd == "" || sessionCommand(cmd))
+	serviceChoice := c == nil && personalService(docKey(pos)) && user && !system
+	if value == "profile" && (!siteChoice && !serviceChoice || selected == "--host") {
+		return nil, false
+	}
 	switch {
 	case value == "profile" || (value == "" && cmd == "config" && len(pos) == 2 && (sub == "default" || sub == "remove")):
 		cfg, _ := loadConfig()
 		for v := range cfg.Profiles {
 			items = append(items, v)
 		}
-		if linuxService && sub != "remove" {
+		if linuxService && !serviceChoice && sub != "remove" {
 			items = append(items, "system", "user-service")
 		}
 	case value == "credential":
@@ -285,7 +301,13 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case flags && strings.HasPrefix(word, "-"):
 		choices = "--json --help -h"
 		if c == nil {
-			choices += " --version --host --profile"
+			choices += " --version"
+			if siteChoice && selected == "" {
+				choices += " --host"
+			}
+			if (siteChoice || serviceChoice) && selected == "" {
+				choices += " --profile"
+			}
 		}
 		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
 			if flag == "system" && !linuxService {
@@ -300,6 +322,11 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		choices = fileCommands
 		if c != nil {
 			choices += " exit quit help view"
+		} else if selected != "" {
+			choices += " shell"
+			if linuxService && selected == "--profile" {
+				choices += " service serve"
+			}
 		} else {
 			choices += " " + clientCommands
 			if linuxService {

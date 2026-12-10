@@ -25,3 +25,12 @@ func replaceFile(src, dst string) error {
 	return dir.Sync()
 }
 func terminalOutput() (func(), error) { return func() {}, nil }
+
+func syncDownloadDir(dir *os.Root) error {
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}

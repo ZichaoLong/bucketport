@@ -63,3 +63,14 @@ func terminalOutput() (func(), error) {
 
 // Used only for the disk allocation estimate.
 func allocationInfo(string) (uint64, *uint64) { return 4096, nil }
+
+// Windows does not support fsync on a directory handle.
+func syncDownloadDir(*os.Root) error { return nil }
+
+func downloadBirth(f *os.File, _ os.FileInfo) int64 {
+	var id windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &id); err != nil {
+		return 0
+	}
+	return id.CreationTime.Nanoseconds()
+}

@@ -161,7 +161,8 @@ func (c *Cloud) head(key string) (Info, error) {
 	if e != nil {
 		return Info{}, cloudErr(e)
 	}
-	return Info{Archive: o.Metadata["bucketport-format"] == "indexed-tar-v2", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
+	format := o.Metadata["bucketport-format"]
+	return Info{Archive: format == "indexed-tar-v2" || format == "archive-revisions-v3", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
 }
 
 type Page struct {

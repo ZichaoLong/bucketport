@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
@@ -363,6 +364,10 @@ func publishFile(dir *os.Root, part, local string, overwrite bool) error {
 }
 
 type downloadState struct {
+	Birth         int64  `json:",omitempty"`
+	ObjectID      string `json:",omitempty"`
+	Target        string `json:",omitempty"`
+	Staging       string `json:",omitempty"`
 	Size          int64
 	PrefixSHA     string
 	Partial       string
@@ -405,31 +410,46 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	canonicalTarget := filepath.Join(dir.Name(), name)
 	result := receipt{Path: canonicalTarget, Route: "obs-to-client"}
 	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
-	unlock, e := checkpointLock(journal)
+	unlock, e := downloadLock(dir, name)
 	if e != nil {
 		return result, e
 	}
 	defer unlock()
-	if !overwrite {
-		if _, er := dir.Lstat(name); er == nil {
-			return result, fault("exists", "local destination exists")
-		} else if !errors.Is(er, os.ErrNotExist) {
-			return result, er
-		}
-	}
 	part := ".bucketport-" + filepath.Base(journal) + ".part"
-	var cp downloadState
-	e = readJSON(journal, &cp)
-	fresh := errors.Is(e, os.ErrNotExist)
-	if e != nil && !fresh {
+	side := part + ".resume"
+	expected := downloadState{ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
+	// A crash can occur after publishing the verified payload and before removing
+	// its receipt. Only finalize a file with the recorded identity and full digest.
+	if _, err := dir.Lstat(name); err == nil {
+		cp, er := readDownloadAt(dir, side)
+		if er == nil && cp.ObjectID == expected.ObjectID && cp.Target == canonicalTarget && cp.Partial == expected.Partial && cp.Size == i.Size && validDigest(cp.PrefixSHA, 32) && partialIdentity(dir, name, cp) == nil {
+			ok, er := localMatchesAt(dir, name, Info{Size: i.Size, SHA: cp.PrefixSHA})
+			if er != nil {
+				return result, er
+			}
+			if ok && (i.SHA == "" || i.SHA == cp.PrefixSHA) {
+				if er = partialIdentity(dir, part, cp); er == nil {
+					if er = dir.Remove(part); er != nil {
+						return result, er
+					}
+				} else if !errors.Is(er, os.ErrNotExist) {
+					return result, er
+				}
+				result.Size, result.SHA = i.Size, cp.PrefixSHA
+				return result, finishDownload(dir, side, journal)
+			}
+		}
+		if !overwrite {
+			return result, fault("exists", "local destination exists")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
+	cp, e := prepareDownload(dir, part, side, journal, expected)
+	if e != nil {
 		return result, e
 	}
-	var f *os.File
-	if fresh {
-		f, e = dir.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
-	} else {
-		f, e = openRegularAt(dir, part, os.O_RDWR)
-	}
+	f, e := openRegularAt(dir, part, os.O_RDWR)
 	if e != nil {
 		return result, e
 	}
@@ -438,35 +458,37 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if e != nil {
 		return result, e
 	}
-	m, e := fileIdentity(f, st)
+	id, e := fileIdentity(f, st)
 	if e != nil {
 		return result, e
 	}
-	if !st.Mode().IsRegular() {
-		return result, fail("partial download is not a regular file")
-	}
-	if fresh {
-		cp = downloadState{Partial: filepath.Join(dir.Name(), part), Device: m.Device, Inode: m.Inode}
-		if e = writeJSON(journal, cp); e != nil {
-			f.Close()
-			_ = dir.Remove(part)
-			return result, e
-		}
-	} else if cp.Device != m.Device || cp.Inode != m.Inode {
+	if cp.Device != id.Device || cp.Inode != id.Inode || cp.Birth != 0 && cp.Birth != downloadBirth(f, st) {
 		return result, fail("partial download was replaced")
 	}
-	if st.Size() < cp.Size || cp.Size > i.Size {
+	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > block {
 		return result, fail("invalid partial download")
 	}
-	if e = f.Truncate(cp.Size); e != nil {
-		return result, e
-	}
 	sha := sha256.New()
-	if _, e = io.Copy(sha, f); e != nil {
+	if _, e = io.CopyN(sha, f, cp.Size); e != nil {
 		return result, e
 	}
 	if cp.Size > 0 && hex.EncodeToString(sha.Sum(nil)) != cp.PrefixSHA {
 		return result, fail("local partial checksum mismatch: %s", part)
+	}
+	// A crash can leave data flushed before its receipt. Validate that tail
+	// against the source before reusing the space, including on filesystems
+	// without a persistent inode birth time.
+	if tail := st.Size() - cp.Size; tail > 0 {
+		local, remote := sha256.New(), sha256.New()
+		if _, e = io.CopyN(local, io.NewSectionReader(f, cp.Size, tail), tail); e != nil {
+			return result, e
+		}
+		if e = c.readInterval(p, i, cp.Size, st.Size(), remote); e != nil {
+			return result, e
+		}
+		if !bytes.Equal(local.Sum(nil), remote.Sum(nil)) {
+			return result, fail("unrecognized partial download tail; retaining %s", part)
+		}
 	}
 	c.activity.credited(cp.Size)
 	buf := make([]byte, 0, min(block, i.Size))
@@ -492,7 +514,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 		}
 		cp.Size = end + 1
 		cp.PrefixSHA = hex.EncodeToString(sha.Sum(nil))
-		if e = writeJSON(journal, cp); e != nil {
+		if e = saveDownloadAt(dir, side, cp); e != nil {
 			return result, e
 		}
 	}
@@ -515,13 +537,19 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if e = f.Close(); e != nil {
 		return result, e
 	}
+	if e = partialIdentity(dir, part, cp); e != nil {
+		return result, e
+	}
+	if i.Size == 0 {
+		cp.PrefixSHA = result.SHA
+		if e = saveDownloadAt(dir, side, cp); e != nil {
+			return result, e
+		}
+	}
 	if e = publishFile(dir, part, name, overwrite); e != nil {
 		return result, e
 	}
-	if er := os.Remove(journal); er != nil && !errors.Is(er, os.ErrNotExist) {
-		return result, er
-	}
-	return result, nil
+	return result, finishDownload(dir, side, journal)
 }
 
 type sliceWriter struct{ data []byte }

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Check racing archive publishers through two SSH sessions on an authorized test site."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--host", required=True)
+    args = parser.parse_args()
+    command = [str(args.binary.resolve()), "--host", args.host]
+    root = "bp-publication-" + secrets.token_hex(10)
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        (work / "ssh").symlink_to(Path(__file__).with_name("ssh_meter.py").resolve())
+        base = dict(os.environ, PATH=str(work) + os.pathsep + os.environ["PATH"],
+                    XDG_STATE_HOME=str(work / "state"), BUCKETPORT_TEST_METER=str(work / "meter"))
+        def run(*cmd, expect=0, **env):
+            result = subprocess.run([*command, *map(str, cmd), "--json"], env=dict(base, **env),
+                                    capture_output=True, timeout=100)
+            if expect is not None and result.returncode != expect:
+                raise RuntimeError(f"{cmd[0]} rc={result.returncode} {result.stderr[:300]!r}")
+            return result.returncode, json.loads(result.stdout if result.returncode == 0 else result.stderr)
+        def race(key, name, overwrite):
+            gate = work / (name + "-gate")
+            gate.mkdir()
+            sources = [work / (name + str(n)) for n in range(2)]
+            for src in sources:
+                src.mkdir()
+                (src / "data").write_text(src.name)
+            def publish(src):
+                flags = ["--overwrite"] if overwrite else []
+                return run("archive", src, key, *flags, "--remove-source", expect=None,
+                           BUCKETPORT_TEST_PUBLISH_GATE=str(gate))
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(publish, sources))
+            assert sorted(r[0] for r in results) == [0, 1], results
+            winner = next(i for i, r in enumerate(results) if r[0] == 0)
+            loser = 1 - winner
+            assert results[loser][1]["error"]["code"] == "conflict", results
+            assert not sources[winner].exists()
+            assert (sources[loser] / "data").read_text() == sources[loser].name
+            flags = ["--overwrite"] if overwrite else []
+            assert run("archive", sources[loser], key, *flags, "--remove-source", expect=1)[1]["error"]["code"] == "conflict"
+            run("archive-abort", sources[loser], key)
+            assert (sources[loser] / "data").read_text() == sources[loser].name
+            dest = work / (name + "-out")
+            run("restore", key, dest)
+            assert (dest / "data").read_text() == sources[winner].name
+            return results[winner][1]["generation"]
+
+        try:
+            key = root + "/archive"
+            first = race(key, "first", False)
+            second = race(key, "replace", True)
+            assert first != second
+            run("retire", key, "--generation", first)
+            rows = run("ls", key)[1]["shards"]
+            assert len(rows) == 1 and rows[0]["generation"] == second
+            src = work / "retry"
+            src.mkdir()
+            (src / "payload").write_text("recover me")
+            run("archive", src, key, "--overwrite", "--remove-source", expect=1,
+                BUCKETPORT_TEST_PUBLICATION_FAILURE="after-put")
+            gen = run("ls", key)[1]["generation"]
+            assert gen != second and (src / "payload").exists()
+            result = run("archive", src, key, "--overwrite", "--remove-source")[1]
+            assert result["generation"] == gen and not src.exists()
+            for existing in (False, True):
+                dst = key if existing else root + "/cancel"
+                src.mkdir()
+                (src / "data").write_text("retain")
+                run("archive", src, dst, "--overwrite", expect=1, BUCKETPORT_TEST_PUBLICATION_FAILURE="before-put")
+                run("archive-abort", src, dst)
+                assert (src / "data").read_text() == "retain"
+                if existing:
+                    assert run("ls", key)[1]["generation"] == gen
+                else:
+                    run("restore", dst, "--list", expect=1)
+                run("archive", src, dst, "--overwrite", "--remove-source")
+                assert not src.exists()
+            print(json.dumps({"first_race": True, "overwrite_race": True, "loser_retained": True,
+                              "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))
+        finally:
+            run("rm", "-r", root)
+
+
+if __name__ == "__main__":
+    main()

@@ -221,17 +221,17 @@ func TestCompletionOwnership(t *testing.T) {
 	if err != nil || !bytes.Equal(b, original) {
 		t.Fatal(string(b), err)
 	}
-	if err = verifyCompletions(map[string]string{p: "install"}, installRecord{}); err == nil {
+	if _, err = installedFiles("", "", installRecord{}, installRecord{Completions: map[string]string{p: hashString(original)}}); err == nil {
 		t.Fatal("unmanaged file accepted")
 	}
 	r := installRecord{Completions: map[string]string{p: hashString(original)}}
-	if err = verifyCompletions(r.Completions, r); err != nil {
+	if _, err = installedFiles("", "", r, r); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(p, []byte("user edit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = verifyCompletions(r.Completions, r); err == nil || errors.Is(err, os.ErrNotExist) {
+	if _, err = installedFiles("", "", r, r); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 }

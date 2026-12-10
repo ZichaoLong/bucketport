@@ -180,18 +180,3 @@ func editProfile(p string, h profileHook, add bool) error {
 	}
 	return writeAtomic(p, raw, mode)
 }
-func verifyCompletions(files map[string]string, r installRecord) error {
-	for p := range files {
-		if !present(p) {
-			continue
-		}
-		h, e := fileHash(p)
-		if e != nil {
-			return e
-		}
-		if expected, ok := r.Completions[p]; !ok || h != expected {
-			return fail("preserving unmanaged or modified completion: %s", p)
-		}
-	}
-	return nil
-}

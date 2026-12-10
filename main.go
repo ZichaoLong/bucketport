@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/term"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/transform"
 	"io"
 	"os"
 	"path"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const usage = `Bucketport ` + version + ` — OBS file manager
@@ -32,6 +35,11 @@ type options struct {
 
 func parse(args []string) (options, []string, error) {
 	o := options{v: map[string]string{}, b: map[string]bool{}}
+	for _, arg := range args {
+		if !utf8.ValidString(arg) {
+			return o, nil, fail("argument contains an invalid UTF-8 name: %q", arg)
+		}
+	}
 	var pos []string
 	values := " " + valueFlags + " "
 	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards "
@@ -397,7 +405,11 @@ func (c *Client) execute(args []string, o options) (any, error) {
 			return c.get(p, local, ow)
 		case "put":
 			if strings.HasSuffix(remote, "/") {
-				p = path.Join(p, filepath.Base(local))
+				name := filepath.Base(filepath.Clean(local))
+				if !safeName(name) && !(name == "." && o.b["recursive"]) {
+					return nil, fail("unsupported OBS basename %q; supply an explicit destination", name)
+				}
+				p = path.Join(p, name)
 			}
 			if e = c.ordinaryObject(p); e != nil {
 				return nil, e
@@ -435,7 +447,7 @@ func (c *Client) shell() error {
 		editor = term.NewTerminal(struct {
 			io.Reader
 			io.Writer
-		}{os.Stdin, os.Stderr}, "")
+		}{transform.NewReader(os.Stdin, encoding.UTF8Validator), os.Stderr}, "")
 		editor.AutoCompleteCallback = c.tabComplete(editor)
 	}
 	for {
@@ -468,6 +480,9 @@ func (c *Client) shell() error {
 		if e == nil && len(a) > 0 {
 			var o options
 			o, a, e = parse(a)
+			if e == nil && (o.v["host"] != "" || o.v["profile"] != "") {
+				e = fail("select --host or --profile when starting the shell")
+			}
 			if e == nil && (o.b["help"] || len(a) > 0 && a[0] == "help") {
 				e = printHelp(os.Stdout, a)
 				if e == nil {
@@ -540,7 +555,7 @@ func run(a []string) (err error) {
 		return printHelp(os.Stdout, args)
 	}
 	cmd := args[0]
-	if e = validateFlags(args, o); e != nil {
+	if e = validateFlags(args, o, true); e != nil {
 		return e
 	}
 	if !linuxService && (cmd == "service" || cmd == "members" || cmd == "serve" || cmd == "bridge" || o.b["system"] || cmd == "config" && len(args) > 1 && args[1] == "site") {
@@ -644,6 +659,8 @@ func run(a []string) (err error) {
 	if cmd == "shell" {
 		return c.shell()
 	}
+	delete(o.v, "host")
+	delete(o.v, "profile")
 	v, e := c.cmd(args, o)
 	if e != nil {
 		return e

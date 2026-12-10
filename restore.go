@@ -236,7 +236,8 @@ func pipeRead(read func(io.Writer) error, consume func(io.Reader) error) error {
 	return up
 }
 func (c *Client) restore(p, local string, o options) (any, error) {
-	m, e := c.readManifest(path.Join(p, "manifest.json"))
+	a, e := c.currentArchive(p)
+	m := a.manifest
 	if e != nil {
 		return nil, e
 	}

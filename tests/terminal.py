@@ -59,4 +59,17 @@ with tempfile.TemporaryDirectory() as work:
             os.close(master)
     piped = subprocess.run(command, env=env, input=b"pwd --json\nquit\n", capture_output=True, check=True)
     assert piped.stdout == b'"/home/alice"\n' and not piped.stderr, piped
+    for raw in (b"pwd --host unrelated --json\n", b"pwd --profile other --json\n", b"pwd \xff\n"):
+        refused = subprocess.run(command, env=env, input=raw, capture_output=True)
+        assert refused.returncode != 0 and not refused.stdout, raw
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+            until(master, b"lab:/home/alice> ")
+            os.write(master, b"pwd \xff\r")
+            until(master, b"UTF-8")
+            assert child.wait(timeout=8) != 0
+    finally:
+        os.close(slave)
+        os.close(master)
 print("Tab, virtual directories, exit, quit, Ctrl+D, terminal restoration and piped JSON passed.")

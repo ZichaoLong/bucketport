@@ -41,7 +41,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 ## 传输与集成边界
 
-脚本在**启动进程**时为文件操作选择站点或个人别名。v0.3.1 在交互 shell 的内层命令上会接受并忽略入口选项。安装、卸载、清除、配置和服务管理命令在调用机器执行，即使传入 `--host` 也是如此。要取得服务器的并发状态，可以执行 `ssh obs-site 'bucketport config status --json'`。管理个人服务时，`service enable --user --profile east` 中的别名用于选择该服务管理的个人空间。
+脚本在**启动进程**时为文件操作选择站点或个人别名。shell 内的文件命令重新指定入口会报错。本机配置、安装、清除和服务管理拒绝 `--host`，站点运维通过 SSH 在目标机器上执行。要取得服务器的并发状态，可以执行 `ssh obs-site 'bucketport config status --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
 
@@ -49,4 +49,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
 
-归档格式 v2 的清单为每个普通文件保存 `name`、`offset`、`size`、`shard` 和 `sha256`。偏移从对应未压缩 tar 起点开始。CLI 在按路径恢复时验证对象身份及成员哈希。v0.3.0 的客户端和站点应同步升级，v1 归档如需使用请用原版本还原。
+归档的文件索引仍采用 v2，每个成员保存 `name`、`offset`、`size`、`shard` 和 `sha256`。v0.4.0 引入 v3 发布记录。`archive` 回执的 `manifest` 指向这次发布的独立清单。查询当前版本使用 `ls ARCHIVE`，恢复使用 `restore ARCHIVE`。首次记录位于归档根的 `manifest.json`，此后的记录位于保留目录 `.bucketport-archives/revisions/`。每条发布记录指定代号和清单哈希。已发布代的分片、清单及退役收据可用 `retire` 回收，修订记录保留到整档删除。
+
+两个发布者竞争同一个下一修订时，一个成功，另一方得到 `conflict`。已发起提交但结果不确定时，`archive-abort` 可以用仅创建的取消记录占住该修订，保留前一代的可见内容。工具在候选代内重放一次签名的仅创建 PUT 以确认桶会拒绝覆盖。桶接受重放时返回 `unsupported`，保留原归档和本地源。
+
+控制协议仍为 v2，v0.4.0 客户端在请求中声明 `archive_v3` 能力。升级后的站点向旧客户端的归档操作返回 `upgrade_required`。旧 v2 成品归档可直接读取和按新版方式发布后续版本。个人直连共享同一个前缀时，也请在所有使用归档的机器上升级客户端。

@@ -15,9 +15,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
-const version = "0.3.1"
+const version = "0.4.0"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
 const siteSocket = "/run/bucketport/control.sock"
@@ -137,6 +138,9 @@ func readJSON(p string, v any) error {
 	if e != nil {
 		return e
 	}
+	if !utf8.Valid(b) {
+		return fail("JSON file contains invalid UTF-8: %s", p)
+	}
 	return json.Unmarshal(b, v)
 }
 func fileLock(p string) (func(), error) {
@@ -200,7 +204,7 @@ func (p Profile) validate() error {
 	return nil
 }
 func badChars(s string) bool {
-	return strings.ContainsAny(s, "\\") || strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) >= 0
+	return !utf8.ValidString(s) || strings.ContainsAny(s, "\\") || strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) >= 0
 }
 func parseRoot(uri string) (string, string, error) {
 	v, ok := strings.CutPrefix(uri, "obs://")

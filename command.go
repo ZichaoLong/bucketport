@@ -19,7 +19,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if len(args) == 0 {
 		return nil, fail("command required")
 	}
-	if e := validateFlags(args, o); e != nil {
+	if e := validateFlags(args, o, false); e != nil {
 		return nil, e
 	}
 	op := args[0]

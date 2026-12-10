@@ -143,6 +143,9 @@ type retiringFixture struct {
 }
 
 func (s *retiringFixture) Call(r Request) (Answer, error) {
+	if r.Op == "ls" {
+		return Answer{Page: &Page{}}, nil
+	}
 	if r.Op == "delete" {
 		if got, ok := s.items[r.Path]; !ok || r.Expected == nil || !got.same(*r.Expected) {
 			return Answer{}, fail("object changed")
@@ -197,20 +200,20 @@ func TestRetireStopsOnPublicationAndResumes(t *testing.T) {
 		t.Fatal(e)
 	}
 	o, _, _ := parse([]string{"--generation", old.Generation})
-	if _, e = c.retireGeneration(root, current, o); !isCode(e, "conflict") || fix.deletes != 1 {
+	if _, e = c.retireGeneration(root, publishedArchive{manifest: current, slot: fix.live, identity: base.items[fix.live]}, o); !isCode(e, "conflict") || fix.deletes != 1 {
 		t.Fatal("interrupted retirement", fix.deletes, e)
 	}
 	if _, ok := base.items[receipt]; !ok {
 		t.Fatal("lost retirement receipt")
 	}
-	if _, e = c.retireGeneration(root, current, o); e != nil || fix.deletes != 3 {
+	if _, e = c.retireGeneration(root, publishedArchive{manifest: current, slot: fix.live, identity: base.items[fix.live]}, o); e != nil || fix.deletes != 3 {
 		t.Fatal("retry", fix.deletes, e)
 	}
 	if _, ok := base.items[fix.live]; !ok {
 		t.Fatal("removed live manifest")
 	}
 	o.v["generation"] = current.Generation
-	if _, e = c.retireGeneration(root, current, o); e == nil {
+	if _, e = c.retireGeneration(root, publishedArchive{manifest: current, slot: fix.live, identity: base.items[fix.live]}, o); e == nil {
 		t.Fatal("accepted live generation")
 	}
 

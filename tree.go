@@ -267,10 +267,19 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 	return map[string]int{"entries": len(rels)}, nil
 }
 func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
-	n, e := c.transferTree(func(yield func(treeFile) error) error {
+	walk := func(yield func(treeFile) error) error {
 		return filepath.WalkDir(local, func(f string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if f == local {
+				if !d.IsDir() {
+					return fail("put -r expects a directory")
+				}
+				return nil
+			}
+			if !safeName(d.Name()) {
+				return fail("unsupported OBS name %q; names must be valid UTF-8", f)
 			}
 			if d.IsDir() {
 				return nil
@@ -282,6 +291,9 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 			if err != nil || !safeRelative(filepath.ToSlash(rel)) {
 				return fail("put -r expects a directory")
 			}
+			if yield == nil {
+				return nil
+			}
 			st, err := d.Info()
 			if err != nil {
 				return err
@@ -289,7 +301,13 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 			c.progress.discover(st.Size())
 			return yield(treeFile{f, path.Join(p, filepath.ToSlash(rel)), st.Size()})
 		})
-	}, func(worker *Client, f treeFile) (bool, error) {
+	}
+	if remove {
+		if err := walk(nil); err != nil {
+			return nil, err
+		}
+	}
+	n, e := c.transferTree(walk, func(worker *Client, f treeFile) (bool, error) {
 		if er := worker.ordinaryObject(f.key); er != nil {
 			return false, er
 		}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise an explicitly selected SSH site using generated files in one fresh prefix."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -39,9 +40,22 @@ def main():
             resumed = run("put", payload, key)
             assert ["part", 1] in first["requests"] and ["part", 1] not in resumed["requests"]
             partial = run("get", key, work / "dest", drop="get:2", succeeds=False)
+            # Simulate losing a tmpfs state directory after the first 8 MiB.
+            for journal in (work / "state" / "bucketport" / "downloads").glob("*.json"):
+                journal.unlink()
             rest = run("get", key, work / "dest")
             assert sum(op == "get" for op, _ in rest["requests"]) == 3
             assert hashlib.file_digest((work / "dest").open("rb"), "sha256").hexdigest() == sha
+            shared = work / "shared"
+            def concurrent_get(n):
+                e = dict(env, XDG_STATE_HOME=str(work / f"state-{n}"), XDG_DATA_HOME=str(work / f"data-{n}"))
+                r = subprocess.run([binary, "--host", args.host, "get", key, shared, "--json"],
+                                   env=e, capture_output=True, timeout=100)
+                return "ok" if r.returncode == 0 else json.loads(r.stderr)["error"]["code"]
+            with ThreadPoolExecutor(2) as pool:
+                assert sorted(pool.map(concurrent_get, (0, 1))) == ["exists", "ok"]
+            assert hashlib.file_digest(shared.open("rb"), "sha256").hexdigest() == sha
+            assert not list(work.glob(".bucketport-*")) and not list(work.glob(".bp-*"))
             run("mv", key, moved, drop="delete:1", succeeds=False)
             final_move = run("mv", key, moved)
             assert all(op != "copy" for op, _ in final_move["requests"])
@@ -50,7 +64,7 @@ def main():
                       for name,calls in {"upload": [first,resumed], "download": [partial,rest]}.items()}
             assert max(counts.values()) < payload.stat().st_size // 10
             print(json.dumps({"object_bytes": payload.stat().st_size, "ssh_payload_bytes": counts,
-                              "upload_resume": True, "download_resume": True, "move_resume": True,
+                              "upload_resume": True, "download_resume_after_checkpoint_loss": True, "shared_destination": True, "move_resume": True,
                               "sha256_match": True}))
         finally:
             subprocess.run([binary, "--host", args.host, "abort-put", payload, key], env=env,

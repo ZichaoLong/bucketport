@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 type Request struct {
@@ -27,6 +28,7 @@ type Request struct {
 	Marker    string  `json:"marker,omitempty"`
 	Limit     int     `json:"limit,omitempty"`
 	Overwrite bool    `json:"overwrite,omitempty"`
+	ArchiveV3 bool    `json:"archive_v3,omitempty"`
 	Archive   bool    `json:"archive,omitempty"`
 	SHA       string  `json:"sha256,omitempty"`
 	MD5       string  `json:"md5,omitempty"`
@@ -142,6 +144,10 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 	if e != nil {
 		return a, e
 	}
+	legacy := r.V != 0 && !r.ArchiveV3
+	if legacy && (r.Archive || protectedShard(r.Path) && r.Op != "ls" || protectedShard(r.To)) {
+		return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
+	}
 	switch r.Op {
 	case "locate", "locate-write", "locate-dir":
 		a.Location = &placement{c.profile.Region, c.profile.Bucket, key}
@@ -158,6 +164,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		if er != nil {
 			return a, er
 		}
+		if legacy && protectedShard(r.Path) && (len(p.Entries) != 0 || p.Next != "") {
+			return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
+		}
 		if p.Next != "" {
 			p.Next = base64.RawURLEncoding.EncodeToString([]byte(p.Next))
 		}
@@ -166,6 +175,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		i, er := c.head(key)
 		if er != nil {
 			return a, er
+		}
+		if legacy && i.Archive {
+			return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
 		}
 		a.Info = &i
 	case "get", "put", "part":
@@ -199,6 +211,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 				h["x-obs-meta-sha256"] = r.SHA
 				if r.Archive {
 					h["x-obs-meta-bucketport-format"] = "indexed-tar-v2"
+					if r.ArchiveV3 {
+						h["x-obs-meta-bucketport-format"] = "archive-revisions-v3"
+					}
 				}
 				if !r.Overwrite {
 					h["x-obs-forbid-overwrite"] = "true"
@@ -282,7 +297,7 @@ func serveControl(c io.ReadWriteCloser, b *Backend, pool *fairPool, id owner) {
 	outstanding := make(chan struct{}, 64)
 	for scan.Scan() {
 		var req Request
-		if err := json.Unmarshal(scan.Bytes(), &req); err != nil || req.V != protocol {
+		if err := json.Unmarshal(scan.Bytes(), &req); err != nil || !utf8.Valid(scan.Bytes()) || req.V != protocol {
 			return
 		}
 		outstanding <- struct{}{}
@@ -368,7 +383,7 @@ func (w *wire) read(out io.Reader) {
 	var err error = fail("control connection ended")
 	for scan.Scan() {
 		var a Answer
-		if json.Unmarshal(scan.Bytes(), &a) != nil {
+		if !utf8.Valid(scan.Bytes()) || json.Unmarshal(scan.Bytes(), &a) != nil {
 			err = fail("invalid control response")
 			break
 		}
@@ -394,6 +409,9 @@ func (w *wire) read(out io.Reader) {
 }
 func (w *wire) Close() error { return w.closeFn() }
 func (w *wire) Call(r Request) (Answer, error) {
+	if !utf8.ValidString(r.Path) || !utf8.ValidString(r.To) {
+		return Answer{}, fault("path", "virtual paths must be valid UTF-8")
+	}
 	w.mu.Lock()
 	if w.err != nil {
 		e := w.err
@@ -403,6 +421,7 @@ func (w *wire) Call(r Request) (Answer, error) {
 	w.next++
 	r.Seq = w.next
 	r.V = protocol
+	r.ArchiveV3 = true
 	ch := make(chan Answer, 1)
 	w.pending[r.Seq] = ch
 	w.mu.Unlock()
