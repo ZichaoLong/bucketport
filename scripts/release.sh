@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-release=v0.1.0
+release=v0.1.1
 output="$PWD/dist/$release"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT

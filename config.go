@@ -18,7 +18,7 @@ import (
 	"syscall"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 const protocol = 1
 const siteConfig = "/etc/bucketport/site.json"
 const siteSocket = "/run/bucketport/control.sock"

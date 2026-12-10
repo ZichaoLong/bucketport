@@ -2,7 +2,7 @@
 
 ## 在公共站点放取文件
 
-服务器上的 `bucketport shell` 打开本地系统服务。笔记本上的 `bucketport --host ascend shell` 打开同一站点。远程交互会话一直使用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
+在服务器上运行 `bucketport --profile system shell` 打开本地系统服务。在笔记本上运行 `bucketport --host obs-site shell` 打开同一站点，其中 `obs-site` 代表自己的 OpenSSH 主机别名。远程交互会话一直使用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
 
 ```text
 pwd
@@ -25,15 +25,15 @@ exit
 ## 脚本和大文件
 
 ```sh
-bucketport --host ascend put ./samples.bin runs/samples.bin --json
-bucketport --host ascend get runs/samples.bin ./local-samples.bin --json
-bucketport --host ascend put --recursive ./weights runs/weights
-bucketport --host ascend get --recursive runs/weights ./weights-copy
-bucketport --host ascend mv --recursive runs/weights archived/weights
-bucketport --host ascend rm --recursive archived/weights
+bucketport --host obs-site put ./samples.bin runs/samples.bin --json
+bucketport --host obs-site get runs/samples.bin ./local-samples.bin --json
+bucketport --host obs-site put --recursive ./weights runs/weights
+bucketport --host obs-site get --recursive runs/weights ./weights-copy
+bucketport --host obs-site mv --recursive runs/weights archived/weights
+bucketport --host obs-site rm --recursive archived/weights
 ```
 
-每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host ascend shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
+每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host obs-site shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
 
 - 默认保留上传源文件，已有目标需要 `--overwrite`。`put --remove-source LOCAL REMOTE` 会在上传完成后核对远端的大小和 SHA-256 元数据，并核对源文件的设备、inode、大小和时间戳，再删除本地源。用于稳定、已停止写入的源文件。
 - 大于 16 MiB 的普通文件分段上传，分段通常为 8 MiB，超大对象会增大分段。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。彻底放弃某次分段上传可用 `abort-put LOCAL REMOTE`。
@@ -44,9 +44,9 @@ bucketport --host ascend rm --recursive archived/weights
 ## 打包冷数据
 
 ```sh
-bucketport --host ascend archive ./dataset archives/run42 --shard-mib 128
-bucketport --host ascend restore archives/run42 ./dataset-restored
-bucketport --host ascend restore archives/run42 ./first-shard --shard 1
+bucketport --host obs-site archive ./dataset archives/run42 --shard-mib 128
+bucketport --host obs-site restore archives/run42 ./dataset-restored
+bucketport --host obs-site restore archives/run42 ./first-shard --shard 1
 ```
 
 `archive` 在运行命令的客户端生成 tar 流，并直接分段上传。源目录包含大量小文件时，按分片存入 OBS 可减少对象数。本机无需为整份 tar 预留第二份空间。`--shard-mib` 是目标大小，单个大文件始终放在一个分片内。支持普通文件、空目录和带空格、中文的文件名。恢复会保存文件的普通权限位。符号链接、设备文件等特殊项会报错。目录权限、属主、ACL、硬链接关系和时间戳不属于归档格式。
@@ -64,10 +64,10 @@ bucketport --host ascend restore archives/run42 ./first-shard --shard 1
 ```sh
 bucketport config bind mykey --credentials-file ~/.secrets/credentials.csv
 bucketport config add east --region cn-east-4 --root obs://example-east/my-prefix/ --credential mykey --home research
-bucketport config add guiyang --region cn-southwest-2 --root obs://example-guiyang/my-prefix/ --credential mykey --home research
+bucketport config add southwest --region cn-southwest-2 --root obs://example-southwest/my-prefix/ --credential mykey --home research
 bucketport config default east
 bucketport --profile east shell
-bucketport --profile guiyang ls
+bucketport --profile southwest ls
 bucketport config export ./bucketport-profiles.json
 ```
 
@@ -85,19 +85,19 @@ bucketport --profile east ls /home/research
 bucketport service enable --user --profile east
 bucketport --profile user-service ls
 bucketport --profile system ls /public
-bucketport service restart --user --profile guiyang
+bucketport service restart --user --profile southwest
 bucketport service disable --user
 ```
 
-`system` 选本机的公共站点，`user-service` 选本机个人服务，`east` 等个人别名选该配置直连。`--host ascend` 总是选择远端系统站点。显式选择优先。本地没有显式选择时，依次使用已配置默认值、已安装的系统站点、名为 `personal` 的别名、唯一的个人别名，最后尝试系统站点。指定或默认的入口连接失败会报错。个人服务已在运行时，更换其活动别名用 `restart --user --profile ALIAS`。导入配置可合并同名个人别名，原有默认配置保留。
+`system` 选本机的公共站点，`user-service` 选本机个人服务，`east` 等个人别名选该配置直连。`--host obs-site` 总是选择远端系统站点。显式选择优先。本地没有显式选择时，依次使用已配置默认值、已安装的系统站点、名为 `personal` 的别名、唯一的个人别名，最后尝试系统站点。指定或默认的入口连接失败会报错。个人服务已在运行时，更换其活动别名用 `restart --user --profile ALIAS`。导入配置可合并同名个人别名，原有默认配置保留。
 
 ## 站点和个人空间之间复制
 
 同一站点内的 `cp /public/file my-copy` 由站点授权，在 OBS 内完成。在一个远程站点和一个本机个人别名之间，可以在复制命令中标明个人别名和虚拟路径。
 
 ```sh
-bucketport --host ascend cp /public/dataset.tar east:/home/research/dataset.tar
-bucketport --host ascend cp east:/home/research/result.tar result.tar
+bucketport --host obs-site cp /public/dataset.tar east:/home/research/dataset.tar
+bucketport --host obs-site cp east:/home/research/result.tar result.tar
 ```
 
 这些跨入口命令要求同区域，且执行 OBS 复制的个人身份对物理源有读权限、对物理目标有写权限。Bucketport 同时检查站点的虚拟路径权限。SSH 登录资格不会给个人 AK/SK 增加云端权限。只有站点身份能访问站点前缀时，可以在笔记本上从一个入口 `get` 到本地，再向另一个入口 `put`。两次文件传输都在该笔记本和 OBS 之间。跨区域同样可以显式取放。两个区域的别名独立管理，自动同步未实现。

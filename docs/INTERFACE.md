@@ -1,13 +1,13 @@
 # CLI 与协议 v1
 
-modelartsctl 或其他程序可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
+脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
 ```sh
 bucketport --version --json
-bucketport --host ascend pwd --json
-bucketport --host ascend ls /public/datasets --limit 100 --json
-bucketport --host ascend stat /public/datasets/v1.tar --json
-bucketport --host ascend get /public/datasets/v1.tar ./v1.tar --json
+bucketport --host obs-site pwd --json
+bucketport --host obs-site ls /public/datasets --limit 100 --json
+bucketport --host obs-site stat /public/datasets/v1.tar --json
+bucketport --host obs-site get /public/datasets/v1.tar ./v1.tar --json
 bucketport --profile east put ./output.bin runs/output.bin --json
 ```
 
@@ -39,4 +39,4 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 控制协议每行一个 JSON 请求，每行一个响应，同一连接顺序应答。请求必须带 `"v":1` 与 `"op"`。握手 `{"v":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
-对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域复制、无权限身份之间的自动搬运和多区域同步在 v0.1.0 会要求调用方显式选择流程。
+对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。

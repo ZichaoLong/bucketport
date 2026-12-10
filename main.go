@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const usage = `Bucketport 0.1.0 — Linux OBS file manager
+const usage = `Bucketport ` + version + ` — Linux OBS file manager
   bucketport install --user|--system
   bucketport uninstall|purge --user|--system [--dry-run]
   bucketport config bind REF --credentials-file CSV
