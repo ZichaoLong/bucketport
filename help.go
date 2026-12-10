@@ -10,7 +10,7 @@ import (
 type commandDoc struct{ usage, description, flags, example string }
 
 var commands = map[string]commandDoc{
-	"shell":          {"shell", "进入交互终端，复用同一控制连接。", "", "bucketport --host my-site shell"},
+	"shell":          {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":            {"pwd", "显示当前 OBS 虚拟目录。", "", "pwd"},
 	"cd":             {"cd [REMOTE_DIR]", "切换目录，省略路径返回自己的家目录。", "", "cd /public"},
 	"ls":             {"ls [REMOTE_DIR]", "浏览本身份可见的目录。归档根默认显示实际分片。", "refresh limit cursor shards", "ls /public"},
