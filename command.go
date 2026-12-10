@@ -24,7 +24,8 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	op := args[0]
 	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify"}, op)
-	if transfer || slices.Contains([]string{"ls", "view", "retire"}, op) {
+	// These management commands can also read a manifest over direct HTTPS.
+	if transfer || slices.Contains([]string{"ls", "view", "retire", "archive-abort"}, op) {
 		cfg, e := loadConfig()
 		if e != nil {
 			return nil, e
