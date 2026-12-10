@@ -60,6 +60,9 @@ func cloudErr(err error) error {
 		if e.StatusCode == 404 {
 			return fault("not_found", "object or upload does not exist")
 		}
+		if e.StatusCode == 403 {
+			return fault("obs", fmt.Sprintf("OBS 拒绝访问，请核对云身份在所选桶和前缀的权限（HTTP 403 %s，request %s）。", e.Code, e.RequestId))
+		}
 		return fault("obs", fmt.Sprintf("HTTP %d %s (request %s)", e.StatusCode, e.Code, e.RequestId))
 	}
 	return fault("obs_transport", "OBS request failed; check the regional endpoint and network")

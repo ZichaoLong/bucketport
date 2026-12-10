@@ -48,7 +48,12 @@ with tempfile.TemporaryDirectory() as work:
                 assert child.wait(timeout=8) == 0
                 tail = until(master, b"\r\n")
                 assert tail.endswith(b"\r\n"), tail
-                assert termios.tcgetattr(slave) == saved
+                restored = termios.tcgetattr(slave)
+                # BSD sets PENDIN when entering canonical mode to retype pending input.
+                # It is transient kernel state, independent of the caller's terminal settings.
+                for attrs in (saved, restored):
+                    attrs[3] &= ~getattr(termios, "PENDIN", 0)
+                assert restored == saved, (end, saved, restored)
         finally:
             os.close(slave)
             os.close(master)

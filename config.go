@@ -80,7 +80,11 @@ func currentName() string {
 	if e != nil {
 		return strconv.Itoa(os.Getuid())
 	}
-	return filepath.Base(u.Username)
+	name := filepath.Base(u.Username)
+	if !nameRE.MatchString(name) {
+		return "personal"
+	}
+	return name
 }
 func hexID() string {
 	var b [16]byte

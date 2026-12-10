@@ -447,13 +447,17 @@ func (c *Client) shell() error {
 		}
 	}
 }
-func readTerminalLine(t *term.Terminal) (string, error) {
+func readTerminalLine(t *term.Terminal) (line string, err error) {
 	fd := int(os.Stdin.Fd())
 	state, e := term.MakeRaw(fd)
 	if e != nil {
 		return "", e
 	}
-	defer term.Restore(fd, state)
+	defer func() {
+		if e := term.Restore(fd, state); e != nil {
+			err = e
+		}
+	}()
 	return t.ReadLine()
 }
 func rootRequired() error { return fault("denied", "此操作需要 Linux 系统管理员权限。") }

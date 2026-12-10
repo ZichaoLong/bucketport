@@ -354,10 +354,19 @@ func socketSession(p string) (Session, error) {
 	return &wire{c, scanner(c), c.Close}, nil
 }
 func remoteSession(host string) (Session, error) {
-	if strings.HasPrefix(host, "-") || host == "" || strings.ContainsAny(host, " \t\r\n") {
+	cmd, e := sshCommand(host)
+	if e != nil {
+		return nil, e
+	}
+	return sshWire(cmd)
+}
+func sshCommand(host string) (*exec.Cmd, error) {
+	if strings.HasPrefix(host, "-") || host == "" || strings.ContainsAny(host, " \t") || strings.IndexFunc(host, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
 		return nil, fail("invalid SSH host alias")
 	}
-	cmd := exec.Command("ssh", "-T", "-o", "ForwardAgent=no", "--", host, "/usr/local/bin/bucketport", "bridge")
+	return exec.Command("ssh", "-T", "-o", "ForwardAgent=no", "--", host, "/usr/local/bin/bucketport", "bridge"), nil
+}
+func sshWire(cmd *exec.Cmd) (Session, error) {
 	cmd.Stderr = os.Stderr
 	in, e := cmd.StdinPipe()
 	if e != nil {

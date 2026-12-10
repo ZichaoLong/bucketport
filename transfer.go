@@ -329,6 +329,10 @@ type downloadState struct {
 
 func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	result := receipt{Path: local, Route: "obs-to-client"}
+	i, e := c.stat(p)
+	if e != nil {
+		return result, e
+	}
 	lp, e := filepath.Abs(local)
 	if e != nil {
 		return result, e
@@ -345,17 +349,13 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 		return result, e
 	}
 	defer dir.Close()
-	result, e = c.getAt(p, dir, filepath.Base(lp), overwrite)
+	result, e = c.getAt(p, dir, filepath.Base(lp), i, overwrite)
 	result.Path = local
 	return result, e
 }
-func (c *Client) getAt(p string, dir *os.Root, name string, overwrite bool) (receipt, error) {
+func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bool) (receipt, error) {
 	canonicalTarget := filepath.Join(dir.Name(), name)
 	result := receipt{Path: canonicalTarget, Route: "obs-to-client"}
-	i, e := c.stat(p)
-	if e != nil {
-		return result, e
-	}
 	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
 	unlock, e := checkpointLock(journal)
 	if e != nil {

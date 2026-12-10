@@ -155,23 +155,22 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 		if !safeRelative(rel) {
 			return nil, fail("invalid relative object key")
 		}
+		info, er := c.stat(k)
+		if er != nil {
+			return nil, er
+		}
 		d, er := openUnder(local, path.Dir(rel))
 		if er != nil {
 			return nil, er
 		}
 		name := path.Base(rel)
-		_, er = c.getAt(k, d, name, ow)
+		_, er = c.getAt(k, d, name, info, ow)
 		if isCode(er, "exists") {
-			info, err := c.stat(k)
-			if err == nil {
-				var ok bool
-				ok, err = localMatchesAt(d, name, info)
-				if ok {
-					er = nil
-				}
-			}
-			if err != nil {
-				er = err
+			ok, matchErr := localMatchesAt(d, name, info)
+			if matchErr != nil {
+				er = matchErr
+			} else if ok {
+				er = nil
 			}
 		}
 		d.Close()
