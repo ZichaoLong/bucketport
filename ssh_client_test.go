@@ -121,8 +121,23 @@ func serveTestSSH(listener net.Listener, cfg *ssh.ServerConfig) error {
 		}
 		r.Reply(true, nil)
 		serveLoop(bridgeStream{stream}, testBackend())
-		_, err = stream.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
-		return err
+		if err = stream.CloseWrite(); err != nil {
+			return err
+		}
+		if _, err = stream.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0})); err != nil {
+			return err
+		}
+		if err = stream.Close(); err != nil {
+			return err
+		}
+		// OpenSSH sends a disconnect after receiving the channel's exit and close.
+		// Leave the TCP connection open until the native client has read both.
+		err = server.Wait()
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return err
+		}
+		return nil
 	}
 	return io.ErrUnexpectedEOF
 }
