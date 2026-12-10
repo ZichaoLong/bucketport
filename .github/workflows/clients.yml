@@ -25,7 +25,7 @@ jobs:
           python3 tests/terminal.py ./bin/bucketport
           ./bin/bucketport install --user
           export PATH="$HOME/.local/bin:$PATH"
-          source <(bucketport completion bash)
+          source "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/bucketport"
           COMP_WORDS=(bucketport conf) COMP_CWORD=1
           _bucketport
           [[ ${COMPREPLY[0]} == config ]]
@@ -37,6 +37,8 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          python -m pip install --only-binary=:all: pywinpty==3.1.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/terminal_windows.py ./bin/bucketport.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./bin/bucketport.exe install --user

@@ -44,7 +44,7 @@ bucketport --version
 
 个人安装将程序放在用户主目录的 `.local/bin`。请把该目录加入用户的 PATH，使新终端也能找到程序。共享站点的管理员在 Linux 上使用下节的 `install --system`。Windows 和 macOS 可通过 OpenSSH 连接站点，也可直接用个人配置连接 OBS。
 
-**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `source <(bucketport completion bash)`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如 `put` 先补全本机文件，`get` 先补全 OBS 对象。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
+**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `eval "$(bucketport completion bash)"`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如 `put` 先补全本机文件，`get` 先补全 OBS 对象。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
 
 ## 共享站点
 
