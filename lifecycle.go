@@ -394,7 +394,7 @@ func uninstall(system, purge bool) error {
 		return nil
 	}
 	if system {
-		for _, p := range []string{siteConfig} {
+		for _, p := range []string{siteConfig, siteConfig + ".lock"} {
 			if e := safeRemove(p); e != nil {
 				return e
 			}

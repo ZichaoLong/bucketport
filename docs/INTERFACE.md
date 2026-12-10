@@ -1,4 +1,4 @@
-# CLI 与协议 v1
+# CLI 与协议 v2
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -20,7 +20,11 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
 | `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
 | `archive LOCAL REMOTE` | `manifest`、`generation`、`files`、`shards`，源清理成功时另有 `local_cleanup` |
-| `restore REMOTE LOCAL` | `files`、`path`、`quota_checked` |
+| `ls ARCHIVE` | `view: "shards"`、`generation`、`manifest_status`、`shards`，可有 `next`。行内含实际对象名、代号、大小和状态 |
+| `restore REMOTE LOCAL` | `files`、`path`、`quota_checked`、`obs_payload_bytes` |
+| `restore --list` / `restore --dry-run` | 清单中的目录汇总及成员 / 选中路径、文件数、字节与 inode 估算。`obs_payload_bytes` 只统计要读取的分片正文，清单和 HTTPS 封装另计 |
+| `verify ARCHIVE [--shard N]` / `retire ARCHIVE --generation ID [--dry-run]` | 核验的分片数及代号 / 对象名、字节、代号及预演标识 |
+| `config status` | `managed`、`personal_jobs`、`host`。受管机的 `host.limits`、`host_active`、`uid_active`、`host_waiting` 与 `control_active` 表示本机配置和占用 |
 | `service status` | `ActiveState`、`SubState`、`LoadState`、`UnitFileState`、`MainPID` 等 systemd 字符串字段 |
 | `uninstall --dry-run`、`purge --dry-run` | 可能处理的本机路径数组，按指定安装范围返回 |
 | 其他无专用回执的配置、安装、服务变更、传输中止 | `{"ok":true}` |
@@ -37,6 +41,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
 
-控制协议每行一个 JSON 请求，每行一个响应，同一连接顺序应答。请求必须带 `"v":1` 与 `"op"`。握手 `{"v":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":2` 与 `"op"`。握手 `{"v":2,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
+
+归档格式 v2 的清单为每个普通文件保存 `name`、`offset`、`size`、`shard` 和 `sha256`。偏移从对应未压缩 tar 起点开始。CLI 在按路径恢复时验证对象身份及成员哈希。v0.3.0 的客户端和站点应同步升级，v1 归档如需使用请用原版本还原。

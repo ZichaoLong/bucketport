@@ -1,5 +1,5 @@
 _bucketport() {
-    local cur word
+    local cur word kind
     local -a words
     local cword
     if declare -F _get_comp_words_by_ref >/dev/null; then
@@ -10,9 +10,11 @@ _bucketport() {
         cur=${words[cword]}
     fi
     COMPREPLY=()
-    while IFS= read -r word; do COMPREPLY+=("$word"); done < <(
-        command bucketport __complete "@$cur" "${words[@]:1:cword-1}"
+    { IFS= read -r kind
+      while IFS= read -r word; do COMPREPLY+=("$word"); done
+    } < <(
+        command bucketport __complete-bash "@$cur" "${words[@]:1:cword-1}"
     )
-    compopt -o filenames 2>/dev/null || :
+    if [[ $kind == local ]]; then compopt -o filenames 2>/dev/null || :; fi
 }
 complete -F _bucketport bucketport

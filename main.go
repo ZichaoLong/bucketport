@@ -16,35 +16,25 @@ import (
 	"time"
 )
 
-const usage = `Bucketport ` + version + ` — OBS file manager (Linux, macOS, Windows)
-  bucketport install --user|--system
-  bucketport uninstall|purge --user|--system [--dry-run]
-  bucketport config bind REF --credentials-file CSV
-  bucketport config add ALIAS --region REGION --root obs://BUCKET/PREFIX/ --credential REF [--home NAME]
-  bucketport config site --region REGION --root obs://BUCKET/PREFIX/ --credentials-file CSV --admins LOGIN[,LOGIN] [--members LOGIN[,LOGIN]]
-  bucketport config show|remove ALIAS|default ALIAS|export FILE|import FILE
-  bucketport service enable|disable|start|stop|restart|status --system|--user [--profile ALIAS]
+const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [connection] pwd|ls [PATH]|stat PATH|get REMOTE LOCAL|put LOCAL REMOTE
-  bucketport [connection] cp|mv SOURCE TARGET | rm PATH
-  bucketport [connection] archive LOCAL_DIR REMOTE_DIR | restore REMOTE_DIR LOCAL_DIR
-  options: --json --refresh --limit N --cursor TOKEN --recursive --overwrite --remove-source
-  archive: --shard-mib N    restore: --shard N    transfers: abort-put|archive-abort LOCAL REMOTE
-  bucketport completion bash|zsh|powershell
-  bucketport members export|import FILE
-  use ALIAS:/home/NAME/key for same-region copy between personal profiles
+  put -r ./dir dir       get -r dir ./dir       cd, ls, pwd, stat, cp, mv, rm
+  bucketport help COMMAND                 bucketport help config add
+  bucketport config | install | uninstall | purge | service | completion
+  Cold archives: archive, restore, view, verify, retire, archive-abort
 `
 
 type options struct {
-	v map[string]string
-	b map[string]bool
+	v     map[string]string
+	b     map[string]bool
+	paths []string
 }
 
 func parse(args []string) (options, []string, error) {
-	o := options{map[string]string{}, map[string]bool{}}
+	o := options{v: map[string]string{}, b: map[string]bool{}}
 	var pos []string
-	values := " host profile region root credential credentials-file home admins members limit cursor shard-mib shard "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version "
+	values := " " + valueFlags + " "
+	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -70,6 +60,9 @@ func parse(args []string) (options, []string, error) {
 				}
 				i++
 				val = args[i]
+			}
+			if name == "path" {
+				o.paths = append(o.paths, val)
 			}
 			o.v[name] = val
 		case strings.Contains(bools, " "+name+" ") && name != "" && !eq:
@@ -102,6 +95,30 @@ func configCmd(a []string, o options) (any, error) {
 	}
 	args := a[1:]
 	switch action {
+	case "jobs":
+		if len(args) != 1 {
+			return nil, fail("usage: config jobs N")
+		}
+		n, e := strconv.Atoi(args[0])
+		if e != nil || n < 1 || n > 256 {
+			return nil, fail("jobs must be 1..256")
+		}
+		return n, editConfig(func(c *Config) error { c.Jobs = n; return nil })
+	case "limits":
+		if len(args) != 0 {
+			return nil, fail("unexpected argument")
+		}
+		return configureLimits(o)
+	case "status":
+		cfg, e := loadConfig()
+		if e != nil {
+			return nil, e
+		}
+		status, managed, e := hostStatus()
+		if e != nil {
+			return nil, e
+		}
+		return map[string]any{"personal_jobs": personalJobs(cfg), "managed": managed, "host": status}, nil
 	case "show":
 		return loadConfig()
 	case "bind":
@@ -160,7 +177,16 @@ func configCmd(a []string, o options) (any, error) {
 					members = append(members, n)
 				}
 			}
-			return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity})
+			lock, e := fileLock(siteConfig + ".lock")
+			if e != nil {
+				return nil, e
+			}
+			defer lock()
+			var previous Site
+			if e = readJSON(siteConfig, &previous); e != nil && !errors.Is(e, os.ErrNotExist) {
+				return nil, e
+			}
+			return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits})
 		}
 		if len(args) != 1 || !validAlias(args[0]) {
 			return nil, fail("invalid or reserved profile alias")
@@ -195,6 +221,7 @@ func configCmd(a []string, o options) (any, error) {
 				return nil, e
 			}
 			c.Credentials = nil
+			c.Jobs = 0
 			return nil, writeJSON(args[0], c)
 		}
 		var in Config
@@ -229,6 +256,15 @@ func emit(v any, machine bool) error {
 			return nil
 		case string:
 			fmt.Println(r)
+			return nil
+		case shardView:
+			fmt.Printf("分片视图  当前版本 %s  清单 %s\n", r.Generation, r.Manifest)
+			for _, row := range r.Shards {
+				fmt.Printf("%12d B  %-12s  %s\n", row.Bytes, row.Status, row.Object)
+			}
+			if r.Next != "" {
+				fmt.Println("--cursor", r.Next)
+			}
 			return nil
 		case Page:
 			for _, i := range r.Entries {
@@ -276,14 +312,12 @@ func (c *Client) list(p, marker string, limit int, refresh bool) (Page, error) {
 	c.pages[key] = cachedPage{*a.Page, time.Now().Add(4 * time.Second)}
 	return *a.Page, nil
 }
-func (c *Client) cmd(args []string, o options) (any, error) {
+func (c *Client) execute(args []string, o options) (any, error) {
 	if len(args) == 0 {
 		return nil, fail("command required")
 	}
 	op, a := args[0], args[1:]
-	if o.b["dry-run"] {
-		return nil, fail("--dry-run is supported by uninstall and purge")
-	}
+
 	if o.b["remove-source"] && op != "put" && op != "archive" {
 		return nil, fail("--remove-source applies to put and archive")
 	}
@@ -365,6 +399,9 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			if strings.HasSuffix(remote, "/") {
 				p = path.Join(p, filepath.Base(local))
 			}
+			if e = c.ordinaryObject(p); e != nil {
+				return nil, e
+			}
 			if o.b["recursive"] {
 				return c.putTree(local, p, ow, o.b["remove-source"])
 			}
@@ -374,6 +411,9 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		case "abort-put":
 			return nil, c.abortPut(local, p)
 		case "archive":
+			if protectedShard(p) {
+				return nil, fail("choose an archive root outside the reserved shard directory")
+			}
 			return c.archive(local, p, o)
 		case "restore":
 			return c.restore(p, local, o)
@@ -401,7 +441,11 @@ func (c *Client) shell() error {
 	for {
 		var line string
 		if interactive {
-			editor.SetPrompt(fmt.Sprintf("%s:%s> ", c.label, c.cwd))
+			label := c.label
+			if c.filesView != nil {
+				label += "[清单·只读]"
+			}
+			editor.SetPrompt(fmt.Sprintf("%s:%s> ", label, c.cwd))
 			if w, h, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 && h > 0 {
 				editor.SetSize(w, h)
 			}
@@ -422,15 +466,21 @@ func (c *Client) shell() error {
 		}
 		a, e := words(line)
 		if e == nil && len(a) > 0 {
-			if a[0] == "exit" || a[0] == "quit" {
-				return nil
-			}
-			if a[0] == "help" {
-				fmt.Print(usage)
-				continue
-			}
 			var o options
 			o, a, e = parse(a)
+			if e == nil && (o.b["help"] || len(a) > 0 && a[0] == "help") {
+				e = printHelp(os.Stdout, a)
+				if e == nil {
+					continue
+				}
+			}
+			if e == nil && o.b["version"] {
+				fmt.Println(version)
+				continue
+			}
+			if e == nil && len(a) == 1 && (a[0] == "exit" || a[0] == "quit") {
+				return nil
+			}
 			if e == nil {
 				var v any
 				v, e = c.cmd(a, o)
@@ -465,8 +515,16 @@ func clientOnly() error {
 	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")
 }
 func run(a []string) (err error) {
-	if len(a) > 1 && a[0] == "__complete" && strings.HasPrefix(a[1], "@") {
-		for _, v := range completions(nil, a[2:], a[1][1:]) {
+	if len(a) > 1 && (a[0] == "__complete" || a[0] == "__complete-bash") && strings.HasPrefix(a[1], "@") {
+		items, local := completeResult(nil, a[2:], a[1][1:])
+		if a[0] == "__complete-bash" {
+			if local {
+				fmt.Println("local")
+			} else {
+				fmt.Println("words")
+			}
+		}
+		for _, v := range items {
 			fmt.Println(v)
 		}
 		return nil
@@ -478,13 +536,12 @@ func run(a []string) (err error) {
 	if o.b["version"] {
 		return emit(version, o.b["json"])
 	}
-	if o.b["help"] || len(args) == 0 {
-		fmt.Print(usage)
-		return nil
+	if o.b["help"] || len(args) == 0 || args[0] == "help" {
+		return printHelp(os.Stdout, args)
 	}
 	cmd := args[0]
-	if o.b["dry-run"] && cmd != "uninstall" && cmd != "purge" {
-		return fail("--dry-run is supported by uninstall and purge")
+	if e = validateFlags(args, o); e != nil {
+		return e
 	}
 	if !linuxService && (cmd == "service" || cmd == "members" || cmd == "serve" || cmd == "bridge" || o.b["system"] || cmd == "config" && len(args) > 1 && args[1] == "site") {
 		return clientOnly()

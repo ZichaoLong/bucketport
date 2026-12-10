@@ -49,7 +49,7 @@ func TestExplicitSelectionAndDryRun(t *testing.T) {
 	if ep != c || p != "/public/entry" {
 		t.Fatal(p)
 	}
-	if err = run([]string{"rm", "example", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "uninstall and purge") {
+	if err = run([]string{"rm", "example", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "--dry-run does not apply to rm") {
 		t.Fatal(err)
 	}
 	profile := testBackend().cloud.profile

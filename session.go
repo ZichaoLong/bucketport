@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type Request struct {
+	Seq       uint64  `json:"seq,omitempty"`
 	V         int     `json:"v"`
 	Op        string  `json:"op"`
 	Path      string  `json:"path,omitempty"`
@@ -24,6 +27,7 @@ type Request struct {
 	Marker    string  `json:"marker,omitempty"`
 	Limit     int     `json:"limit,omitempty"`
 	Overwrite bool    `json:"overwrite,omitempty"`
+	Archive   bool    `json:"archive,omitempty"`
 	SHA       string  `json:"sha256,omitempty"`
 	MD5       string  `json:"md5,omitempty"`
 	ID        string  `json:"upload,omitempty"`
@@ -39,6 +43,7 @@ type Hello struct {
 	Version int    `json:"protocol"`
 }
 type Answer struct {
+	Seq      uint64     `json:"seq,omitempty"`
 	Location *placement `json:"location,omitempty"`
 	Hello    *Hello     `json:"hello,omitempty"`
 	Page     *Page      `json:"page,omitempty"`
@@ -192,6 +197,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 					return a, er
 				}
 				h["x-obs-meta-sha256"] = r.SHA
+				if r.Archive {
+					h["x-obs-meta-bucketport-format"] = "indexed-tar-v2"
+				}
 				if !r.Overwrite {
 					h["x-obs-forbid-overwrite"] = "true"
 				}
@@ -262,37 +270,57 @@ func scanner(r io.Reader) *bufio.Scanner {
 	s.Buffer(make([]byte, 8192), 8<<20)
 	return s
 }
-func serveLoop(c io.ReadWriteCloser, b *Backend) {
-	defer c.Close()
+func serveLoop(c io.ReadWriteCloser, b *Backend) { serveControl(c, b, nil, owner{}) }
+
+func serveControl(c io.ReadWriteCloser, b *Backend, pool *fairPool, id owner) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	var write sync.Mutex
+	defer func() { cancel(); wg.Wait(); c.Close() }()
 	scan := scanner(c)
 	enc := json.NewEncoder(c)
+	outstanding := make(chan struct{}, 64)
 	for scan.Scan() {
 		var req Request
-		var a Answer
-		e := json.Unmarshal(scan.Bytes(), &req)
-		if e == nil && req.V != protocol {
-			e = fail("incompatible protocol version")
-		}
-		if e == nil {
-			a, e = b.Call(req)
-		}
-		if e != nil {
-			a = Answer{Error: asFault(e)}
-		}
-		if b.site {
-			result := "ok"
-			if a.Error != nil {
-				result = a.Error.Code
-			}
-			sop := req.Op
-			if len(sop) > 20 || !nameRE.MatchString(sop) {
-				sop = "invalid"
-			}
-			log.Printf("principal=%s op=%s path_id=%.16s result=%s", b.name, sop, digestID(req.Path, req.To), result)
-		}
-		if enc.Encode(a) != nil {
+		if err := json.Unmarshal(scan.Bytes(), &req); err != nil || req.V != protocol {
 			return
 		}
+		outstanding <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-outstanding }()
+			if pool != nil {
+				release, e := pool.acquire(ctx, id)
+				if e != nil {
+					return
+				}
+				defer release()
+			}
+			a, e := b.Call(req)
+			if e != nil {
+				a = Answer{Error: asFault(e)}
+			}
+			a.Seq = req.Seq
+			if b.site {
+				result := "ok"
+				if a.Error != nil {
+					result = a.Error.Code
+				}
+				op := req.Op
+				if len(op) > 20 || !nameRE.MatchString(op) {
+					op = "invalid"
+				}
+				log.Printf("principal=%s op=%s path_id=%.16s result=%s", b.name, op, digestID(req.Path, req.To), result)
+			}
+			write.Lock()
+			err := enc.Encode(a)
+			write.Unlock()
+			if err != nil {
+				cancel()
+				c.Close()
+			}
+		}()
 	}
 }
 func personalBackend(alias string) (*Backend, error) {
@@ -319,25 +347,75 @@ func personalBackend(alias string) (*Backend, error) {
 	return &Backend{c, p.Home, p.Prefix, true, false}, nil
 }
 
+// A single SSH stream carries concurrent control requests. Payloads travel over HTTPS.
 type wire struct {
 	in      io.WriteCloser
-	reader  *bufio.Scanner
 	closeFn func() error
+	write   sync.Mutex
+	mu      sync.Mutex
+	next    uint64
+	pending map[uint64]chan Answer
+	err     error
 }
 
+func newWire(in io.WriteCloser, out io.Reader, closeFn func() error) *wire {
+	w := &wire{in: in, closeFn: closeFn, pending: make(map[uint64]chan Answer)}
+	go w.read(out)
+	return w
+}
+func (w *wire) read(out io.Reader) {
+	scan := scanner(out)
+	var err error = fail("control connection ended")
+	for scan.Scan() {
+		var a Answer
+		if json.Unmarshal(scan.Bytes(), &a) != nil {
+			err = fail("invalid control response")
+			break
+		}
+		w.mu.Lock()
+		ch := w.pending[a.Seq]
+		delete(w.pending, a.Seq)
+		w.mu.Unlock()
+		if ch == nil {
+			if a.Error != nil {
+				err = a.Error
+			}
+			break
+		}
+		ch <- a
+	}
+	w.mu.Lock()
+	w.err = err
+	for k, ch := range w.pending {
+		ch <- Answer{Error: asFault(err)}
+		delete(w.pending, k)
+	}
+	w.mu.Unlock()
+}
 func (w *wire) Close() error { return w.closeFn() }
 func (w *wire) Call(r Request) (Answer, error) {
+	w.mu.Lock()
+	if w.err != nil {
+		e := w.err
+		w.mu.Unlock()
+		return Answer{}, e
+	}
+	w.next++
+	r.Seq = w.next
 	r.V = protocol
-	var a Answer
-	if e := json.NewEncoder(w.in).Encode(r); e != nil {
-		return a, fail("control connection lost: %w", e)
+	ch := make(chan Answer, 1)
+	w.pending[r.Seq] = ch
+	w.mu.Unlock()
+	w.write.Lock()
+	e := json.NewEncoder(w.in).Encode(r)
+	w.write.Unlock()
+	if e != nil {
+		w.mu.Lock()
+		delete(w.pending, r.Seq)
+		w.mu.Unlock()
+		return Answer{}, fail("control connection lost: %w", e)
 	}
-	if !w.reader.Scan() {
-		return a, fail("control connection ended")
-	}
-	if e := json.Unmarshal(w.reader.Bytes(), &a); e != nil {
-		return a, fail("invalid control response")
-	}
+	a := <-ch
 	if a.Error != nil {
 		return a, a.Error
 	}
@@ -351,7 +429,7 @@ func socketSession(p string) (Session, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &wire{c, scanner(c), c.Close}, nil
+	return newWire(c, c, c.Close), nil
 }
 func remoteSession(host string) (Session, error) {
 	cmd, e := sshCommand(host)
@@ -379,7 +457,7 @@ func sshWire(cmd *exec.Cmd) (Session, error) {
 	if e = cmd.Start(); e != nil {
 		return nil, e
 	}
-	return &wire{in, scanner(out), func() error { in.Close(); return cmd.Wait() }}, nil
+	return newWire(in, out, func() error { in.Close(); return cmd.Wait() }), nil
 }
 func bridge() error {
 	c, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: siteSocket, Net: "unix"})

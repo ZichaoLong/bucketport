@@ -57,7 +57,7 @@ func TestVirtualScope(t *testing.T) {
 func TestPersistentProtocol(t *testing.T) {
 	left, right := net.Pipe()
 	go serveLoop(right, testBackend())
-	s := &wire{left, scanner(left), left.Close}
+	s := newWire(left, left, left.Close)
 	defer s.Close()
 	a, e := s.Call(Request{Op: "hello"})
 	if e != nil || a.Hello.Home != "/home/alice" {
@@ -181,7 +181,7 @@ func TestArchiveExtraction(t *testing.T) {
 	}
 }
 func TestManifestPaths(t *testing.T) {
-	m := manifest{Version: 1, Generation: hexID()}
+	m := manifest{Version: archiveVersion, Generation: hexID()}
 	m.Shards = []shard{{Name: "../../home/other", SHA: hashString(nil)}}
 	if m.validate() == nil {
 		t.Fatal("unconfined shard name")
@@ -270,7 +270,7 @@ func TestMoveLostDeleteResponse(t *testing.T) {
 	}
 }
 func TestManifestJSONRoundTrip(t *testing.T) {
-	m := manifest{Version: 1, Generation: hexID(), Directories: []string{"empty"}}
+	m := manifest{Version: archiveVersion, Generation: hexID(), Directories: []string{"empty"}}
 	b, _ := json.Marshal(m)
 	var m2 manifest
 	if e := json.Unmarshal(b, &m2); e != nil || m2.validate() != nil {

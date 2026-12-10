@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,6 +143,7 @@ func (c *Cloud) ticket(method, key string, headers, query map[string]string) (Ti
 }
 
 type Info struct {
+	Archive  bool   `json:"archive,omitempty"`
 	Key      string `json:"name,omitempty"`
 	Dir      bool   `json:"directory,omitempty"`
 	Size     int64  `json:"size"`
@@ -159,7 +161,7 @@ func (c *Cloud) head(key string) (Info, error) {
 	if e != nil {
 		return Info{}, cloudErr(e)
 	}
-	return Info{Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
+	return Info{Archive: o.Metadata["bucketport-format"] == "indexed-tar-v2", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
 }
 
 type Page struct {
@@ -373,7 +375,7 @@ func (c *Cloud) copyFrom(src *Cloud, source, target string, origin Info, overwri
 func validDigest(s string, n int) bool { b, e := hex.DecodeString(s); return e == nil && len(b) == n }
 func validID(s string) bool            { return s != "" && len(s) < 2048 && !strings.ContainsAny(s, "\r\n\x00") }
 func locationID(p Profile) string      { return digestID(p.Region, p.Bucket, p.Prefix, p.Home) }
-func doData(t Ticket, method string, body io.Reader, length int64, extra map[string]string) (*http.Response, error) {
+func doData(ctx context.Context, t Ticket, method string, body io.Reader, length int64, extra map[string]string) (*http.Response, error) {
 	u, e := url.Parse(t.URL)
 	if e != nil || u.Scheme != "https" || u.User != nil {
 		return nil, fail("invalid HTTPS data URL")
@@ -381,7 +383,7 @@ func doData(t Ticket, method string, body io.Reader, length int64, extra map[str
 	if body != nil && length == 0 {
 		body = http.NoBody
 	}
-	req, e := http.NewRequest(method, t.URL, body)
+	req, e := http.NewRequestWithContext(ctx, method, t.URL, body)
 	if e != nil {
 		return nil, fail("invalid signed request")
 	}

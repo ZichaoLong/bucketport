@@ -32,6 +32,20 @@ sudo bucketport service disable --system
 
 `enable` 同时启用并启动，`disable` 同时停用并停止。`start`、`stop`、`restart` 只改变运行状态。`status --json` 输出 systemd 的加载、启用和运行状态。审计记录通过 `journalctl -u bucketport.service` 读取，成功连接后的请求记录登录名、操作、路径摘要及结果。临时签名 URL、请求体和凭据不进入这份操作日志。
 
+## 并发配置
+
+```sh
+sudo bucketport config limits --jobs 4 --per-uid 8 --total 32 --control-uid 16 --control-total 128
+sudo bucketport service restart --system
+bucketport config status --json
+```
+
+`jobs` 是本机每条命令的上限，`per-uid` 汇总同一 Linux UID 的进程，`total` 是全机在途直传的上限。数据名额在 `/run/bucketport/limits.sock` 上按内核提供的 UID、PID 分配。多名用户排队时，空出的名额优先分给当前占用更少且尚可获准的 UID，已开始的段可以完成。连接关闭或进程退出会释放名额。设置须满足 `1 ≤ jobs ≤ per-uid ≤ total`。策略适用于在该机运行的 Bucketport 客户端，系统级网络整形或其他程序的流量由操作系统管理。
+
+通过 SSH 使用本站的笔记本直接连接 OBS，笔记本上的文件并发由其本机控制。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名等控制请求，默认 16、128。不同 SSH 会话按远端 UID 汇总，单个交互会话可同时等待多份响应。这两项与数据名额独立。个人机器使用 `config jobs N` 或 `put/get --jobs N`，支持 1 至 256。`config status` 报告执行命令所在机器的策略和即时占用。
+
+用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。归档布局用于已稳定的数据，覆盖同一个归档、源清理和旧代回收应避开同时写入同一归档的窗口。每个发布者使用独立的快照目录即可并行发布。存在已上传但未被当前清单引用的分片时，工具仅凭可核实的归档或退役记录清理相应版本。
+
 ## 身份、目录和云权限
 
 | 虚拟目录 | OBS 中相对站点根的位置 | 授权 |

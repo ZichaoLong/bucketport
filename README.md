@@ -7,6 +7,22 @@ Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、m
 | [共享站点](#共享站点) | 管理员提供 AK/SK，成员用服务器账户或 SSH 登录 | 站点分配的个人目录和全站共享的 `/public` |
 | [个人多区域](#个人多区域) | 用户有自己的 AK/SK，希望从多台机器管理 OBS | 所选别名对应的区域、桶和个人前缀 |
 
+## 服务器已经安装时
+
+运行 `bucketport shell` 即可进入自己的 OBS 家目录。在笔记本上安装客户端后，运行 `bucketport --host obs-site shell`，其中 `obs-site` 是日常使用的 SSH 别名。
+
+```text
+ls /public
+put -r ./dir dir
+ls dir
+get dir/report.txt ./report.txt
+get -r dir ./dir-copy
+help put
+exit
+```
+
+`put -r` 将目录内的普通文件逐个上传，每个文件都可单独浏览和取回，默认保留本地源。传输期间终端会显示已核验文件数、字节数、速度和当前活动。脚本可执行 `bucketport --host obs-site put -r ./dir dir --json`。大量小文件确定作为冷备时，可选用流式归档和按路径恢复。[用户指南](docs/USER.md)
+
 ## 下载与安装
 
 用浏览器下载与**操作系统和处理器**都匹配的包，以及同一版本的 [SHA256SUMS][checksums]。Linux 和 macOS 可用 `uname -m` 查看架构，Windows 在“设置 → 系统 → 系统信息”中查看系统类型。
@@ -24,7 +40,7 @@ Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、m
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v0.2.0-darwin-arm64
+package=bucketport-v0.3.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -34,7 +50,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v0.2.0-windows-amd64'
+$package = 'bucketport-v0.3.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -63,12 +79,15 @@ sudo /usr/local/bin/bucketport config site \
   --root obs://example-team/bucketport/ \
   --credentials-file /root/.secrets/obs.csv \
   --admins root
+sudo /usr/local/bin/bucketport config limits --jobs 4 --per-uid 8 --total 32
 sudo /usr/local/bin/bucketport service enable --system
 bucketport service status --system --json
 bucketport --profile system ls /public
 ```
 
 `enable` 会立即启动服务并设为开机启动。`ActiveState` 为 `active` 表示服务已就绪，新站点的 `/public` 可以为空。默认向服务器上的 Linux 账户开放，首次连接会自动绑定 UID 和个人目录。`--admins` 填有权发布公共文件的登录名，例如 `root,storageadmin`。管理员轮换凭据或修改站点配置后，重新执行完整的 `config site` 命令，再运行 `sudo bucketport service restart --system`。
+
+服务器上运行的传输由站点统一分配名额。上述配置允许单条命令最多 4 路，同一 UID 最多 8 路，全机最多 32 路。远程客户端直传占用该客户端的网络，站点对浏览和签名请求另行调度。
 
 ### 成员在服务器或笔记本上使用
 
@@ -105,6 +124,7 @@ bucketport config add east --region cn-east-4 \
 bucketport config add southwest --region cn-southwest-2 \
   --root obs://example-southwest/archive/ --credential mykey --home work
 
+bucketport config jobs 4
 bucketport --profile east shell
 ```
 
@@ -156,11 +176,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.2.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.3.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/bucketport-v0.3.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.3.0/SHA256SUMS

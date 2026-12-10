@@ -10,7 +10,10 @@ Register-ArgumentCompleter -Native -CommandName bucketport,bucketport.exe -Scrip
         }
     }
     $prefix = $wordToComplete.TrimStart([char]34, [char]39)
-    foreach ($item in (& bucketport __complete "@$prefix" @prior)) {
+    $items = @(& bucketport __complete "@$prefix" @prior)
+    # An empty result tells PowerShell that this position has been handled.
+    if ($items.Count -eq 0) { return '' }
+    foreach ($item in $items) {
         $insert = $item
         if ($item -match '[^\w./:\\=-]') { $insert = "'" + $item.Replace("'", "''") + "'" }
         [System.Management.Automation.CompletionResult]::new($insert, $item, 'ParameterValue', $item)

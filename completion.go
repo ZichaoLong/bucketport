@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "pwd ls cd stat get put cp mv rm archive restore abort-put archive-abort"
+const fileCommands = "pwd ls cd stat get put cp mv rm archive restore verify retire abort-put archive-abort"
 const clientCommands = "shell config completion install uninstall purge help version"
 const serverCommands = "service members"
 
@@ -182,7 +182,17 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 	var out []string
 	cursor := ""
 	for {
-		page, err := c.list(base, cursor, 500, false)
+		var page Page
+		var err error
+		if c.filesView != nil {
+			rel, ok := c.memberRelative(base)
+			if !ok {
+				return nil
+			}
+			page, err = memberPage(c.filesView, rel)
+		} else {
+			page, err = c.list(base, cursor, 500, false)
+		}
 		if err != nil {
 			return nil
 		}
@@ -204,8 +214,13 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 	return out
 }
 func completions(c *Client, before []string, word string) []string {
+	items, _ := completeResult(c, before, word)
+	return items
+}
+func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	var pos []string
-	valueOpts := strings.Fields("host profile region root credential credentials-file home admins members limit cursor shard-mib shard")
+	local, recursive := false, false
+	valueOpts := strings.Fields(valueFlags)
 	var value string
 	flags := true
 	for _, s := range before {
@@ -218,6 +233,12 @@ func completions(c *Client, before []string, word string) []string {
 			continue
 		}
 		if flags && strings.HasPrefix(s, "-") {
+			if s == "--help" || s == "-h" || s == "--version" {
+				return nil, false
+			}
+			if s == "-r" || s == "--recursive" {
+				recursive = true
+			}
 			if opt, ok := strings.CutPrefix(s, "--"); ok && slices.Contains(valueOpts, opt) {
 				value = opt
 			}
@@ -257,59 +278,47 @@ func completions(c *Client, before []string, word string) []string {
 			items = append(items, v)
 		}
 	case value == "credentials-file":
+		local = true
 		items = localEntries(word, false)
 	case value != "":
-		return nil
+		return nil, false
 	case flags && strings.HasPrefix(word, "-"):
-		choices = "--json"
+		choices = "--json --help -h"
 		if c == nil {
-			choices += " --help --version --host --profile"
+			choices += " --version --host --profile"
 		}
-		switch cmd {
-		case "install", "uninstall", "purge", "service":
-			choices += " --user"
-			if linuxService {
-				choices += " --system"
+		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
+			if flag == "system" && !linuxService {
+				continue
 			}
-			if cmd == "uninstall" || cmd == "purge" {
-				choices += " --dry-run"
+			choices += " --" + flag
+			if flag == "recursive" {
+				choices += " -r"
 			}
-		case "config":
-			switch sub {
-			case "add":
-				choices += " --home --credential --region --root"
-			case "site":
-				choices += " --admins --members --credentials-file --region --root"
-			case "bind":
-				choices += " --credentials-file"
-			}
-		case "ls":
-			choices += " --refresh --cursor --limit"
-		case "get", "cp", "mv":
-			choices += " --recursive --overwrite"
-		case "put":
-			choices += " --recursive --overwrite --remove-source"
-		case "rm":
-			choices += " --recursive"
-		case "archive":
-			choices += " --overwrite --remove-source --shard-mib"
-		case "restore":
-			choices += " --overwrite --shard"
 		}
 	case len(pos) == 0:
 		choices = fileCommands
 		if c != nil {
-			choices += " exit quit help"
+			choices += " exit quit help view"
 		} else {
 			choices += " " + clientCommands
 			if linuxService {
 				choices += " " + serverCommands
 			}
 		}
+	case cmd == "help":
+		for key := range commands {
+			parts := strings.Fields(key)
+			if len(pos) == len(parts) && (len(parts) == 1 || parts[0] == sub) {
+				choices += " " + parts[len(parts)-1]
+			}
+		}
+	case len(pos) == 1 && cmd == "view" && c != nil:
+		choices = "files shards"
 	case len(pos) == 1 && cmd == "config":
-		choices = "add bind show remove default export import"
+		choices = "add bind show remove default export import jobs status"
 		if linuxService {
-			choices += " site"
+			choices += " site limits"
 		}
 	case len(pos) == 1 && cmd == "completion":
 		choices = "bash zsh powershell"
@@ -318,22 +327,25 @@ func completions(c *Client, before []string, word string) []string {
 	case len(pos) == 1 && cmd == "members":
 		choices = "export import"
 	case (cmd == "config" || cmd == "members") && len(pos) == 2 && (sub == "export" || sub == "import"):
+		local = true
 		items = localEntries(word, false)
 	default:
 		switch cmd {
 		case "put", "archive", "abort-put", "archive-abort":
 			if len(pos) == 1 {
-				items = localEntries(word, cmd == "archive" || cmd == "archive-abort")
+				local = true
+				items = localEntries(word, cmd == "archive" || cmd == "archive-abort" || cmd == "put" && recursive)
 			} else if c != nil && len(pos) == 2 {
-				items = c.remoteEntries(word, false)
+				items = c.remoteEntries(word, cmd == "archive" || cmd == "archive-abort" || recursive)
 			}
 		case "get", "restore":
 			if len(pos) == 2 {
-				items = localEntries(word, cmd == "restore")
+				local = true
+				items = localEntries(word, cmd == "restore" || recursive)
 			} else if c != nil && len(pos) == 1 {
-				items = c.remoteEntries(word, cmd == "restore")
+				items = c.remoteEntries(word, cmd == "restore" || recursive)
 			}
-		case "cd", "ls", "stat", "rm", "cp", "mv":
+		case "cd", "ls", "stat", "rm", "cp", "mv", "verify", "retire":
 			if c != nil && (len(pos) == 1 || len(pos) == 2 && (cmd == "cp" || cmd == "mv")) {
 				items = c.remoteEntries(word, cmd == "cd")
 			}
@@ -343,5 +355,5 @@ func completions(c *Client, before []string, word string) []string {
 	for i := range items {
 		items[i] = prefix + items[i]
 	}
-	return items
+	return items, local
 }

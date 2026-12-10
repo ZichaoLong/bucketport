@@ -19,10 +19,16 @@ const block int64 = 8 << 20
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
-	s          Session
-	h          Hello
-	label, cwd string
-	pages      map[string]cachedPage
+	s           Session
+	h           Hello
+	label, cwd  string
+	pages       map[string]cachedPage
+	jobs        int
+	managed     bool
+	progress    *progress
+	activity    *activity
+	archiveRoot string
+	filesView   *manifest
 }
 type cachedPage struct {
 	p       Page
@@ -37,7 +43,7 @@ func client(s Session, label string) (*Client, error) {
 	if a.Hello == nil || a.Hello.Version != protocol {
 		return nil, fail("incompatible control protocol")
 	}
-	return &Client{s, *a.Hello, label, a.Hello.Home, map[string]cachedPage{}}, nil
+	return &Client{s: s, h: *a.Hello, label: label, cwd: a.Hello.Home, pages: map[string]cachedPage{}, jobs: 1}, nil
 }
 func (c *Client) path(p string) (string, error) { return absolute(c.cwd, p) }
 func (c *Client) stat(p string) (Info, error) {
@@ -79,20 +85,9 @@ func (c *Client) send(r Request, body io.ReadSeeker, n int64) (string, error) {
 		if _, e := body.Seek(0, 0); e != nil {
 			return "", e
 		}
-		a, e := c.s.Call(r)
-		if e != nil {
-			return "", e
-		}
-		if a.Ticket == nil {
-			return "", fail("missing upload ticket")
-		}
-		res, e := doData(*a.Ticket, "PUT", io.LimitReader(body, n), n, nil)
+		et, e := c.sendOnce(r, body, n)
 		if e == nil {
-			_, e = io.Copy(io.Discard, res.Body)
-			res.Body.Close()
-			if e == nil {
-				return strings.Trim(res.Header.Get("ETag"), "\""), nil
-			}
+			return et, nil
 		}
 		last = e
 		if !retryData(e) {
@@ -101,6 +96,40 @@ func (c *Client) send(r Request, body io.ReadSeeker, n int64) (string, error) {
 		time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
 	}
 	return "", last
+}
+
+func (c *Client) sendOnce(r Request, body io.Reader, n int64) (string, error) {
+	ctx, release, e := c.permit()
+	if e != nil {
+		return "", e
+	}
+	defer release()
+	c.activity.stage("等待站点授权")
+	a, e := c.s.Call(r)
+	if e != nil {
+		return "", e
+	}
+	if a.Ticket == nil {
+		return "", fail("missing upload ticket")
+	}
+	c.activity.stage("上传")
+	res, e := doData(ctx, *a.Ticket, "PUT", observe(io.LimitReader(body, n), c.activity, false), n, nil)
+	if e == nil {
+		_, e = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}
+	c.activity.finishAttempt(e == nil)
+	if e != nil {
+		var f *Fault
+		if r.Op == "put" && !r.Overwrite && errors.As(e, &f) && f.Code == "data_http" && (f.Message == "409" || f.Message == "412") {
+			// A second writer may have won after the authorization-time HEAD.
+			if _, err := c.stat(r.Path); err == nil {
+				return "", fault("exists", "destination exists")
+			}
+		}
+		return "", e
+	}
+	return strings.Trim(res.Header.Get("ETag"), "\""), nil
 }
 
 type fileMark struct {
@@ -126,7 +155,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
-	f, e := os.OpenFile(lp, os.O_RDONLY|nonblock, 0)
+	f, e := openSource(lp)
 	if e != nil {
 		return result, e
 	}
@@ -142,7 +171,8 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
-	sha, md, n, e := checksum(f)
+	c.activity.stage("计算本地哈希")
+	sha, md, n, e := checksum(observe(f, c.activity, true))
 	if e != nil {
 		return result, e
 	}
@@ -159,6 +189,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
+	c.activity.stage("最终核验")
 	remote, e := c.stat(p)
 	if e != nil {
 		return result, e
@@ -199,6 +230,7 @@ func (c *Client) uploadMulti(f *os.File, lp, p, sha string, n int64, overwrite b
 		}
 		if final, er := c.stat(p); er == nil && verified(final, sha, n) {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: saved.ID})
+			c.activity.credited(n)
 			return os.Remove(journal)
 		}
 	} else if errors.Is(e, os.ErrNotExist) {
@@ -245,6 +277,8 @@ func (c *Client) uploadMulti(f *os.File, lp, p, sha string, n int64, overwrite b
 				return er
 			}
 			part = Piece{number, et, length}
+		} else {
+			c.activity.credited(length)
 		}
 		pieces = append(pieces, part)
 	}
@@ -289,6 +323,12 @@ func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error 
 	if from > to {
 		return nil
 	}
+	ctx, release, e := c.permit()
+	if e != nil {
+		return e
+	}
+	defer release()
+	c.activity.stage("等待站点授权")
 	a, e := c.s.Call(Request{Op: "get", Path: p, Expected: &i})
 	if e != nil {
 		return e
@@ -296,7 +336,8 @@ func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error 
 	if a.Ticket == nil {
 		return fail("missing download ticket")
 	}
-	res, e := doData(*a.Ticket, "GET", nil, 0, map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", from, to)})
+	c.activity.stage("下载")
+	res, e := doData(ctx, *a.Ticket, "GET", nil, 0, map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", from, to)})
 	if e != nil {
 		return e
 	}
@@ -304,7 +345,8 @@ func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error 
 	if res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, to, i.Size) || strings.Trim(res.Header.Get("ETag"), "\"") != i.ETag {
 		return fail("OBS returned a different range or identity")
 	}
-	n, e := io.CopyN(w, res.Body, to-from+1)
+	n, e := io.CopyN(w, observe(res.Body, c.activity, false), to-from+1)
+	c.activity.finishAttempt(e == nil && n == to-from+1)
 	if e == io.EOF || n != to-from+1 && e == nil {
 		return io.ErrUnexpectedEOF
 	}
@@ -333,6 +375,11 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
+	c.progress.discover(i.Size)
+	c.progress.scannedAll()
+	c.activity = c.progress.start(local, i.Size)
+	var success bool
+	defer func() { c.activity.end(success, false) }()
 	lp, e := filepath.Abs(local)
 	if e != nil {
 		return result, e
@@ -351,6 +398,7 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	defer dir.Close()
 	result, e = c.getAt(p, dir, filepath.Base(lp), i, overwrite)
 	result.Path = local
+	success = e == nil
 	return result, e
 }
 func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bool) (receipt, error) {
@@ -420,7 +468,8 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if cp.Size > 0 && hex.EncodeToString(sha.Sum(nil)) != cp.PrefixSHA {
 		return result, fail("local partial checksum mismatch: %s", part)
 	}
-	buf := make([]byte, 0, block)
+	c.activity.credited(cp.Size)
+	buf := make([]byte, 0, min(block, i.Size))
 	for start := cp.Size; start < i.Size; start += block {
 		end := min(start+block, i.Size) - 1
 		var er error
@@ -455,6 +504,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if e = f.Sync(); e != nil {
 		return result, e
 	}
+	c.activity.stage("最终核验")
 	current, e := c.stat(p)
 	if e != nil {
 		return result, e

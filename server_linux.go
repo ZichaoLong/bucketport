@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 type binding struct {
@@ -61,29 +60,13 @@ func member(c *Cloud, uid uint32, admins []string) (*Backend, error) {
 	}
 	return &Backend{c, name, c.profile.Prefix + "users/" + b.ID + "/", uid == 0 || slices.Contains(admins, name), true}, nil
 }
-func peerUID(c *net.UnixConn) (uint32, error) {
-	raw, e := c.SyscallConn()
-	if e != nil {
-		return 0, e
-	}
-	var id *syscall.Ucred
-	var inner error
-	e = raw.Control(func(fd uintptr) {
-		id, inner = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-	})
-	if e != nil {
-		return 0, e
-	}
-	if inner != nil {
-		return 0, inner
-	}
-	return id.Uid, nil
-}
 func serve(system bool, profile string) error {
 	socket := userSocket()
 	var c *Cloud
 	var personal *Backend
 	var admins, members []string
+	limits := defaultLimits()
+	var control *fairPool
 	if system {
 		var cfg Site
 		if e := readJSON(func() string {
@@ -102,6 +85,13 @@ func serve(system bool, profile string) error {
 		if e != nil {
 			return e
 		}
+		if cfg.Limits != (Limits{}) {
+			limits = cfg.Limits
+		}
+		if e = limits.validate(); e != nil {
+			return e
+		}
+		control = newPool(limits.ControlUID, limits.ControlUID, limits.ControlTotal)
 		admins = cfg.Admins
 		members = cfg.Members
 		socket = siteSocket
@@ -140,6 +130,13 @@ func serve(system bool, profile string) error {
 	if e = os.Chmod(socket, mode); e != nil {
 		return e
 	}
+	if system {
+		admission, err := startAdmission(limitSocket, limits, control)
+		if err != nil {
+			return err
+		}
+		defer admission.Close()
+	}
 	if notify := os.Getenv("NOTIFY_SOCKET"); notify != "" {
 		n, er := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: notify, Net: "unixgram"})
 		if er != nil {
@@ -157,7 +154,8 @@ func serve(system bool, profile string) error {
 			return er
 		}
 		go func() {
-			uid, err := peerUID(conn)
+			id, err := peerOwner(conn)
+			uid := id.uid
 			b := personal
 			if err == nil {
 				if system {
@@ -179,7 +177,7 @@ func serve(system bool, profile string) error {
 				conn.Close()
 				return
 			}
-			serveLoop(conn, b)
+			serveControl(conn, b, control, id)
 		}()
 	}
 }

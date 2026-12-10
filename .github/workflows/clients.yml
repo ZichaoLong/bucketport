@@ -66,8 +66,20 @@ jobs:
           COMP_WORDS=(bucketport conf) COMP_CWORD=1
           _bucketport
           [[ ${COMPREPLY[0]} == config ]]
+          mkdir -p help
+          COMP_WORDS=(bucketport hel) COMP_CWORD=1
+          _bucketport
+          [[ ${COMPREPLY[0]} == help ]]
+          COMP_WORDS=(bucketport pwd "") COMP_CWORD=2
+          _bucketport
+          [[ ${#COMPREPLY[@]} == 0 ]]
           if [[ $RUNNER_OS == macOS ]]; then
-            zsh -fc 'source "$HOME/.zshrc"; [[ ${_comps[bucketport]} = _bucketport_candidates ]]'
+            zsh -fc 'source "$HOME/.zshrc"; [[ ${_comps[bucketport]} = _bucketport_candidates ]] || exit 1
+              compadd() { print -l -- "$@"; }
+              words=(bucketport help); CURRENT=2; PREFIX=hel
+              [[ $(_bucketport_candidates) == *help ]] || exit 1
+              words=(bucketport pwd ""); CURRENT=3; PREFIX=""
+              [[ -z $(_bucketport_candidates) ]]'
           fi
           bucketport version
           ./bin/bucketport purge --user
@@ -84,5 +96,9 @@ jobs:
           . $PROFILE.CurrentUserAllHosts
           $result = TabExpansion2 'bucketport conf' 15
           if ($result.CompletionMatches.CompletionText -notcontains 'config') { throw 'PowerShell completion failed' }
+          New-Item -ItemType Directory -Force help | Out-Null
+          $line = 'bucketport pwd '
+          $empty = TabExpansion2 $line $line.Length
+          if ($empty.CompletionMatches.CompletionText -match 'help|README') { throw 'Unexpected path completion' }
           bucketport version
           ./bin/bucketport.exe purge --user

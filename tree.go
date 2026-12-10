@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 func intOpt(o options, k string, def, minVal, maxVal int) (int, error) {
@@ -37,6 +40,10 @@ func safeRelative(s string) bool {
 }
 func (c *Client) walk(prefix string) ([]string, error) {
 	var found []string
+	e := c.walkEntries(prefix, func(k string, _ Info) error { found = append(found, k); return nil })
+	return found, e
+}
+func (c *Client) walkEntries(prefix string, yield func(string, Info) error) error {
 	var visit func(string) error
 	visit = func(dir string) error {
 		cursor := ""
@@ -46,7 +53,9 @@ func (c *Client) walk(prefix string) ([]string, error) {
 				return e
 			}
 			if pg.MarkerObject && cursor == "" && dir != "/public" && dir != c.h.Home {
-				found = append(found, dir+"/")
+				if e = yield(dir+"/", Info{Dir: true}); e != nil {
+					return e
+				}
 			}
 			for _, i := range pg.Entries {
 				if !safeName(i.Key) {
@@ -58,7 +67,9 @@ func (c *Client) walk(prefix string) ([]string, error) {
 						return e
 					}
 				} else {
-					found = append(found, p)
+					if e = yield(p, i); e != nil {
+						return e
+					}
 				}
 			}
 			cursor = pg.Next
@@ -68,11 +79,13 @@ func (c *Client) walk(prefix string) ([]string, error) {
 		}
 		return nil
 	}
-	e := visit(prefix)
-	return found, e
+	return visit(prefix)
 }
 func (c *Client) remove(p string, recursive bool) (any, error) {
 	if _, e := c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
+		return nil, e
+	}
+	if e := c.ordinaryObject(p); e != nil {
 		return nil, e
 	}
 	files := []string{p}
@@ -130,96 +143,175 @@ func localMatchesAt(dir *os.Root, name string, remote Info) (bool, error) {
 	}
 	return validDigest(remote.ETag, 16) && strings.EqualFold(remote.ETag, md5Hex(md)), nil
 }
+
+type treeFile struct {
+	local, key string
+	size       int64
+}
+type treeProducer func(func(treeFile) error) error
+
+func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeFile) (bool, error)) (int, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tasks := make(chan treeFile)
+	var workers sync.WaitGroup
+	var once sync.Once
+	var first error
+	var done atomic.Int64
+	stop := func(err error) { once.Do(func() { first = err; cancel() }) }
+	for range max(1, c.jobs) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			worker := *c
+			worker.pages = map[string]cachedPage{}
+			for task := range tasks {
+				if ctx.Err() != nil {
+					return
+				}
+				worker.activity = c.progress.start(task.local, task.size)
+				skip, err := transfer(&worker, task)
+				worker.activity.end(err == nil, skip)
+				if err != nil {
+					stop(err)
+					return
+				}
+				done.Add(1)
+			}
+		}()
+	}
+	err := produce(func(f treeFile) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case tasks <- f:
+			return nil
+		}
+	})
+	if err != nil {
+		stop(err)
+	} else {
+		c.progress.scannedAll()
+	}
+	close(tasks)
+	workers.Wait()
+	clear(c.pages)
+	return int(done.Load()), first
+}
 func (c *Client) getTree(p, local string, ow bool) (any, error) {
-	files, e := c.walk(p)
+	var rels []string
+	var files []treeFile
+	e := c.walkEntries(p, func(k string, i Info) error {
+		rel := strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
+		rels = append(rels, rel)
+		if rel != "" && !i.Dir {
+			files = append(files, treeFile{rel, k, i.Size})
+			c.progress.discover(i.Size)
+		}
+		return nil
+	})
 	if e != nil {
 		return nil, e
-	}
-	rels := make([]string, len(files))
-	for i, k := range files {
-		rels[i] = strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
 	}
 	if e = checkLocalTree(rels); e != nil {
 		return nil, e
 	}
-	for i, k := range files {
-		rel := rels[i]
+	for _, rel := range rels {
 		if rel == "" || strings.HasSuffix(rel, "/") {
-			f, er := openUnder(local, strings.TrimSuffix(rel, "/"))
-			if er != nil {
-				return nil, er
+			dir, err := openUnder(local, strings.TrimSuffix(rel, "/"))
+			if err != nil {
+				return nil, err
 			}
-			f.Close()
-			continue
-		}
-		if !safeRelative(rel) {
-			return nil, fail("invalid relative object key")
-		}
-		info, er := c.stat(k)
-		if er != nil {
-			return nil, er
-		}
-		d, er := openUnder(local, path.Dir(rel))
-		if er != nil {
-			return nil, er
-		}
-		name := path.Base(rel)
-		_, er = c.getAt(k, d, name, info, ow)
-		if isCode(er, "exists") {
-			ok, matchErr := localMatchesAt(d, name, info)
-			if matchErr != nil {
-				er = matchErr
-			} else if ok {
-				er = nil
-			}
-		}
-		d.Close()
-		if er != nil {
-			return nil, fail("downloaded %d entries: %w", i, er)
+			dir.Close()
 		}
 	}
-	return map[string]int{"entries": len(files)}, nil
+	c.progress.scannedAll()
+	n, e := c.transferTree(func(yield func(treeFile) error) error {
+		for _, f := range files {
+			if er := yield(f); er != nil {
+				return er
+			}
+		}
+		return nil
+	},
+		func(worker *Client, f treeFile) (bool, error) {
+			info, er := worker.stat(f.key)
+			if er != nil {
+				return false, er
+			}
+			dir, er := openUnder(local, path.Dir(f.local))
+			if er != nil {
+				return false, er
+			}
+			defer dir.Close()
+			name := path.Base(f.local)
+			_, er = worker.getAt(f.key, dir, name, info, ow)
+			if isCode(er, "exists") {
+				ok, check := localMatchesAt(dir, name, info)
+				if check != nil {
+					return false, check
+				}
+				if ok {
+					return true, nil
+				}
+			}
+			return false, er
+		})
+	if e != nil {
+		return nil, fail("downloaded %d files: %w", n, e)
+	}
+	return map[string]int{"entries": len(rels)}, nil
 }
 func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
-	count := 0
-	e := filepath.WalkDir(local, func(f string, d fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return fail("unsupported local entry %s", f)
-		}
-		rel, e := filepath.Rel(local, f)
-		if e != nil || !safeRelative(filepath.ToSlash(rel)) {
-			return fail("unsupported local path")
-		}
-		target := path.Join(p, filepath.ToSlash(rel))
-		_, e = c.put(f, target, ow, remove)
-		if !remove && isCode(e, "exists") {
-			info, er := c.stat(target)
-			if er != nil {
-				return er
+	n, e := c.transferTree(func(yield func(treeFile) error) error {
+		return filepath.WalkDir(local, func(f string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-			ok, er := localMatches(f, info)
-			if er != nil {
-				return er
+			if d.IsDir() {
+				return nil
 			}
-			if ok {
-				e = nil
+			if !d.Type().IsRegular() {
+				return fail("unsupported local entry %s", f)
+			}
+			rel, err := filepath.Rel(local, f)
+			if err != nil || !safeRelative(filepath.ToSlash(rel)) {
+				return fail("put -r expects a directory")
+			}
+			st, err := d.Info()
+			if err != nil {
+				return err
+			}
+			c.progress.discover(st.Size())
+			return yield(treeFile{f, path.Join(p, filepath.ToSlash(rel)), st.Size()})
+		})
+	}, func(worker *Client, f treeFile) (bool, error) {
+		if er := worker.ordinaryObject(f.key); er != nil {
+			return false, er
+		}
+		sent, er := worker.put(f.local, f.key, ow, remove)
+		if !remove && isCode(er, "exists") {
+			info, err := worker.stat(f.key)
+			if err != nil {
+				return false, err
+			}
+			same := verified(info, sent.SHA, sent.Size)
+			if info.SHA == "" {
+				same, err = localMatches(f.local, info)
+				if err != nil {
+					return false, err
+				}
+			}
+			if same {
+				return true, nil
 			}
 		}
-		if e == nil {
-			count++
-		}
-		return e
+		return false, er
 	})
 	if e != nil {
-		return nil, fail("uploaded %d entries: %w", count, e)
+		return nil, fail("uploaded %d files: %w", n, e)
 	}
-	return map[string]int{"uploaded": count}, nil
+	return map[string]int{"uploaded": n}, nil
 }
 
 type placement struct{ Region, Bucket, Key string }
@@ -408,6 +500,12 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 	if strings.HasSuffix(target, "/") {
 		dp = path.Join(dp, path.Base(sp))
 	}
+	if e = src.ordinaryObject(sp); e != nil {
+		return nil, e
+	}
+	if e = dst.ordinaryObject(dp); e != nil {
+		return nil, e
+	}
 	sourceBase, er := physicalDir(src, sp)
 	if er != nil {
 		return nil, er
@@ -448,6 +546,15 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 			if e != nil {
 				return nil, e
 			}
+			// Check the entire tree before moving its first object.
+			for _, key := range files {
+				if e = src.ordinaryObject(key); e != nil {
+					return nil, e
+				}
+				if e = dst.ordinaryObject(dp + strings.TrimPrefix(key, sp)); e != nil {
+					return nil, e
+				}
+			}
 			if plan != "" {
 				batch.Generation = hexID()
 				batch.Files = files
@@ -468,6 +575,14 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 	for i := start; i < len(files); i++ {
 		key := files[i]
 		dest := dp + strings.TrimPrefix(key, sp)
+		if e = dst.ordinaryObject(dest); e != nil {
+			return nil, e
+		}
+		if op == "mv" {
+			if e = src.ordinaryObject(key); e != nil {
+				return nil, e
+			}
+		}
 		if e = copyOne(src, key, dst, dest, op == "mv", ow, batch.Generation); e != nil {
 			return nil, fail("%s stopped at %d/%d (%s): %w", op, i, len(files), key, e)
 		}

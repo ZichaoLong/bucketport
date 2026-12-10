@@ -12,12 +12,17 @@ import (
 
 // Keep directory handles all the way through creating and publishing downloaded files.
 func openUnder(base, rel string) (*os.Root, error) {
+	return openUnderMode(base, rel, true)
+}
+func openUnderMode(base, rel string, create bool) (*os.Root, error) {
 	base, err := filepath.Abs(base)
 	if err != nil {
 		return nil, err
 	}
-	if e := os.MkdirAll(base, 0700); e != nil {
-		return nil, e
+	if create {
+		if e := os.MkdirAll(base, 0700); e != nil {
+			return nil, e
+		}
 	}
 	info, e := os.Lstat(base)
 	if e != nil {
@@ -48,7 +53,7 @@ func openUnder(base, rel string) (*os.Root, error) {
 			return nil, fail("unsupported local directory name %q", name)
 		}
 		info, e = dir.Lstat(name)
-		if errors.Is(e, os.ErrNotExist) {
+		if create && errors.Is(e, os.ErrNotExist) {
 			if e = dir.Mkdir(name, 0700); e != nil && !errors.Is(e, os.ErrExist) {
 				dir.Close()
 				return nil, e

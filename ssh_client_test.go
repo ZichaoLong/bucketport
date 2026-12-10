@@ -141,3 +141,40 @@ func serveTestSSH(listener net.Listener, cfg *ssh.ServerConfig) error {
 	}
 	return io.ErrUnexpectedEOF
 }
+
+func TestMultiplexedResponses(t *testing.T) {
+	left, right := net.Pipe()
+	go serveControl(right, testBackend(), newPool(2, 2, 3), owner{23, 7})
+	w := newWire(left, left, left.Close)
+	defer w.Close()
+	errs := make(chan error, 96)
+	for i := range cap(errs) {
+		go func() {
+			var err error
+			if i%2 == 0 {
+				var a Answer
+				a, err = w.Call(Request{Op: "hello"})
+				if err == nil && (a.Hello == nil || a.Hello.Home != "/home/alice") {
+					err = errors.New("mismatched hello")
+				}
+			} else {
+				var a Answer
+				a, err = w.Call(Request{Op: "ls", Path: "/home"})
+				if err == nil && (a.Page == nil || len(a.Page.Entries) != 1) {
+					err = errors.New("mismatched listing")
+				}
+			}
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("unanswered control request")
+		}
+	}
+}

@@ -60,3 +60,6 @@ func terminalOutput() (func(), error) {
 	}
 	return func() { _ = windows.SetConsoleMode(h, mode) }, nil
 }
+
+// Used only for the disk allocation estimate.
+func allocationInfo(string) (uint64, *uint64) { return 4096, nil }

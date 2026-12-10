@@ -2,13 +2,15 @@
 
 ## 在公共站点放取文件
 
-在服务器上运行 `bucketport --profile system shell` 打开本地系统服务。在笔记本上运行 `bucketport --host obs-site shell` 打开同一站点，其中 `obs-site` 代表自己的 OpenSSH 主机别名。远程交互会话一直使用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
+在服务器上运行 `bucketport shell`。如果已将个人区域设为默认，运行 `bucketport --profile system shell` 选择共享站点。在笔记本上运行 `bucketport --host obs-site shell` 打开同一站点，其中 `obs-site` 代表自己的 OpenSSH 主机别名。远程交互会话一直使用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
 
 ```text
 pwd
 cd /home
 ls
 cd
+put -r ./dir dir
+get -r dir ./dir-copy
 put "./训练 输出.bin" "实验/输出.bin"
 ls 实验
 get "实验/输出.bin" "./取回的输出.bin"
@@ -41,23 +43,53 @@ bucketport --host obs-site rm --recursive archived/weights
 - `put -r` 上传普通文件，`get -r` 下载前缀下的文件。重复执行时可跳过已存在且内容可验证一致的目标。逐文件上传的空目录没有对应对象，保留空目录可使用 `archive`。`put -r --remove-source` 按文件核对并删除，出现错误时先前已完成的文件可能已移走。`rm -r` 逐对象删除。`mv -r` 记录初始文件集合和进度，中断后在同一客户端以相同参数重试。
 - 普通 `cp` 和 `mv` 默认使用精确目标对象名。目标以 `/` 结尾时在其下使用源的末级名称。对目录使用 `--recursive`。`mv` 分为云端复制、验证、删除源三个步骤。操作中的其他读者可能同时看到两份文件。
 
-## 打包冷数据
+### 并发与进度
+
+`put -r` 和 `get -r` 以文件为单位并发。终端在扫描时显示已发现的数量，扫描完成后显示总数，以及已核验、跳过和复用的进度。大文件显示哈希、等待名额、授权、传输或最终核验阶段。速度为本次命令的平均值。重试的已完成部分计入复用字节。进度写入交互终端的标准错误，`--json` 和重定向标准错误适合脚本。
 
 ```sh
-bucketport --host obs-site archive ./dataset archives/run42 --shard-mib 128
-bucketport --host obs-site restore archives/run42 ./dataset-restored
-bucketport --host obs-site restore archives/run42 ./first-shard --shard 1
+bucketport config status
+bucketport config jobs 4
+bucketport --host obs-site get -r runs ./runs --jobs 6
+bucketport put --help
+bucketport help config add
 ```
 
-`archive` 在运行命令的客户端生成 tar 流，并直接分段上传。源目录包含大量小文件时，按分片存入 OBS 可减少对象数。本机无需为整份 tar 预留第二份空间。`--shard-mib` 是目标大小，单个大文件始终放在一个分片内。支持普通文件、空目录和带空格、中文的文件名。Linux 和 macOS 恢复普通权限位，Windows 使用本地文件系统的只读属性与继承的访问控制。符号链接、设备文件等特殊项会报错。目录权限、属主、ACL、硬链接关系和时间戳不属于归档格式。
+个人机器可以设置默认并发，或用单条命令的 `--jobs N` 临时调整。在安装了系统站点的机器上发起传输时，系统策略适用于站点入口、个人别名和 SSH 入口。指定较小的 `--jobs` 可以降低本次并发。管理机显示的 `host_active` 是正在持有本机传输名额的数量，单个大文件按顺序传输各段。
 
-`manifest.json` 最后发布到指定 OBS 目录，其中包含文件清单、SHA-256、所在分片、分片校验值和代号。分片位于其下的 `.bucketport-archives/<代号>/`。建议每个快照选新目录。使用 `--overwrite` 发布新清单时，上代的分片会保留，占用云端空间。确认整份归档可以删除后，可对归档目录运行 `rm --recursive`。
+## 可选的冷数据归档
 
-需要腾出本地配额时，可在**首次归档命令**加入 `--remove-source`。完成分片上传、核对已发布清单与分片身份、再次检查本地文件后，工具才逐个清理源文件。中断后以原路径、原参数重试。`archive-abort LOCAL_DIR REMOTE_DIR` 清理待发布代号中已跟踪的分段和对象。对已经发布的代号只放弃待完成的本地清理。整组源文件恢复一致依赖归档期间源数据稳定。
+对需要经常改动、按文件取放的数据，使用 `put -r` 和 `get -r`。大量小文件已经停止写入、逐个传输时间较长时，可在同一终端运行以下命令。
 
-配额已经用尽时，管理员可在另一块有独立配额的文件系统为每个用户预建一个仅本人可写、可长期保留的目录（Linux 权限 `0700`）。在发起归档的账户中先运行 `export XDG_STATE_HOME=/实际分配的私有目录`，然后用 `archive` 上传，重试时沿用同一个目录。这里存放断点和清理记录，仍需要少量可用字节和 inode。使用 `--remove-source` 时，清理记录按文件数增长。可按已停止写入的项目分批归档，每批使用新的 OBS 目标目录。首次使用可先保留源，在有空间的另一台客户端试恢复一个分片。
+```text
+archive ./dataset snapshots/run42 --shard-mib 128
+ls snapshots/run42
+cd snapshots/run42
+view files
+ls
+view shards
+cd
+restore snapshots/run42 --list --path train
+restore snapshots/run42 ./out --path train --dry-run
+restore snapshots/run42 ./out --path train
+verify snapshots/run42 --shard 1
+```
 
-恢复时会先检查目标盘的可用字节。Linux 文件系统允许读取用户配额时，还会考虑生效的限制。并发磁盘使用、inode 配额等仍可能使写入失败。已通过哈希检查的目标文件可以在默认模式下跳过。默认下载和恢复使用目标盘的硬链接能力安全发布新文件，Windows 建议使用 NTFS，macOS 建议使用 APFS。不同的同名文件需要 `--overwrite`。每个新文件校验后独立发布，失败后可以在同一目录继续。`--shard N` 恢复从 1 编号的指定分片。
+`archive` 默认按约 128 MiB 将普通文件写入未压缩的 tar 分片。文件数随大小变化，单个大文件可以独占一个更大的分片。上传从本机生成 tar 流，恢复逐个写入校验后的成员，两端均无需暂存整份 tar。空目录进入清单。文件保存普通权限位，Windows 采用本机支持的权限。符号链接、设备文件等特殊项会报错。
+
+**分片与文件浏览。** 在归档根目录执行 `ls` 默认列出实际分片、版本和状态。`current` 表示当前清单引用且身份匹配，`changed`、`missing` 表示需要核对，`unreferenced` 表示当前清单没有引用，清单不可读时使用 `unknown`。交互命令 `view files` 会提示进入只读清单视图，显示原始目录。在这个视图中可以 `cd`、`ls`、`stat`、`get` 或 `get -r`。文件视图内的 `get -r train ./out` 将 train 的内容放入 ./out，`view shards` 返回归档根目录。
+
+**按需恢复。** `restore snapshots/run42 ./out --path train/a.bin --path labels` 保留成员相对路径，例如生成 `./out/train/a.bin`。索引记录成员的分片、字节偏移和 SHA-256。选择路径时，用 HTTPS Range 获取相应区间，相邻成员间最多合并 4096 字节间隔。完整恢复或 `--shard 1` 按片流式解包并核验整片。已存在且哈希相同的成员可复用，不同内容需显式 `--overwrite`。
+
+**恢复前的配额估算。** `restore --list` 列清单，`restore ARCHIVE LOCAL --dry-run` 可与 `--path` 或 `--shard` 组合，显示将出现的相对路径、新增文件数、逻辑字节、估计占用的磁盘块和 inode、可用量与预计分片读取量。预演只读取清单和已有目标的必要信息。实际恢复只为输出文件分配数据空间。Linux 可查询的用户配额参与估算，其他进程仍可能同时占用空间。硬链接发布需要目标文件系统支持，Windows 可用 NTFS。
+
+**清理与回收。** 交互归档发布后会询问是否清理本地源，直接回车保留。脚本显式使用 `--remove-source` 才会执行清理。工具核对当前清单、所有分片身份和本地源文件身份，再清理已记录文件。中断后以同样路径和 `--remove-source` 重试。每个快照建议用独立的 OBS 目录。`archive --overwrite` 在同一个目录发布新版本，旧分片继续保留。确认相应读写任务结束后，用 `retire ARCHIVE --generation ID --dry-run` 查看有退役记录的旧分片，去掉 `--dry-run` 执行。放弃未完成归档可运行 `archive-abort LOCAL_DIR ARCHIVE`。整份归档可以用 `rm -r ARCHIVE` 删除，已有其他文件的目录也会被递归删除，请选准归档根目录。
+
+**断点记录。** 默认状态目录是 `~/.local/state/bucketport`。配额紧张且 Linux 会话提供用户独占的运行目录时，可以运行以下命令，将该会话的断点记录放入 tmpfs。重试需沿用同一目录。退出最后一个登录会话或重启均可能使 tmpfs 记录消失，跨重启续传、处理未完成的云端上传或继续清理本地源，请选择持久、本人独占且有可用字节和 inode 的目录（模式 `0700`）。普通下载的未完成文件始终写在目标盘，最后就地发布。
+
+```sh
+XDG_STATE_HOME="${XDG_RUNTIME_DIR:?需要私有运行目录}" bucketport shell
+```
 
 ## 用自己的 AK/SK 直连多区域
 
@@ -73,7 +105,7 @@ bucketport --profile southwest ls
 bucketport config export ./bucketport-profiles.json
 ```
 
-在另一台机器导入导出的 JSON，再绑定同名凭据引用。导出文件包含桶、前缀、逻辑家目录和引用名，凭据值与本地凭据文件路径只在各自机器上管理。`--home research` 固定虚拟路径为 `/home/research`，即便两台机器的 系统登录名不同，也能复用命令。相同区域、桶和实际前缀指向同一份数据。个人模式的家目录直接映射到选定的前缀。
+在另一台机器导入导出的 JSON，再绑定同名凭据引用。导出文件包含桶、前缀、逻辑家目录和引用名，凭据值与本地凭据文件路径只在各自机器上管理。`--home research` 固定虚拟路径为 `/home/research`，即便两台机器的系统登录名不同，也能复用命令。相同区域、桶和实际前缀指向同一份数据。个人模式的家目录直接映射到选定的前缀。
 
 ```sh
 bucketport config import ./bucketport-profiles.json

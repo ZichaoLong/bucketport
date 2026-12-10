@@ -2,12 +2,14 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/term"
 	"io"
 	"io/fs"
 	"os"
@@ -18,11 +20,12 @@ import (
 )
 
 type archiveMember struct {
-	Name  string `json:"name"`
-	Size  int64  `json:"size"`
-	SHA   string `json:"sha256"`
-	Mode  int64  `json:"mode"`
-	Shard int    `json:"shard"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA    string `json:"sha256"`
+	Mode   int64  `json:"mode"`
+	Shard  int    `json:"shard"`
+	Offset int64  `json:"offset"`
 }
 type shard struct {
 	ETag          string `json:"etag"`
@@ -40,12 +43,19 @@ type manifest struct {
 }
 type archiveState struct {
 	Snapshot, Generation string
+	Parent               string
 	Uploads              map[int]string
 	Shards               map[int]shard
+	Offsets              map[int][]int64
 }
 
+const archiveVersion = 2
+
 func inventory(root string, target int64) (manifest, map[string]fileMark, error) {
-	m := manifest{Version: 1}
+	return scanInventory(root, target, nil)
+}
+func scanInventory(root string, target int64, progress *progress) (manifest, map[string]fileMark, error) {
+	m := manifest{Version: archiveVersion}
 	marks := map[string]fileMark{}
 	var used int64
 	n := 1
@@ -84,7 +94,13 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 		if e != nil {
 			return e
 		}
-		sha, _, size, e := checksum(file)
+		progress.discover(info.Size())
+		act := progress.start(rel, info.Size())
+		act.stage("计算本地哈希")
+		h := sha256.New()
+		size, e := io.Copy(h, observe(file, act, true))
+		act.end(false, false)
+		sha := hex.EncodeToString(h.Sum(nil))
 		if e != nil {
 			return e
 		}
@@ -95,7 +111,7 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 			n++
 			used = 0
 		}
-		m.Files = append(m.Files, archiveMember{rel, size, sha, int64(info.Mode().Perm() & 0777), n})
+		m.Files = append(m.Files, archiveMember{rel, size, sha, int64(info.Mode().Perm() & 0777), n, 0})
 		marks[rel], e = fileIdentity(file, info)
 		if e != nil {
 			return e
@@ -103,11 +119,39 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 		used += size + 512
 		return nil
 	})
+	progress.scannedAll()
 	return m, marks, e
 }
-func writeTar(w io.Writer, root string, items []archiveMember, marks map[string]fileMark) error {
-	tw := tar.NewWriter(w)
+
+type countedWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (w *countedWriter) Write(b []byte) (int, error) {
+	n, e := w.w.Write(b)
+	w.n += int64(n)
+	return n, e
+}
+func memberHeader(m archiveMember) *tar.Header {
+	return &tar.Header{Name: m.Name, Size: m.Size, Mode: m.Mode, Typeflag: tar.TypeReg, Format: tar.FormatPAX}
+}
+
+func tarBytes(items []archiveMember) (int64, error) {
+	out := &countedWriter{w: io.Discard}
 	for _, m := range items {
+		if e := tar.NewWriter(out).WriteHeader(memberHeader(m)); e != nil {
+			return 0, e
+		}
+		out.n += (m.Size + 511) / 512 * 512
+	}
+	return out.n + 1024, nil
+}
+func writeTar(w io.Writer, root string, items []archiveMember, marks map[string]fileMark) error {
+	out := &countedWriter{w: w}
+	tw := tar.NewWriter(out)
+	for index := range items {
+		m := &items[index]
 		f, e := openSource(filepath.Join(root, m.Name))
 		if e != nil {
 			return e
@@ -125,9 +169,10 @@ func writeTar(w io.Writer, root string, items []archiveMember, marks map[string]
 			if id != marks[m.Name] {
 				return fail("source changed: %s", m.Name)
 			}
-			if e = tw.WriteHeader(&tar.Header{Name: m.Name, Size: m.Size, Mode: m.Mode, Typeflag: tar.TypeReg, Format: tar.FormatPAX}); e != nil {
+			if e = tw.WriteHeader(memberHeader(*m)); e != nil {
 				return e
 			}
+			m.Offset = out.n
 			h := sha256.New()
 			if _, e = io.CopyN(io.MultiWriter(tw, h), f, m.Size); e != nil {
 				return e
@@ -176,6 +221,8 @@ func (c *Client) streamUpload(p, id string, r io.Reader, estimate int64) (shard,
 				return result, e
 			}
 			v = Piece{num, et, int64(n)}
+		} else {
+			c.activity.credited(int64(n))
 		}
 		pieces = append(pieces, v)
 		if e == io.ErrUnexpectedEOF {
@@ -200,7 +247,7 @@ func (c *Client) streamUpload(p, id string, r io.Reader, estimate int64) (shard,
 }
 func (c *Client) writeBytes(p string, b []byte, ow bool) error {
 	sha := hashString(b)
-	_, e := c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md5String(b), Overwrite: ow}, bytes.NewReader(b), int64(len(b)))
+	_, e := c.send(Request{Op: "put", Path: p, Archive: path.Base(p) == "manifest.json", SHA: sha, MD5: md5String(b), Overwrite: ow}, bytes.NewReader(b), int64(len(b)))
 	if e != nil {
 		return e
 	}
@@ -214,8 +261,11 @@ func (c *Client) writeBytes(p string, b []byte, ow bool) error {
 	return nil
 }
 func (c *Client) readObject(p string, obj Info, w io.Writer) error {
-	for off := int64(0); off < obj.Size; off += block {
-		end := min(off+block, obj.Size) - 1
+	return c.readInterval(p, obj, 0, obj.Size, w)
+}
+func (c *Client) readInterval(p string, obj Info, from, until int64, w io.Writer) error {
+	for off := from; off < until; off += block {
+		end := min(off+block, until) - 1
 		var b sliceWriter
 		var e error
 		for k := 0; k < 3; k++ {
@@ -256,7 +306,7 @@ func (c *Client) readManifest(p string) (manifest, error) {
 	return m, m.validate()
 }
 func (m manifest) validate() error {
-	if m.Version != 1 || !validDigest(m.Generation, 16) {
+	if m.Version != archiveVersion || !validDigest(m.Generation, 16) {
 		return fail("unsupported archive manifest")
 	}
 	seen := map[string]bool{}
@@ -272,10 +322,16 @@ func (m manifest) validate() error {
 			return fail("invalid archive shard")
 		}
 	}
+	ends := make([]int64, len(m.Shards))
 	for _, f := range m.Files {
 		if !safeRelative(f.Name) || seen[f.Name] || f.Shard < 1 || f.Shard > len(m.Shards) || f.Size < 0 || !validDigest(f.SHA, 32) {
 			return fail("invalid archive member")
 		}
+		slot := f.Shard - 1
+		if f.Offset < 512 || f.Offset%512 != 0 || f.Offset < ends[slot]+512 || f.Offset > m.Shards[slot].Size-f.Size {
+			return fail("invalid archive data range")
+		}
+		ends[slot] = f.Offset + f.Size
 		seen[f.Name] = true
 	}
 	return nil
@@ -302,7 +358,7 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 		}
 		return c.finishArchiveCleanup(root, p, journal, cleanup)
 	}
-	m, marks, e := inventory(root, int64(mib)<<20)
+	m, marks, e := scanInventory(root, int64(mib)<<20, c.progress)
 	if e != nil {
 		return nil, e
 	}
@@ -311,40 +367,78 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 		return nil, e
 	}
 	snap := hashString(data)
-	state := archiveState{}
-	e = readJSON(journal, &state)
-	if e == nil && state.Snapshot != snap {
-		return nil, fail("archive source or shard grouping changed; use archive-abort with the original paths")
+	manifestPath := path.Join(p, "manifest.json")
+	currentManifest := func() (manifest, error) {
+		old, err := c.readManifest(manifestPath)
+		if isCode(err, "not_found") {
+			return manifest{}, nil
+		}
+		return old, err
 	}
+	old, e := currentManifest()
+	if e != nil {
+		return nil, e
+	}
+	var state archiveState
+	e = readJSON(journal, &state)
 	if errors.Is(e, os.ErrNotExist) {
-		state = archiveState{snap, hexID(), map[int]string{}, map[int]shard{}}
+		if old.Generation != "" && !o.b["overwrite"] {
+			return nil, fault("exists", "archive manifest already exists")
+		}
+		state = archiveState{Snapshot: snap, Generation: hexID(), Parent: old.Generation,
+			Uploads: map[int]string{}, Shards: map[int]shard{}, Offsets: map[int][]int64{}}
 		if e = writeJSON(journal, state); e != nil {
 			return nil, e
 		}
 	} else if e != nil {
 		return nil, e
+	} else if state.Snapshot != snap {
+		return nil, fail("archive source or shard grouping changed; use archive-abort with the original paths")
 	}
 	m.Generation = state.Generation
-	manifestPath := path.Join(p, "manifest.json")
-	old, er := c.readManifest(manifestPath)
-	if er == nil && old.Generation != m.Generation && !o.b["overwrite"] {
-		return nil, fault("exists", "archive manifest already exists")
+	checkParent := func(old manifest) error {
+		if old.Generation == m.Generation {
+			return nil
+		}
+		if old.Generation != state.Parent {
+			return fault("conflict", "another generation was published; local sources retained")
+		}
+		if old.Generation != "" && !o.b["overwrite"] {
+			return fault("exists", "archive manifest already exists")
+		}
+		return nil
 	}
-	if er != nil && !isCode(er, "not_found") {
-		return nil, er
+	if e = checkParent(old); e != nil {
+		return nil, e
 	}
 	for start := 0; start < len(m.Files); {
 		i := m.Files[start].Shard
 		end := start
-		var estimate int64
+		var logical int64
 		for end < len(m.Files) && m.Files[end].Shard == i {
-			estimate += m.Files[end].Size + 4096
+			logical += m.Files[end].Size
 			end++
+		}
+		estimate, err := tarBytes(m.Files[start:end])
+		if err != nil {
+			return nil, err
+		}
+		if c.progress != nil {
+			c.progress.mu.Lock()
+			c.progress.bytes += estimate - logical
+			c.progress.mu.Unlock()
 		}
 		rel := fmt.Sprintf(".bucketport-archives/%s/%06d.tar", state.Generation, i)
 		key := path.Join(p, rel)
 		v, done := state.Shards[i]
 		if done {
+			offsets := state.Offsets[i]
+			if len(offsets) != end-start {
+				return nil, fail("missing archive offsets")
+			}
+			for j, off := range offsets {
+				m.Files[start+j].Offset = off
+			}
 			remote, er := c.stat(key)
 			if er != nil {
 				return nil, er
@@ -366,9 +460,17 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 			}
 			pr, pw := io.Pipe()
 			items := m.Files[start:end]
-			go func() { pw.CloseWithError(writeTar(pw, root, items, marks)) }()
+			wrote := make(chan error, 1)
+			go func() { err := writeTar(pw, root, items, marks); pw.CloseWithError(err); wrote <- err }()
+			c.activity = c.progress.start(rel, estimate)
 			v, e = c.streamUpload(key, state.Uploads[i], pr, estimate)
 			pr.CloseWithError(e)
+			writeErr := <-wrote
+			c.activity.end(false, false)
+			c.activity = nil
+			if e == nil && writeErr != nil {
+				return nil, writeErr
+			}
 			if e != nil {
 				if !isCode(e, "not_found") {
 					return nil, e
@@ -391,24 +493,63 @@ func (c *Client) archive(local, p string, o options) (any, error) {
 				}
 			}
 			v.Name = rel
+			for _, f := range items {
+				state.Offsets[i] = append(state.Offsets[i], f.Offset)
+			}
 			state.Shards[i] = v
 			if e = writeJSON(journal, state); e != nil {
 				return nil, e
 			}
 		}
 		m.Shards = append(m.Shards, v)
+		if c.progress != nil {
+			c.progress.mu.Lock()
+			c.progress.done += int64(end - start)
+			if done {
+				c.progress.reused += v.Size
+			}
+			c.progress.mu.Unlock()
+		}
 		start = end
 	}
 	data, e = json.Marshal(m)
 	if e != nil {
 		return nil, e
 	}
+	if e = m.validate(); e != nil {
+		return nil, e
+	}
+	if len(data) > 128<<20 {
+		return nil, fail("manifest exceeds 128 MiB; use smaller independent archives")
+	}
+	old, e = currentManifest()
+	if e != nil {
+		return nil, e
+	}
+	if e = checkParent(old); e != nil {
+		return nil, e
+	}
 	if old.Generation != m.Generation {
-		if e = c.writeBytes(manifestPath, data, o.b["overwrite"]); e != nil {
+		// Record exactly what is being replaced before switching the public manifest.
+		// An interruption leaves either the current (ineligible) generation or a retryable receipt.
+		if old.Generation != "" {
+			if e = c.markRetired(p, old); e != nil {
+				return nil, e
+			}
+		}
+		if e = c.writeBytes(manifestPath, data, old.Generation != ""); e != nil {
 			return nil, e
 		}
 	}
-	if o.b["remove-source"] {
+	clean := o.b["remove-source"]
+	if !clean && !o.b["json"] && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
+		c.progress.close()
+		fmt.Fprint(os.Stderr, "归档已发布，核验后清理本地源文件？ [y/N] ")
+		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		clean = err == nil && strings.EqualFold(strings.TrimSpace(answer), "y")
+	}
+
+	if clean {
 		if e = writeJSON(cleanup, cleanupRecord{m.Generation, hashString(data), marks}); e != nil {
 			return nil, e
 		}
@@ -510,6 +651,13 @@ func (c *Client) abortArchive(local, p string) error {
 		return e
 	}
 	defer unlock()
+	cleanup := c.state("archive-cleanup", root, p)
+	if present(cleanup) {
+		if e = safeRemove(journal); e != nil {
+			return e
+		}
+		return safeRemove(cleanup)
+	}
 	var s archiveState
 	if e = readJSON(journal, &s); e != nil {
 		return e
@@ -519,10 +667,14 @@ func (c *Client) abortArchive(local, p string) error {
 		return e
 	}
 	if m.Generation == s.Generation {
-		if e = safeRemove(c.state("archive-cleanup", root, p)); e != nil {
-			return e
-		}
-		return safeRemove(journal) // abandon only the local receipt
+		return safeRemove(journal)
+	}
+	_, err := c.stat(path.Join(p, ".bucketport-archives", s.Generation, "retired.json"))
+	if err == nil {
+		return safeRemove(journal)
+	}
+	if !isCode(err, "not_found") {
+		return err
 	}
 	for num, id := range s.Uploads {
 		key := path.Join(p, fmt.Sprintf(".bucketport-archives/%s/%06d.tar", s.Generation, num))
@@ -540,97 +692,6 @@ func (c *Client) abortArchive(local, p string) error {
 		}
 	}
 	return os.Remove(journal)
-}
-
-func (c *Client) restore(p, local string, o options) (any, error) {
-	m, e := c.readManifest(path.Join(p, "manifest.json"))
-	if e != nil {
-		return nil, e
-	}
-	selected, e := intOpt(o, "shard", 0, 1, len(m.Shards))
-	if e != nil {
-		return nil, e
-	}
-	root, e := filepath.Abs(local)
-	if e != nil {
-		return nil, e
-	}
-	var paths []string
-	for _, d := range m.Directories {
-		paths = append(paths, d+"/")
-	}
-	for _, f := range m.Files {
-		paths = append(paths, f.Name)
-	}
-	if e = checkLocalTree(paths); e != nil {
-		return nil, e
-	}
-	f, e := openUnder(root, ".")
-	if e != nil {
-		return nil, e
-	}
-	f.Close()
-	available, q, e := availableBytes(root)
-	if e != nil {
-		return nil, e
-	}
-	var required uint64
-	for _, v := range m.Files {
-		if selected != 0 && selected != v.Shard {
-			continue
-		}
-		dir, er := openUnder(root, path.Dir(v.Name))
-		if er != nil {
-			return nil, er
-		}
-		skip, er := restoreExisting(dir, path.Base(v.Name), v, o.b["overwrite"])
-		dir.Close()
-		if er != nil {
-			return nil, er
-		}
-		if !skip {
-			required += uint64(v.Size)
-		}
-	}
-	if required > available {
-		return nil, fail("restore needs %d bytes; %d available (user quota queried: %t)", required, available, q)
-	}
-	for _, d := range m.Directories {
-		f, e := openUnder(root, d)
-		if e != nil {
-			return nil, e
-		}
-		f.Close()
-	}
-	total := 0
-	for i, s := range m.Shards {
-		if selected != 0 && selected != i+1 {
-			continue
-		}
-		key := path.Join(p, s.Name)
-		obj, e := c.stat(key)
-		if e != nil {
-			return nil, e
-		}
-		if obj.Size != s.Size {
-			return nil, fail("shard length differs")
-		}
-		expected := map[string]archiveMember{}
-		for _, v := range m.Files {
-			if v.Shard == i+1 {
-				expected[v.Name] = v
-			}
-		}
-		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(c.readObject(key, obj, pw)) }()
-		n, er := extractShard(pr, root, s.SHA, expected, o.b["overwrite"])
-		pr.CloseWithError(er)
-		if er != nil {
-			return nil, er
-		}
-		total += n
-	}
-	return map[string]any{"files": total, "path": root, "quota_checked": q}, nil
 }
 
 // A verified existing file makes an interrupted restore retryable without extra quota.
@@ -664,6 +725,9 @@ func restoreExisting(dir *os.Root, dst string, v archiveMember, ow bool) (bool, 
 	return false, fault("exists", "different restore target exists")
 }
 func extractShard(r io.Reader, root, sha string, expected map[string]archiveMember, ow bool) (int, error) {
+	return extractMembers(r, root, sha, expected, ow, nil)
+}
+func extractMembers(r io.Reader, root, sha string, expected map[string]archiveMember, ow bool, complete func()) (int, error) {
 	h := sha256.New()
 	data := io.TeeReader(r, h)
 	tr := tar.NewReader(data)
@@ -681,73 +745,12 @@ func extractShard(r io.Reader, root, sha string, expected map[string]archiveMemb
 			return count, fail("unexpected archive member")
 		}
 		delete(expected, hdr.Name)
-		dir, e := openUnder(root, path.Dir(hdr.Name))
+		e = writeMember(root, v.Name, v, tr, ow)
 		if e != nil {
 			return count, e
 		}
-		e = func() error {
-			defer dir.Close()
-			dst := path.Base(v.Name)
-			if !localComponent(dst) {
-				return fail("unsupported local name %q", dst)
-			}
-			skip, e := restoreExisting(dir, dst, v, ow)
-			if e != nil {
-				return e
-			}
-			if skip {
-				sum := sha256.New()
-				n, e := io.Copy(sum, tr)
-				if e != nil {
-					return e
-				}
-				if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
-					return fail("archive member checksum differs")
-				}
-				return nil
-			}
-			journal := filepath.Join(stateDir(), "downloads", digestID("restore", hexID())+".json")
-			tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
-			tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-			if e != nil {
-				return e
-			}
-			defer dir.Remove(tmpName)
-			defer tmp.Close()
-			real := filepath.Join(dir.Name(), tmpName)
-			st, e := tmp.Stat()
-			if e != nil {
-				return e
-			}
-			identity, e := fileIdentity(tmp, st)
-			if e != nil {
-				return e
-			}
-			if e = writeJSON(journal, downloadState{Partial: real, Device: identity.Device, Inode: identity.Inode}); e != nil {
-				return e
-			}
-			defer os.Remove(journal)
-			sum := sha256.New()
-			n, e := io.Copy(io.MultiWriter(tmp, sum), tr)
-			if e != nil {
-				return e
-			}
-			if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
-				return fail("archive member checksum differs")
-			}
-			if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
-				return e
-			}
-			if e = tmp.Sync(); e != nil {
-				return e
-			}
-			if e = tmp.Close(); e != nil {
-				return e
-			}
-			return publishFile(dir, tmpName, dst, ow)
-		}()
-		if e != nil {
-			return count, e
+		if complete != nil {
+			complete()
 		}
 		count++
 	}
@@ -758,4 +761,70 @@ func extractShard(r io.Reader, root, sha string, expected map[string]archiveMemb
 		return count, fail("archive shard checksum or inventory mismatch")
 	}
 	return count, nil
+}
+
+func writeMember(root, rel string, v archiveMember, r io.Reader, ow bool) error {
+	dir, e := openUnder(root, path.Dir(rel))
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	dst := path.Base(rel)
+	if !localComponent(dst) {
+		return fail("unsupported local name %q", dst)
+	}
+	skip, e := restoreExisting(dir, dst, v, ow)
+	if e != nil {
+		return e
+	}
+	if skip {
+		sum := sha256.New()
+		n, e := io.Copy(sum, r)
+		if e != nil {
+			return e
+		}
+		if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+			return fail("archive member checksum differs")
+		}
+		return nil
+	}
+	journal := filepath.Join(stateDir(), "downloads", digestID("restore", hexID())+".json")
+	tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
+	tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer dir.Remove(tmpName)
+	defer tmp.Close()
+	real := filepath.Join(dir.Name(), tmpName)
+	st, e := tmp.Stat()
+	if e != nil {
+		return e
+	}
+	identity, e := fileIdentity(tmp, st)
+	if e != nil {
+		return e
+	}
+	if e = writeJSON(journal, downloadState{Partial: real, Device: identity.Device, Inode: identity.Inode}); e != nil {
+		return e
+	}
+	defer os.Remove(journal)
+	sum := sha256.New()
+	n, e := io.Copy(io.MultiWriter(tmp, sum), r)
+	if e != nil {
+		return e
+	}
+	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+		return fail("archive member checksum differs")
+	}
+	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
+		return e
+	}
+	if e = tmp.Sync(); e != nil {
+		return e
+	}
+	if e = tmp.Close(); e != nil {
+		return e
+	}
+	return publishFile(dir, tmpName, dst, ow)
 }

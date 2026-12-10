@@ -20,14 +20,33 @@ func availableBytes(dir string) (uint64, bool, error) {
 		return 0, false, e
 	}
 	avail := s.Bavail * uint64(s.Bsize)
+	q, ok := userDiskQuota(dir)
+	if !ok {
+		return avail, false, nil
+	}
+	limit := q.Hard
+	if q.Soft > 0 && q.Grace > 0 && uint64(time.Now().Unix()) >= q.Grace && (limit == 0 || q.Soft < limit) {
+		limit = q.Soft
+	}
+	if limit != 0 {
+		n := limit * 1024
+		if n < q.Used {
+			n = q.Used
+		}
+		avail = min(avail, n-q.Used)
+	}
+	return avail, true, nil
+}
+
+func userDiskQuota(dir string) (diskQuota, bool) {
 	abs, e := filepath.EvalSymlinks(dir)
 	if e != nil {
-		return 0, false, e
+		return diskQuota{}, false
 	}
 	abs, _ = filepath.Abs(abs)
 	mounts, e := os.ReadFile("/proc/self/mountinfo")
 	if e != nil {
-		return avail, false, nil
+		return diskQuota{}, false
 	}
 	device, best := "", 0
 	for _, line := range strings.Split(string(mounts), "\n") {
@@ -46,24 +65,41 @@ func availableBytes(dir string) (uint64, bool, error) {
 		}
 	}
 	if !strings.HasPrefix(device, "/") {
-		return avail, false, nil
+		return diskQuota{}, false
 	}
 	d, _ := syscall.BytePtrFromString(device)
 	var q diskQuota
 	_, _, errno := syscall.Syscall6(syscall.SYS_QUOTACTL, 0x80000700, uintptr(unsafe.Pointer(d)), uintptr(os.Getuid()), uintptr(unsafe.Pointer(&q)), 0, 0)
 	if errno != 0 {
-		return avail, false, nil
+		return diskQuota{}, false
 	}
-	limit := q.Hard
-	if q.Soft > 0 && q.Grace > 0 && uint64(time.Now().Unix()) >= q.Grace && (limit == 0 || q.Soft < limit) {
-		limit = q.Soft
+	return q, true
+}
+func allocationInfo(dir string) (uint64, *uint64) {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 4096, nil
 	}
-	if limit != 0 {
-		n := limit * 1024
-		if n < q.Used {
-			n = q.Used
+	unit := uint64(st.Bsize)
+	if unit == 0 {
+		unit = 4096
+	}
+	var free *uint64
+	if st.Files > 0 {
+		n := uint64(st.Ffree)
+		free = &n
+	}
+	if q, ok := userDiskQuota(dir); ok {
+		limit := q.IHard
+		if q.ISoft > 0 && q.IGrace > 0 && uint64(time.Now().Unix()) >= q.IGrace && (limit == 0 || q.ISoft < limit) {
+			limit = q.ISoft
 		}
-		avail = min(avail, n-q.Used)
+		if limit > 0 {
+			n := max(limit, q.IUsed) - q.IUsed
+			if free == nil || n < *free {
+				free = &n
+			}
+		}
 	}
-	return avail, true, nil
+	return unit, free
 }

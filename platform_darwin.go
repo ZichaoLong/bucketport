@@ -14,3 +14,12 @@ func availableBytes(dir string) (uint64, bool, error) {
 	e := syscall.Statfs(dir, &st)
 	return st.Bavail * uint64(st.Bsize), false, e
 }
+
+func allocationInfo(dir string) (uint64, *uint64) {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 4096, nil
+	}
+	n := uint64(st.Ffree)
+	return max(1, uint64(st.Bsize)), &n
+}
