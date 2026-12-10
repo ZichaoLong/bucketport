@@ -22,6 +22,8 @@ bucketport --profile system shell
 
 `--admins` 是可向 `/public` 发布的 Linux 登录名列表，UID 0 也有发布权。默认接受可解析的本地 UID。站点登录名与个人逻辑家目录名最长 96 个字符，以字母、数字或下划线开头，后续还可以包含点和连字符。小范围试用可在配置命令中补充 `--members alice,bob`，此时只接受列出的成员、管理员和 UID 0。变更后重启会结束已有控制会话。已经签发的单对象 URL 仍可能在到期前使用。
 
+现有站点轮换 AK/SK 时，沿用实际区域、桶、根前缀、管理员和成员范围。`config site` 会重写这些字段，仅继承原并发策略。在使用成员名单的站点，省略 `--members` 会使站点在重启后向所有可解析的本地账户开放。
+
 ```sh
 sudo bucketport --profile system put ./dataset-v1.tar /public/datasets/v1.tar
 sudo bucketport --profile system ls /public/datasets
@@ -78,6 +80,25 @@ sudo /usr/local/bin/bucketport service enable --system
 导入逐项验证所在站点、UID 与登录名，并拒绝冲突绑定。备份包含账户映射，不含 AK/SK 或对象数据。完整恢复还需要站点配置参数及凭据来源。`uninstall` 保留映射。`purge` 后仍可用备份恢复。丢失映射后，同一用户首次连接新安装会得到新的空家目录，原有 OBS 数据仍在原来的物理标识下。同一个 UID 和同一个登录名都被再次分配时，内核身份无法区别前后两个人，应在复用账户前处理旧绑定和数据归属。
 
 ## 卸载、彻底清除和回退
+
+### 原位升级
+
+在部署机查询当前版本、启用状态和传输占用，保存成员绑定、受保护的站点配置及其凭据来源，保留原版本安装包。选定可中断控制会话的时间，下载与该机系统及架构匹配的新包并核对发布清单。从**新包的解压目录**运行以下命令，适用于原本正在运行的系统站点。
+
+```sh
+sudo ./bucketport install --system
+sudo /usr/local/bin/bucketport service restart --system
+/usr/local/bin/bucketport --version
+/usr/local/bin/bucketport service status --system --json
+/usr/local/bin/bucketport config status --json
+/usr/local/bin/bucketport --profile system ls /public --limit 1 --json
+```
+
+`install` 更新磁盘文件并重载 unit。正在运行的进程在重启后使用新程序。`active` 表示服务已准备好接收连接，`ls /public` 验证该身份能列举云端前缀。要验收签名和数据通路，可从客户端 `get` 一个已知的非空测试对象并比对内容。仅使用个人直连或 SSH 客户端的机器运行 `./bucketport install --user` 即可。Linux 个人服务原本正在运行时，再执行 `bucketport service restart --user`。
+
+常规回退先核对两版控制协议、归档格式和站点配置的兼容范围，再从经校验的原版本包按同样步骤安装和重启。若升级报错且重试报告文件被修改，请保存收据、当前文件和两个版本的校验清单，逐项核对中断位置。v0.3.1 的收据可能与已替换的文件属于不同版本，清除站点会连同成员绑定一起处理。[安装器已知问题](MAINTENANCE.md#v031-审阅发现)
+
+### 移除安装
 
 在停止服务、迁移或清除客户端前，先让正在进行的操作完成、续传或显式中止。保留解压目录中的发布二进制可以在卸载后继续执行 `purge`。
 

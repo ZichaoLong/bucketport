@@ -25,6 +25,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `restore --list` / `restore --dry-run` | 清单中的目录汇总及成员 / 选中路径、文件数、字节与 inode 估算。`obs_payload_bytes` 只统计要读取的分片正文，清单和 HTTPS 封装另计 |
 | `verify ARCHIVE [--shard N]` / `retire ARCHIVE --generation ID [--dry-run]` | 核验的分片数及代号 / 对象名、字节、代号及预演标识 |
 | `config status` | `managed`、`personal_jobs`、`host`。受管机的 `host.limits`、`host_active`、`uid_active`、`host_waiting` 与 `control_active` 表示本机配置和占用 |
+| `config jobs N`、`config limits`、`config show` | 分别返回设置后的整数、生效需重启的站点策略对象、本机个人配置对象。`config show` 可能含凭据文件路径，迁移别名请用 `config export` |
+| `members import FILE` | `bindings` 表示导入文件中的绑定数 |
 | `service status` | `ActiveState`、`SubState`、`LoadState`、`UnitFileState`、`MainPID` 等 systemd 字符串字段 |
 | `uninstall --dry-run`、`purge --dry-run` | 可能处理的本机路径数组，按指定安装范围返回 |
 | 其他无专用回执的配置、安装、服务变更、传输中止 | `{"ok":true}` |
@@ -38,6 +40,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 ```
 
 ## 传输与集成边界
+
+脚本在**启动进程**时为文件操作选择站点或个人别名。v0.3.1 在交互 shell 的内层命令上会接受并忽略入口选项。安装、卸载、清除、配置和服务管理命令在调用机器执行，即使传入 `--host` 也是如此。要取得服务器的并发状态，可以执行 `ssh obs-site 'bucketport config status --json'`。管理个人服务时，`service enable --user --profile east` 中的别名用于选择该服务管理的个人空间。
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
 

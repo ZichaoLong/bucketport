@@ -173,6 +173,7 @@ bucketport --profile southwest ls /home/work
 - 断点续传、归档和目录恢复见[用户指南](docs/USER.md)。
 - 站点权限、凭据和备份见[管理员指南](docs/ADMIN.md)。
 - 非交互命令及 JSON 输出见[接口文档](docs/INTERFACE.md)。平台覆盖和实测数据见[验收记录](docs/ACCEPTANCE.md)。
+- 接续开发、准备发行包或排查升级中断时，见[维护指南](docs/MAINTENANCE.md)。
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 

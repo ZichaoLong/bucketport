@@ -37,6 +37,10 @@ bucketport --host obs-site rm --recursive archived/weights
 
 每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host obs-site shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
 
+进入 `shell` 后，提示符显示本次会话的入口与当前目录。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。v0.3.1 会接受内层文件命令上的 `--host` 和 `--profile`，操作仍在提示符所示的入口执行。
+
+站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
+
 - 默认保留上传源文件，已有目标需要 `--overwrite`。`put --remove-source LOCAL REMOTE` 会在上传完成后核对远端的大小和 SHA-256 元数据，并核对源文件的设备、inode、大小和时间戳，再删除本地源。用于稳定、已停止写入的源文件。
 - 大于 16 MiB 的普通文件分段上传，分段通常为 8 MiB，超大对象会增大分段。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。彻底放弃某次分段上传可用 `abort-put LOCAL REMOTE`。
 - `get` 下载到目标盘的临时文件，完成校验后发布到目标路径。已有 SHA-256 元数据时校验整文件哈希。对外部工具写入的普通对象，结合 ETag、区间、长度和版本身份检查并输出计算出的 SHA-256。下载时需要容纳整份目标文件的本地空间。
@@ -77,7 +81,7 @@ verify snapshots/run42 --shard 1
 
 `archive` 默认按约 128 MiB 将普通文件写入未压缩的 tar 分片。文件数随大小变化，单个大文件可以独占一个更大的分片。上传从本机生成 tar 流，恢复逐个写入校验后的成员，两端均无需暂存整份 tar。空目录进入清单。文件保存普通权限位，Windows 采用本机支持的权限。符号链接、设备文件等特殊项会报错。
 
-**分片与文件浏览。** 在归档根目录执行 `ls` 默认列出实际分片、版本和状态。`current` 表示当前清单引用且身份匹配，`changed`、`missing` 表示需要核对，`unreferenced` 表示当前清单没有引用，清单不可读时使用 `unknown`。交互命令 `view files` 会提示进入只读清单视图，显示原始目录。在这个视图中可以 `cd`、`ls`、`stat`、`get` 或 `get -r`。文件视图内的 `get -r train ./out` 将 train 的内容放入 ./out，`view shards` 返回归档根目录。
+**分片与文件浏览。** 在归档根目录执行 `ls` 默认列出实际分片、版本和状态。`current` 表示清单引用了该对象，且列举得到的大小和 ETag 相符，`changed`、`missing` 表示需要核对，`unreferenced` 表示当前清单没有引用，清单不可读时使用 `unknown`。`verify` 会进一步核对对象版本并读取分片验证 SHA-256。交互命令 `view files` 会提示进入只读清单视图，显示原始目录。在这个视图中可以 `cd`、`ls`、`stat`、`get` 或 `get -r`。文件视图内的 `get -r train ./out` 将 train 的内容放入 ./out，`view shards` 返回归档根目录。
 
 **按需恢复。** `restore snapshots/run42 ./out --path train/a.bin --path labels` 保留成员相对路径，例如生成 `./out/train/a.bin`。索引记录成员的分片、字节偏移和 SHA-256。选择路径时，用 HTTPS Range 获取相应区间，相邻成员间最多合并 4096 字节间隔。完整恢复或 `--shard 1` 按片流式解包并核验整片。已存在且哈希相同的成员可复用，不同内容需显式 `--overwrite`。
 
@@ -90,6 +94,8 @@ verify snapshots/run42 --shard 1
 ```sh
 XDG_STATE_HOME="${XDG_RUNTIME_DIR:?需要私有运行目录}" bucketport shell
 ```
+
+如果重试普通下载时提示同名 `.bucketport-…json.part` 已存在，先检查是否沿用了原来的状态目录。若断点记录确已丢失，请结束相关下载，在目标文件所在目录核对报错中点名的临时文件。可把它移到别处保留，或在确认放弃已下载内容后仅删除该文件，再运行原命令从头下载。同一文件系统内改名仍占用原有配额。
 
 ## 用自己的 AK/SK 直连多区域
 
