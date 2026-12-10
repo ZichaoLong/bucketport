@@ -19,6 +19,8 @@ Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、m
 
 [查看 GitHub Release][release]
 
+当前发布包提供 SHA-256 校验。macOS 包尚未做 Apple Developer ID 公证，Windows 包尚未做 Authenticode 签名。
+
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh

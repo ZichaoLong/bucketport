@@ -1,5 +1,15 @@
 # 兼容性与传输验收
 
+## v0.2.0 客户端与站点升级
+
+- 原生测试矩阵包含 Linux、macOS 和 Windows 的 AMD64、ARM64。使用本机 OpenSSH 连接带固定主机公钥的临时 SSH 服务，覆盖握手、同一连接内多次浏览及拒绝访问其他家目录。独立的 HTTPS 测试服务覆盖直传、断线续取、覆盖冲突及内容比对。还检查嵌套归档、中文路径、本地文件身份、个人别名和安装清除。
+- 交互测试在 Unix 伪终端或 Windows 控制台中实际发送 Tab、Enter、Ctrl+D，检查目录切换以及 `exit`、`quit` 和 EOF 返回父终端。Bash、Zsh 与 PowerShell 的外层补全分别从安装生成的配置加载。
+- 一个现有 Linux ARM64 系统站点从 v0.1.1 原位升级，原站点配置与已有的 UID 绑定文件逐一通过校验。普通成员从服务器和远程客户端访问同一家目录与公共只读空间，越权请求返回 `denied` 和退出码 3。
+- Linux AMD64 客户端与真实 OBS 完成 26,214,417 字节文件的上传、下载和中断重试，取回的 SHA-256 一致。上传、下载的 SSH 控制消息分别合计 7,889、6,854 字节。另一次归档将 256 个普通小文件存为一个分片，使用独立的私有状态目录完成源清理和恢复，逐文件内容一致。
+- GitHub 托管的桌面测试使用临时测试身份和本地测试端点。真实 OBS 的云端凭据只用于 Linux 站点验收。构建和测试记录可在 [Native clients 工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml) 查看。
+
+## v0.1.0 历史验收
+
 下表记录 v0.1.0 的实际传输和生命周期测试结果。客户端为 Linux amd64，服务端为 Linux arm64（systemd 249）。个人服务使用用户级 systemd。测试覆盖华为云 OBS 的 `cn-east-4` 和 `cn-southwest-2`。构建使用 Go 1.27.4、`CGO_ENABLED=0` 及 OBS Go SDK v3.26.6。
 
 | 验收项 | 观察结果 |
@@ -27,5 +37,5 @@ python3 tests/live_transfer.py --binary /path/to/bucketport --host my-test-site
 ## 适用范围
 
 - 在华东试用桶上，对合成对象发送不匹配的 `If-Match` DELETE，OBS 返回 204 并实际删除对象。无版本对象在最后一次身份检查与删除之间仍有并发写入窗口。`mv` 的复制和删除也分别可见。
-- 本轮实测使用 Linux amd64 与 arm64。原生 Windows、macOS 客户端、启用真实版本历史的桶，以及数百 GB 全量数据集的端到端耗时均未验收。区间恢复、分片和配额检查有实测覆盖。
+- v0.1.0 的实测平台为 Linux amd64 与 arm64。真实多版本桶和数百 GB 数据集的全量耗时仍待验收。区间恢复、分片和配额检查有实测覆盖。
 - 跨区域管理使用独立别名。原生复制要求同区域及可用的云权限，跨区域传输可显式安排。

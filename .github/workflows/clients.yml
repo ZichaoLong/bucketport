@@ -1,5 +1,11 @@
 name: Native clients
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -18,7 +24,38 @@ jobs:
       - run: go version
       - run: go test -count=1 -v ./...
       - run: go vet ./...
-      - run: go build -o ./bin/ .
+      - if: github.event_name != 'release'
+        run: go build -o ./bin/ .
+      - if: github.event_name == 'release'
+        name: Verify the published package and extract the client
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          import hashlib, os, pathlib, subprocess, tarfile, zipfile
+          tag = os.environ["RELEASE_TAG"]
+          platform = {"Linux": "linux", "macOS": "darwin", "Windows": "windows"}[os.environ["RUNNER_OS"]]
+          arch = {"X64": "amd64", "ARM64": "arm64"}[os.environ["RUNNER_ARCH"]]
+          name = f"bucketport-{tag}-{platform}-{arch}"
+          package = name + (".zip" if platform == "windows" else ".tar.gz")
+          exe = "bucketport.exe" if platform == "windows" else "bucketport"
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "bucketport-package"
+          subprocess.run(["gh", "release", "download", tag, "-D", str(dest), "-p", package, "-p", "SHA256SUMS"], check=True)
+          checks = dict(line.split()[::-1] for line in (dest / "SHA256SUMS").read_text().splitlines())
+          assert hashlib.sha256((dest / package).read_bytes()).hexdigest() == checks[package]
+          member = name + "/" + exe
+          if platform == "windows":
+              with zipfile.ZipFile(dest / package) as archive:
+                  data = archive.read(member)
+          else:
+              with tarfile.open(dest / package) as archive:
+                  data = archive.extractfile(member).read()
+          binary = pathlib.Path("bin", exe)
+          binary.parent.mkdir(exist_ok=True)
+          binary.write_bytes(data)
+          binary.chmod(0o755)
+          assert subprocess.check_output([str(binary.resolve()), "version"], text=True).strip() == tag.removeprefix("v")
       - if: runner.os != 'Windows'
         shell: bash
         run: |
