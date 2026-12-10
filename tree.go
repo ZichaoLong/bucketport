@@ -199,9 +199,13 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	return int(done.Load()), first
 }
 func (c *Client) getTree(p, local string, ow bool) (any, error) {
+	local, _, e := resolveLocalRoot(local)
+	if e != nil {
+		return nil, e
+	}
 	var rels []string
 	var files []treeFile
-	e := c.walkEntries(p, func(k string, i Info) error {
+	e = c.walkEntries(p, func(k string, i Info) error {
 		rel := strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
 		rels = append(rels, rel)
 		if rel != "" && !i.Dir {

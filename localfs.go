@@ -10,6 +10,40 @@ import (
 	"strings"
 )
 
+// Resolve links in the destination explicitly chosen by the user. Remote child
+// names are handled separately by openUnder, which refuses symlink traversal.
+func resolveLocalRoot(local string) (string, string, error) {
+	root, err := filepath.Abs(local)
+	if err != nil {
+		return "", "", err
+	}
+	for ancestor := root; ; ancestor = filepath.Dir(ancestor) {
+		_, err := os.Lstat(ancestor)
+		if errors.Is(err, os.ErrNotExist) && ancestor != filepath.Dir(ancestor) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		base, err := filepath.EvalSymlinks(ancestor)
+		if err != nil {
+			return "", "", err
+		}
+		st, err := os.Stat(base)
+		if err != nil {
+			return "", "", err
+		}
+		if !st.IsDir() {
+			return "", "", fail("expected a local directory: %s", ancestor)
+		}
+		rel, err := filepath.Rel(ancestor, root)
+		if err != nil {
+			return "", "", err
+		}
+		return filepath.Join(base, rel), base, nil
+	}
+}
+
 // Keep directory handles all the way through creating and publishing downloaded files.
 func openUnder(base, rel string) (*os.Root, error) {
 	return openUnderMode(base, rel, true)

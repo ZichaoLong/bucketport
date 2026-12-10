@@ -391,7 +391,7 @@ func (c *Client) execute(args []string, o options) (any, error) {
 			if o.b["recursive"] {
 				return c.getTree(p, local, ow)
 			}
-			if st, er := os.Lstat(local); er == nil && st.IsDir() {
+			if st, er := os.Stat(local); er == nil && st.IsDir() {
 				local = filepath.Join(local, path.Base(p))
 			}
 			return c.get(p, local, ow)

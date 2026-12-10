@@ -223,3 +223,39 @@ func TestRetireStopsOnPublicationAndResumes(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestRestoreBelowLinkedHome(t *testing.T) {
+	isolated(t)
+	base := t.TempDir()
+	realHome := filepath.Join(base, "private")
+	if err := os.Mkdir(realHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "home")
+	if err := os.Symlink(realHome, link); err != nil {
+		t.Fatal(err)
+	}
+	realHome, err := filepath.EvalSymlinks(realHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt, _, _ := parse([]string{"--path", "sub", "--dry-run"})
+	m := manifest{Directories: []string{"sub"}}
+	for _, suffix := range []string{"", "new/out"} {
+		dest := filepath.Join(link, suffix)
+		plan, err := makePlan(m, dest, opt, "", "")
+		if err != nil || plan.root != filepath.Join(realHome, filepath.FromSlash(suffix)) {
+			t.Fatal(dest, plan.root, err)
+		}
+		if present(filepath.Join(dest, "sub")) {
+			t.Fatal("preview created output")
+		}
+	}
+	outside := t.TempDir()
+	if err = os.Symlink(outside, filepath.Join(realHome, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = makePlan(m, link, opt, "", ""); err == nil {
+		t.Fatal("followed a link below the selected root")
+	}
+}

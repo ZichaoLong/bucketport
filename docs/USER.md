@@ -81,7 +81,7 @@ verify snapshots/run42 --shard 1
 
 **按需恢复。** `restore snapshots/run42 ./out --path train/a.bin --path labels` 保留成员相对路径，例如生成 `./out/train/a.bin`。索引记录成员的分片、字节偏移和 SHA-256。选择路径时，用 HTTPS Range 获取相应区间，相邻成员间最多合并 4096 字节间隔。完整恢复或 `--shard 1` 按片流式解包并核验整片。已存在且哈希相同的成员可复用，不同内容需显式 `--overwrite`。
 
-**恢复前的配额估算。** `restore --list` 列清单，`restore ARCHIVE LOCAL --dry-run` 可与 `--path` 或 `--shard` 组合，显示将出现的相对路径、新增文件数、逻辑字节、估计占用的磁盘块和 inode、可用量与预计分片读取量。预演只读取清单和已有目标的必要信息。实际恢复只为输出文件分配数据空间。Linux 可查询的用户配额参与估算，其他进程仍可能同时占用空间。硬链接发布需要目标文件系统支持，Windows 可用 NTFS。
+**恢复前的配额估算。** `restore --list` 列清单，`restore ARCHIVE LOCAL --dry-run` 可与 `--path` 或 `--shard` 组合，显示将出现的相对路径、新增文件数、逻辑字节、估计占用的磁盘块和 inode、可用量与预计分片读取量。预演只读取清单和已有目标的必要信息。可将本机家目录的符号链接作为目标路径的一部分，工具先解析用户选定的目标根目录，再逐级检查其中的成员路径。实际恢复只为输出文件分配数据空间。Linux 可查询的用户配额参与估算，其他进程仍可能同时占用空间。硬链接发布需要目标文件系统支持，Windows 可用 NTFS。
 
 **清理与回收。** 交互归档发布后会询问是否清理本地源，直接回车保留。脚本显式使用 `--remove-source` 才会执行清理。工具核对当前清单、所有分片身份和本地源文件身份，再清理已记录文件。中断后以同样路径和 `--remove-source` 重试。每个快照建议用独立的 OBS 目录。`archive --overwrite` 在同一个目录发布新版本，旧分片继续保留。确认相应读写任务结束后，用 `retire ARCHIVE --generation ID --dry-run` 查看有退役记录的旧分片，去掉 `--dry-run` 执行。放弃未完成归档可运行 `archive-abort LOCAL_DIR ARCHIVE`。整份归档可以用 `rm -r ARCHIVE` 删除，已有其他文件的目录也会被递归删除，请选准归档根目录。
 

@@ -93,25 +93,6 @@ func (m manifest) selection(paths []string, sh int) ([]archiveMember, []string, 
 	slices.Sort(names)
 	return files, names, nil
 }
-func existingAncestor(p string) (string, error) {
-	for {
-		st, e := os.Lstat(p)
-		if e == nil {
-			if !st.IsDir() {
-				return "", fail("expected a local directory: %s", p)
-			}
-			return p, nil
-		}
-		if !errors.Is(e, os.ErrNotExist) {
-			return "", e
-		}
-		next := filepath.Dir(p)
-		if next == p {
-			return "", e
-		}
-		p = next
-	}
-}
 func makePlan(m manifest, local string, o options, strip, rename string) (restorePlan, error) {
 	var plan restorePlan
 	sh, e := intOpt(o, "shard", 0, 1, len(m.Shards))
@@ -125,11 +106,8 @@ func makePlan(m manifest, local string, o options, strip, rename string) (restor
 	if e != nil {
 		return plan, e
 	}
-	plan.root, e = filepath.Abs(local)
-	if e != nil {
-		return plan, e
-	}
-	ancestor, e := existingAncestor(plan.root)
+	var ancestor string
+	plan.root, ancestor, e = resolveLocalRoot(local)
 	if e != nil {
 		return plan, e
 	}
