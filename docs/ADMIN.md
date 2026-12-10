@@ -1,0 +1,95 @@
+# 管理公共站点
+
+一个系统服务管理一个华为云商用 OBS 区域、一个已有的桶及其中一个根前缀。站点管理员提供自己的 AK/SK。普通站点用户只需 Linux 账户或到该账户的 SSH 登录权。站点根前缀应选在已有授权范围内，留作本站专用。例如把 `obs://example-bucket/team/bucketport/` 作为站点根。
+
+## 安装和配置
+
+系统服务需要 Linux、systemd 247 或更新版本（使用 `LoadCredential`）、`useradd`、`userdel` 和标准的 UID 查询。静态二进制可通过系统的 `getent passwd` 查询 NSS 账户。远程客户端通过现有的 sshd 登录。服务器要能访问 IAM 与区域 OBS 的 HTTPS 端点，远程客户端要能直接访问 OBS 的 HTTPS 端点。机器时钟和 CA 信任库要可用。
+
+```sh
+sudo ./bucketport install --system
+sudo /usr/local/bin/bucketport config site \
+  --region cn-east-4 \
+  --root obs://example-bucket/team/bucketport/ \
+  --credentials-file /root/.secrets/obs-credentials.csv \
+  --admins root,storageadmin
+sudo /usr/local/bin/bucketport service enable --system
+bucketport service status --system --json
+bucketport --profile system shell
+```
+
+`config site` 接受华为云导出的单身份 CSV，表头含 `Access Key Id` 和 `Secret Access Key`，可另有 `User Name`。将原文件权限设为 `0600`。命令从文件读取凭据，将站点配置与凭据原子写入 `/etc/bucketport/site.json`（root 所有，`0600`）。systemd 将它交给以专用 `bucketport` 系统账户运行的进程。运行 `config site` 重新全量配置或轮换凭据后，运行 `service restart --system` 使新配置生效。
+
+`--admins` 是可向 `/public` 发布的 Linux 登录名列表，UID 0 也有发布权。默认接受可解析的本地 UID。站点登录名与个人逻辑家目录名最长 96 个字符，以字母、数字或下划线开头，后续还可以包含点和连字符。小范围试用可在配置命令中补充 `--members alice,bob`，此时只接受列出的成员、管理员和 UID 0。变更后重启会结束已有控制会话。已经签发的单对象 URL 仍可能在到期前使用。
+
+```sh
+sudo bucketport --profile system put ./dataset-v1.tar /public/datasets/v1.tar
+sudo bucketport --profile system ls /public/datasets
+sudo bucketport service stop --system
+sudo bucketport service start --system
+sudo bucketport service disable --system
+```
+
+`enable` 同时启用并启动，`disable` 同时停用并停止。`start`、`stop`、`restart` 只改变运行状态。`status --json` 输出 systemd 的加载、启用和运行状态。审计记录通过 `journalctl -u bucketport.service` 读取，成功连接后的请求记录登录名、操作、路径摘要及结果。临时签名 URL、请求体和凭据不进入这份操作日志。
+
+## 身份、目录和云权限
+
+| 虚拟目录 | OBS 中相对站点根的位置 | 授权 |
+| --- | --- | --- |
+| `/`、`/home` | 由服务合成 | 成员只能枚举公共入口和自己的家目录 |
+| `/home/<登录名>/` | `users/<随机标识>/` | 对应 UID 可读写 |
+| `/public/` | `public/` | 所有成员可读，管理员可写 |
+
+在服务器上，命令连接 `/run/bucketport/control.sock`。在笔记本上，OpenSSH 使用用户的主机别名和 SSH 配置登录，然后执行服务器的 `/usr/local/bin/bucketport bridge`。服务从套接字的 `SO_PEERCRED` 取得内核提供的 UID，每个请求在服务端解析和检查路径。只有单个对象与方法的临时签名 URL、所需 HTTP 头和控制信息通过 SSH。数据由调用命令的机器直接读写 OBS。签名请求会显示对应的桶和对象键，父前缀的读取和枚举仍受授权控制。普通用户通过工具的授权范围和直接持有云凭据时 IAM 授予的范围各自生效。
+
+站点服务使用管理员现有身份查询、枚举、复制、删除和管理分段，并向华为云 IAM `POST /v3.0/OS-CREDENTIAL/securitytokens` 申请 900 秒的临时签名身份。用于客户端直传的单对象签名 URL 有效期 240 秒。密钥和临时签名密钥留在服务端，URL 是短期持有者凭据，不应转发或写入日志。获取临时身份失败会返回错误。临时身份的云权限仍受管理员原有授权限制，按 UID 的进一步限制由 Bucketport 实现。
+
+开通前应确认现有身份能在目标前缀执行所需列举、对象读写、复制/删除和分段操作，并能申请上述临时身份。`ListBucket` 等桶级动作可以受到前缀条件限制。拥有 AK/SK 不代表可以创建桶、修改桶策略或给别的 IAM 身份授权。部署不需要新建桶或更改 IAM 策略。若组织禁止已有身份执行必要的操作，相应功能会返回云端错误。
+
+## 保存账户绑定
+
+首次连接会把 Linux UID、当时的登录名及随机家目录标识存入 `/var/lib/bucketport/members/`。笔记本连接同一 SSH 账户时取得同一个绑定。管理员在允许改名、回收 UID 或重装前，应导出映射，并将备份保存在与安装目录分离的受保护位置。
+
+```sh
+sudo bucketport members export /root/backups/bucketport-members.json
+```
+
+在新装的机器上先安装程序并配置**相同区域、桶和站点根**。建立相同 UID 与登录名的 Linux 账户，导入映射后再开放服务。
+
+```sh
+sudo /usr/local/bin/bucketport members import /root/backups/bucketport-members.json
+sudo /usr/local/bin/bucketport service enable --system
+```
+
+导入逐项验证所在站点、UID 与登录名，并拒绝冲突绑定。备份包含账户映射，不含 AK/SK 或对象数据。完整恢复还需要站点配置参数及凭据来源。`uninstall` 保留映射。`purge` 后仍可用备份恢复。丢失映射后，同一用户首次连接新安装会得到新的空家目录，原有 OBS 数据仍在原来的物理标识下。同一个 UID 和同一个登录名都被再次分配时，内核身份无法区别前后两个人，应在复用账户前处理旧绑定和数据归属。
+
+## 卸载、彻底清除和回退
+
+在停止服务、迁移或清除客户端前，先让正在进行的操作完成、续传或显式中止。保留解压目录中的发布二进制可以在卸载后继续执行 `purge`。
+
+```sh
+sudo ./bucketport uninstall --system --dry-run
+sudo ./bucketport uninstall --system
+sudo ./bucketport install --system
+sudo /usr/local/bin/bucketport service start --system
+```
+
+`uninstall` 移除该范围安装的可执行文件和 unit，停止并撤销 unit 的启用状态，保留配置、检查点与安装收据。系统卸载保留服务账户，以便按原身份重装。需要清除本机记录时，可从原发布包执行相应范围的清除命令。
+
+```sh
+sudo ./bucketport purge --system --dry-run
+sudo ./bucketport purge --system
+./bucketport purge --user --dry-run
+./bucketport purge --user
+```
+
+| 范围 | 程序与 unit | `purge` 额外处理 |
+| --- | --- | --- |
+| 系统 | `/usr/local/bin/bucketport`、`/etc/systemd/system/bucketport.service` | 站点配置含导入凭据副本、绑定、安装收据、工具自己创建的服务账户。systemd 释放运行目录 |
+| 个人 | `~/.local/bin/bucketport`、`~/.config/systemd/user/bucketport.service` | 个人配置、所选服务别名、工具的本地传输与归档记录、已记录且文件身份匹配的未完成下载、套接字和安装收据 |
+
+个人状态目录默认为 `~/.local/state/bucketport`，收据在 `~/.local/share/bucketport/installer`。支持相应的 XDG 目录设置。系统安装收据在 `/var/lib/bucketport-installer`。安装器使用收据与哈希辨认自己管理的程序、unit 和账户。`purge` 只清除指定范围的本机资源。用户正常下载的文件、外部凭据源、导出的备份、OBS 对象、云端未完成分段及系统 journal 各有独立的生命周期。清除系统范围不代替每个用户的个人清除。需要回收未完成上传占用的云空间时，应在本机检查点和凭据仍可用时先运行 `abort-put` 或 `archive-abort`。
+
+## 并发写入与删除
+
+OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、修改时间复查身份，复制后核对目标，再删除源。遇到有真实版本 ID 的源会定址删除该版本。启用版本控制的桶可能因而重新显出更早的版本。外部应用需要同时写同一对象名时，请给不同代的数据使用不同对象名，特别是在运行 `mv`、`rm` 及源清理期间。在本次华东桶实测中，带不匹配 `If-Match` 的 DELETE 仍返回 204 并删除了测试对象。无版本对象最后一次检查与 DELETE 之间的并发覆盖无法得到原子保护。

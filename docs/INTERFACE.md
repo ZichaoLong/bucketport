@@ -1,0 +1,42 @@
+# CLI 与协议 v1
+
+modelartsctl 或其他程序可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
+
+```sh
+bucketport --version --json
+bucketport --host ascend pwd --json
+bucketport --host ascend ls /public/datasets --limit 100 --json
+bucketport --host ascend stat /public/datasets/v1.tar --json
+bucketport --host ascend get /public/datasets/v1.tar ./v1.tar --json
+bucketport --profile east put ./output.bin runs/output.bin --json
+```
+
+| 命令 | 成功输出 |
+| --- | --- |
+| `version`、`pwd`、`cd` | JSON 字符串 |
+| `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。仍有下一页时含 `next` 字符串 |
+| `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
+| `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
+| `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
+| `archive LOCAL REMOTE` | `manifest`、`generation`、`files`、`shards`，源清理成功时另有 `local_cleanup` |
+| `restore REMOTE LOCAL` | `files`、`path`、`quota_checked` |
+| `service status` | `ActiveState`、`SubState`、`LoadState`、`UnitFileState`、`MainPID` 等 systemd 字符串字段 |
+| `uninstall --dry-run`、`purge --dry-run` | 可能处理的本机路径数组，按指定安装范围返回 |
+| 其他无专用回执的配置、安装、服务变更、传输中止 | `{"ok":true}` |
+
+退出 `0` 表示成功，`3` 表示站点虚拟权限拒绝，其他操作错误返回 `1`。`--json` 时，命令结果写标准输出，失败对象写标准错误，例如 `{"error":{"code":"denied","message":"public space is read-only"}}`。ssh 与 systemd 的外部诊断也可能出现在标准错误。程序应以退出码决定成败，并允许诊断文本出现在 JSON 错误之前。`--help` 输出供人阅读的用法。`shell` 内逐条加 `--json` 可获得逐行结果。
+
+常见错误码包括 `not_found`、`exists`、`conflict`、`path`、`denied`、`route`、`iam`、`iam_transport`、`obs`、`obs_transport`、`data_http`、`data_transport` 和通用 `error`。云端 IAM 拒绝与 Bucketport 虚拟权限拒绝分别报告。新版本可添加字段。读取方按需要选用字段。`next` 作为不透明游标原样传给相同入口及目录的 `--cursor`。`--limit` 范围 1–1000，默认 500。
+
+```json
+{"entries":[{"name":"v1.tar","size":1048576,"etag":"0123456789abcdef0123456789abcdef"}]}
+```
+
+## 传输与集成边界
+
+`--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
+
+控制协议每行一个 JSON 请求，每行一个响应，同一连接顺序应答。请求必须带 `"v":1` 与 `"op"`。握手 `{"v":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+
+对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域复制、无权限身份之间的自动搬运和多区域同步在 v0.1.0 会要求调用方显式选择流程。

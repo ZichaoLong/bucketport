@@ -1,0 +1,468 @@
+package main
+
+import (
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const block int64 = 8 << 20
+
+func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
+
+type Client struct {
+	s          Session
+	h          Hello
+	label, cwd string
+	pages      map[string]cachedPage
+}
+type cachedPage struct {
+	p       Page
+	expires time.Time
+}
+
+func client(s Session, label string) (*Client, error) {
+	a, e := s.Call(Request{Op: "hello"})
+	if e != nil {
+		return nil, e
+	}
+	if a.Hello == nil || a.Hello.Version != protocol {
+		return nil, fail("incompatible control protocol")
+	}
+	return &Client{s, *a.Hello, label, a.Hello.Home, map[string]cachedPage{}}, nil
+}
+func (c *Client) path(p string) (string, error) { return absolute(c.cwd, p) }
+func (c *Client) stat(p string) (Info, error) {
+	r, e := c.s.Call(Request{Op: "stat", Path: p})
+	if e != nil {
+		return Info{}, e
+	}
+	if r.Info == nil {
+		return Info{}, fail("missing object identity")
+	}
+	return *r.Info, nil
+}
+func (c *Client) state(kind string, stringsToHash ...string) string {
+	return filepath.Join(stateDir(), kind, digestID(append([]string{c.h.Realm}, stringsToHash...)...)+".json")
+}
+
+// A fixed set of locks per operation keeps successful transfers from consuming one inode per file.
+func checkpointLock(journal string) (func(), error) {
+	return fileLock(filepath.Join(filepath.Dir(journal), ".lock-"+filepath.Base(journal)[:2]))
+}
+func checksum(r io.Reader) (sha, md string, n int64, err error) {
+	a := sha256.New()
+	b := md5.New()
+	n, err = io.Copy(io.MultiWriter(a, b), r)
+	return hex.EncodeToString(a.Sum(nil)), base64.StdEncoding.EncodeToString(b.Sum(nil)), n, err
+}
+func md5String(b []byte) string { m := md5.Sum(b); return base64.StdEncoding.EncodeToString(m[:]) }
+func md5Hex(s string) string {
+	b, _ := base64.StdEncoding.DecodeString(s)
+	return hex.EncodeToString(b)
+}
+func verified(i Info, sha string, size int64) bool { return i.Size == size && i.SHA == sha }
+func retryData(e error) bool {
+	return isCode(e, "data_transport") || isCode(e, "data_http") || errors.Is(e, io.ErrUnexpectedEOF)
+}
+func (c *Client) send(r Request, body io.ReadSeeker, n int64) (string, error) {
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, e := body.Seek(0, 0); e != nil {
+			return "", e
+		}
+		a, e := c.s.Call(r)
+		if e != nil {
+			return "", e
+		}
+		if a.Ticket == nil {
+			return "", fail("missing upload ticket")
+		}
+		res, e := doData(*a.Ticket, "PUT", io.LimitReader(body, n), n, nil)
+		if e == nil {
+			_, e = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if e == nil {
+				return strings.Trim(res.Header.Get("ETag"), "\""), nil
+			}
+		}
+		last = e
+		if !retryData(e) {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
+	}
+	return "", last
+}
+
+type fileMark struct {
+	Size, ModTime, Ctime int64
+	Device, Inode        uint64
+}
+
+func mark(f os.FileInfo) fileMark {
+	m := fileMark{Size: f.Size(), ModTime: f.ModTime().UnixNano()}
+	if st, ok := f.Sys().(*syscall.Stat_t); ok {
+		m.Device = uint64(st.Dev)
+		m.Inode = st.Ino
+		m.Ctime = st.Ctim.Sec*1e9 + st.Ctim.Nsec
+	}
+	return m
+}
+
+type uploadState struct {
+	ID, SHA   string
+	Size      int64
+	Overwrite bool
+}
+type receipt struct {
+	Path  string `json:"path"`
+	Size  int64  `json:"bytes"`
+	SHA   string `json:"sha256,omitempty"`
+	Route string `json:"route"`
+}
+
+func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
+	result := receipt{Path: p, Route: "client-to-obs"}
+	lp, e := filepath.Abs(local)
+	if e != nil {
+		return result, e
+	}
+	f, e := os.OpenFile(lp, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return result, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return result, e
+	}
+	if !st.Mode().IsRegular() {
+		return result, fail("expected a regular file")
+	}
+	original := mark(st)
+	sha, md, n, e := checksum(f)
+	if e != nil {
+		return result, e
+	}
+	result.Size = n
+	result.SHA = sha
+	if n != original.Size {
+		return result, fail("source size changed")
+	}
+	if n <= 2*block {
+		_, e = c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md, Overwrite: overwrite}, f, n)
+	} else {
+		e = c.uploadMulti(f, lp, p, sha, n, overwrite)
+	}
+	if e != nil {
+		return result, e
+	}
+	remote, e := c.stat(p)
+	if e != nil {
+		return result, e
+	}
+	if !verified(remote, sha, n) {
+		return result, fail("uploaded object verification failed")
+	}
+	if remove {
+		after, er := os.Lstat(lp)
+		if er != nil {
+			return result, er
+		}
+		if mark(after) != original || !after.Mode().IsRegular() {
+			return result, fail("source changed; retained")
+		}
+		if er = os.Remove(lp); er != nil {
+			return result, er
+		}
+	}
+	clear(c.pages)
+	return result, nil
+}
+func (c *Client) uploadMulti(f *os.File, lp, p, sha string, n int64, overwrite bool) error {
+	journal := c.state("uploads", lp, p)
+	unlock, e := checkpointLock(journal)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	var saved uploadState
+	e = readJSON(journal, &saved)
+	if e == nil {
+		if saved.SHA != sha || saved.Size != n || saved.Overwrite != overwrite {
+			return fail("upload checkpoint differs; use abort-put before replacing it")
+		}
+		if final, er := c.stat(p); er == nil && verified(final, sha, n) {
+			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: saved.ID})
+			return os.Remove(journal)
+		}
+	} else if errors.Is(e, os.ErrNotExist) {
+		r, er := c.s.Call(Request{Op: "start", Path: p, SHA: sha, Overwrite: overwrite})
+		if er != nil {
+			return er
+		}
+		saved = uploadState{r.ID, sha, n, overwrite}
+		if er = writeJSON(journal, saved); er != nil {
+			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
+			return er
+		}
+	} else {
+		return e
+	}
+	existing, e := c.s.Call(Request{Op: "parts", Path: p, ID: saved.ID})
+	if e != nil {
+		return e
+	}
+	have := map[int]Piece{}
+	for _, part := range existing.Pieces {
+		have[part.Number] = part
+	}
+	var pieces []Piece
+	step := partSize(n)
+	sentHash := sha256.New()
+	for start := int64(0); start < n; start += step {
+		length := min(step, n-start)
+		number := len(pieces) + 1
+		r := io.NewSectionReader(f, start, length)
+		m := md5.New()
+		count, er := io.Copy(io.MultiWriter(m, sentHash), r)
+		if er != nil {
+			return er
+		}
+		if count != length {
+			return fail("source shortened during upload")
+		}
+		md := base64.StdEncoding.EncodeToString(m.Sum(nil))
+		part, found := have[number]
+		if !found || part.Size != length || !strings.EqualFold(part.ETag, md5Hex(md)) {
+			et, er := c.send(Request{Op: "part", Path: p, ID: saved.ID, Number: number, MD5: md}, r, length)
+			if er != nil {
+				return er
+			}
+			part = Piece{number, et, length}
+		}
+		pieces = append(pieces, part)
+	}
+	if hex.EncodeToString(sentHash.Sum(nil)) != sha {
+		return fail("source changed; multipart was not committed")
+	}
+	_, e = c.s.Call(Request{Op: "finish", Path: p, ID: saved.ID, Pieces: pieces, Overwrite: overwrite})
+	if e != nil {
+		return e
+	}
+	i, e := c.stat(p)
+	if e != nil {
+		return e
+	}
+	if !verified(i, sha, n) {
+		return fail("multipart verification failed")
+	}
+	return os.Remove(journal)
+}
+func (c *Client) abortPut(local, p string) error {
+	lp, e := filepath.Abs(local)
+	if e != nil {
+		return e
+	}
+	file := c.state("uploads", lp, p)
+	unlock, e := checkpointLock(file)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	var u uploadState
+	if e = readJSON(file, &u); e != nil {
+		return e
+	}
+	_, e = c.s.Call(Request{Op: "abort", Path: p, ID: u.ID})
+	if e != nil && !isCode(e, "not_found") {
+		return e
+	}
+	return os.Remove(file)
+}
+func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error {
+	if from > to {
+		return nil
+	}
+	a, e := c.s.Call(Request{Op: "get", Path: p, Expected: &i})
+	if e != nil {
+		return e
+	}
+	if a.Ticket == nil {
+		return fail("missing download ticket")
+	}
+	res, e := doData(*a.Ticket, "GET", nil, 0, map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", from, to)})
+	if e != nil {
+		return e
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, to, i.Size) || strings.Trim(res.Header.Get("ETag"), "\"") != i.ETag {
+		return fail("OBS returned a different range or identity")
+	}
+	n, e := io.CopyN(w, res.Body, to-from+1)
+	if e == io.EOF || n != to-from+1 && e == nil {
+		return io.ErrUnexpectedEOF
+	}
+	return e
+}
+func publishFile(part, local string, overwrite bool) error {
+	if overwrite {
+		return os.Rename(part, local)
+	}
+	if e := os.Link(part, local); e != nil {
+		return e
+	}
+	return os.Remove(part)
+}
+
+type downloadState struct {
+	Size          int64
+	PrefixSHA     string
+	Partial       string
+	Device, Inode uint64
+}
+
+func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
+	result := receipt{Path: local, Route: "obs-to-client"}
+	i, e := c.stat(p)
+	if e != nil {
+		return result, e
+	}
+	lp, e := filepath.Abs(local)
+	if e != nil {
+		return result, e
+	}
+	if e = os.MkdirAll(filepath.Dir(lp), 0700); e != nil {
+		return result, e
+	}
+	canonicalParent, e := filepath.EvalSymlinks(filepath.Dir(lp))
+	if e != nil {
+		return result, e
+	}
+	canonicalTarget := filepath.Join(canonicalParent, filepath.Base(lp))
+	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
+	unlock, e := checkpointLock(journal)
+	if e != nil {
+		return result, e
+	}
+	defer unlock()
+	if !overwrite {
+		if _, er := os.Lstat(lp); er == nil {
+			return result, fault("exists", "local destination exists")
+		} else if !errors.Is(er, os.ErrNotExist) {
+			return result, er
+		}
+	}
+	part := filepath.Join(filepath.Dir(lp), ".bucketport-"+filepath.Base(journal)+".part")
+	var cp downloadState
+	e = readJSON(journal, &cp)
+	fresh := errors.Is(e, os.ErrNotExist)
+	if e != nil && !fresh {
+		return result, e
+	}
+	flags := os.O_RDWR | syscall.O_NOFOLLOW
+	if fresh {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	f, e := os.OpenFile(part, flags, 0600)
+	if e != nil {
+		return result, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return result, e
+	}
+	m := mark(st)
+	if !st.Mode().IsRegular() {
+		return result, fail("partial download is not a regular file")
+	}
+	if fresh {
+		cp = downloadState{Partial: filepath.Join(canonicalParent, filepath.Base(part)), Device: m.Device, Inode: m.Inode}
+		if e = writeJSON(journal, cp); e != nil {
+			_ = os.Remove(part)
+			return result, e
+		}
+	} else if cp.Device != m.Device || cp.Inode != m.Inode {
+		return result, fail("partial download was replaced")
+	}
+	if st.Size() < cp.Size || cp.Size > i.Size {
+		return result, fail("invalid partial download")
+	}
+	if e = f.Truncate(cp.Size); e != nil {
+		return result, e
+	}
+	sha := sha256.New()
+	if _, e = io.Copy(sha, f); e != nil {
+		return result, e
+	}
+	if cp.Size > 0 && hex.EncodeToString(sha.Sum(nil)) != cp.PrefixSHA {
+		return result, fail("local partial checksum mismatch: %s", part)
+	}
+	buf := make([]byte, 0, block)
+	for start := cp.Size; start < i.Size; start += block {
+		end := min(start+block, i.Size) - 1
+		var er error
+		for attempt := 0; attempt < 3; attempt++ {
+			out := sliceWriter{buf[:0]}
+			er = c.readRange(p, i, start, end, &out)
+			buf = out.data
+			if er == nil || !retryData(er) {
+				break
+			}
+		}
+		if er != nil {
+			return result, er
+		}
+		if _, e = io.MultiWriter(f, sha).Write(buf); e != nil {
+			return result, e
+		}
+		if e = f.Sync(); e != nil {
+			return result, e
+		}
+		cp.Size = end + 1
+		cp.PrefixSHA = hex.EncodeToString(sha.Sum(nil))
+		if e = writeJSON(journal, cp); e != nil {
+			return result, e
+		}
+	}
+	result.SHA = hex.EncodeToString(sha.Sum(nil))
+	result.Size = i.Size
+	if i.SHA != "" && i.SHA != result.SHA {
+		return result, fail("download SHA-256 mismatch")
+	}
+	if e = f.Sync(); e != nil {
+		return result, e
+	}
+	current, e := c.stat(p)
+	if e != nil {
+		return result, e
+	}
+	if !i.same(current) {
+		return result, fail("source changed during download")
+	}
+	if e = f.Close(); e != nil {
+		return result, e
+	}
+	if e = publishFile(part, lp, overwrite); e != nil {
+		return result, e
+	}
+	if er := os.Remove(journal); er != nil && !errors.Is(er, os.ErrNotExist) {
+		return result, er
+	}
+	return result, nil
+}
+
+type sliceWriter struct{ data []byte }
+
+func (w *sliceWriter) Write(p []byte) (int, error) { w.data = append(w.data, p...); return len(p), nil }
