@@ -11,8 +11,12 @@ Register-ArgumentCompleter -Native -CommandName bucketport,bucketport.exe -Scrip
     }
     $prefix = $wordToComplete.TrimStart([char]34, [char]39)
     $items = @(& bucketport __complete "@$prefix" @prior)
-    # An empty result tells PowerShell that this position has been handled.
-    if ($items.Count -eq 0) { return '' }
+    # Older PowerShell engines fall back to filenames for no results and reject
+    # empty completion text. Preserve the typed token or its argument separator.
+    if ($items.Count -eq 0) {
+        if ($wordToComplete) { return $wordToComplete }
+        return ' '
+    }
     foreach ($item in $items) {
         $insert = $item
         if ($item -match '[^\w./:\\=-]') { $insert = "'" + $item.Replace("'", "''") + "'" }
