@@ -27,7 +27,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 退出 `0` 表示成功，`3` 表示站点虚拟权限拒绝，其他操作错误返回 `1`。`--json` 时，命令结果写标准输出，失败对象写标准错误，例如 `{"error":{"code":"denied","message":"public space is read-only"}}`。ssh 与 systemd 的外部诊断也可能出现在标准错误。程序应以退出码决定成败，并允许诊断文本出现在 JSON 错误之前。`--help` 输出供人阅读的用法。`shell` 内逐条加 `--json` 可获得逐行结果。
 
-常见错误码包括 `not_found`、`exists`、`conflict`、`path`、`denied`、`route`、`iam`、`iam_transport`、`obs`、`obs_transport`、`data_http`、`data_transport` 和通用 `error`。云端 IAM 拒绝与 Bucketport 虚拟权限拒绝分别报告。新版本可添加字段。读取方按需要选用字段。`next` 作为不透明游标原样传给相同入口及目录的 `--cursor`。`--limit` 范围 1–1000，默认 500。
+常见错误码包括 `not_found`、`exists`、`conflict`、`path`、`denied`、`route`、`iam`、`iam_transport`、`obs`、`obs_transport`、`data_http`、`data_transport` 和通用 `error`。普通成员写入公共目录会收到可用个人目录的提示。成员访问其他家目录时，错误消息与该目录是否存在无关。云端 IAM 拒绝与 Bucketport 虚拟权限拒绝分别报告。新版本可添加字段。读取方按需要选用字段。`next` 作为不透明游标原样传给相同入口及目录的 `--cursor`。`--limit` 范围 1–1000，默认 500。
 
 ```json
 {"entries":[{"name":"v1.tar","size":1048576,"etag":"0123456789abcdef0123456789abcdef"}]}

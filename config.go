@@ -15,10 +15,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
-const version = "0.1.1"
+const version = "0.2.0"
 const protocol = 1
 const siteConfig = "/etc/bucketport/site.json"
 const siteSocket = "/run/bucketport/control.sock"
@@ -67,7 +66,7 @@ func xdg(env, def string) string {
 func configDir() string { return xdg("XDG_CONFIG_HOME", ".config") }
 func stateDir() string  { return xdg("XDG_STATE_HOME", ".local/state") }
 func cacheDir() string  { return xdg("XDG_CACHE_HOME", ".cache") }
-func userBin() string   { return filepath.Join(homeDir(), ".local", "bin", "bucketport") }
+func userBin() string   { return filepath.Join(homeDir(), ".local", "bin", executableName) }
 func userUnits() string { return filepath.Join(filepath.Dir(configDir()), "systemd/user") }
 func userSocket() string {
 	p := os.Getenv("XDG_RUNTIME_DIR")
@@ -81,7 +80,7 @@ func currentName() string {
 	if e != nil {
 		return strconv.Itoa(os.Getuid())
 	}
-	return u.Username
+	return filepath.Base(u.Username)
 }
 func hexID() string {
 	var b [16]byte
@@ -118,15 +117,7 @@ func writeAtomic(p string, b []byte, mode os.FileMode) error {
 	if e = f.Close(); e != nil {
 		return e
 	}
-	if e = os.Rename(f.Name(), p); e != nil {
-		return e
-	}
-	d, e := os.Open(dir)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	return d.Sync()
+	return replaceFile(f.Name(), p)
 }
 func writeJSON(p string, v any) error {
 	b, e := json.MarshalIndent(v, "", "  ")
@@ -150,7 +141,7 @@ func fileLock(p string) (func(), error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); e != nil {
+	if e = lockFile(f); e != nil {
 		f.Close()
 		return nil, e
 	}

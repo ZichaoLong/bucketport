@@ -1,0 +1,14 @@
+#compdef bucketport
+_bucketport_candidates() {
+    local -a reply prior
+    local i
+    for (( i=2; i<CURRENT; i++ )); do prior+=("${(Q)words[i]}"); done
+    reply=("${(@f)$(command bucketport __complete "@${(Q)PREFIX}" "${prior[@]}")}")
+    (( ${#reply} )) && compadd -- "${reply[@]}"
+}
+if [[ $zsh_eval_context == *:file ]]; then
+    (( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
+    compdef _bucketport_candidates bucketport
+else
+    _bucketport_candidates "$@"
+fi

@@ -1,0 +1,176 @@
+package main
+
+import (
+	"errors"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Keep directory handles all the way through creating and publishing downloaded files.
+func openUnder(base, rel string) (*os.Root, error) {
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return nil, err
+	}
+	if e := os.MkdirAll(base, 0700); e != nil {
+		return nil, e
+	}
+	info, e := os.Lstat(base)
+	if e != nil {
+		return nil, e
+	}
+	if !info.IsDir() {
+		return nil, fail("expected a local directory: %s", base)
+	}
+	actual, e := filepath.EvalSymlinks(base)
+	if e != nil {
+		return nil, e
+	}
+	dir, e := os.OpenRoot(actual)
+	if e != nil {
+		return nil, e
+	}
+	opened, e := dir.Stat(".")
+	if e != nil || !os.SameFile(info, opened) {
+		dir.Close()
+		return nil, fail("local directory changed: %s", base)
+	}
+	if rel == "." || rel == "" {
+		return dir, nil
+	}
+	for _, name := range strings.Split(rel, "/") {
+		if !localComponent(name) {
+			dir.Close()
+			return nil, fail("unsupported local directory name %q", name)
+		}
+		info, e = dir.Lstat(name)
+		if errors.Is(e, os.ErrNotExist) {
+			if e = dir.Mkdir(name, 0700); e != nil && !errors.Is(e, os.ErrExist) {
+				dir.Close()
+				return nil, e
+			}
+			info, e = dir.Lstat(name)
+		}
+		if e != nil {
+			dir.Close()
+			return nil, e
+		}
+		if !info.IsDir() {
+			dir.Close()
+			return nil, fail("expected a local directory: %s", name)
+		}
+		next, err := dir.OpenRoot(name)
+		dir.Close()
+		if err != nil {
+			return nil, err
+		}
+		opened, err = next.Stat(".")
+		if err != nil || !os.SameFile(info, opened) {
+			next.Close()
+			return nil, fail("local directory changed: %s", name)
+		}
+		dir = next
+	}
+	return dir, nil
+}
+func localComponent(s string) bool {
+	if !safeName(s) {
+		return false
+	}
+	if runtime.GOOS == "windows" && (strings.ContainsAny(s, `<>:"|?*`) || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ")) {
+		return false
+	}
+	_, e := filepath.Localize(s)
+	return e == nil
+}
+
+// APFS and Windows commonly present case-insensitive names. Reject ambiguous trees
+// before publishing the first file, including with --overwrite.
+func checkLocalTree(paths []string) error {
+	type entry struct {
+		spelling string
+		dir      bool
+	}
+	seen := map[string]entry{}
+	fold := cases.Fold()
+	for _, p := range paths {
+		if p == "" {
+			continue
+		} // a marker for the root itself
+		var full string
+		parts := strings.Split(strings.TrimSuffix(p, "/"), "/")
+		for i, s := range parts {
+			if !localComponent(s) {
+				return fail("unsupported local path component %q", s)
+			}
+			full += s
+			key := full
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				key = fold.String(norm.NFD.String(full))
+			}
+			current := entry{full, i < len(parts)-1 || strings.HasSuffix(p, "/")}
+			if prev, ok := seen[key]; ok && prev != current {
+				return fail("remote names conflict on the destination filesystem: %q, %q", prev.spelling, full)
+			}
+			seen[key] = current
+			full += "/"
+		}
+	}
+	return nil
+}
+func openSource(p string) (*os.File, error) {
+	info, e := os.Lstat(p)
+	if e != nil {
+		return nil, e
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fail("expected a regular file: %s", p)
+	}
+	f, e := os.OpenFile(p, os.O_RDONLY|nonblock|nofollow, 0)
+	if e != nil {
+		return nil, e
+	}
+	return checkedFile(f, info)
+}
+func checkedFile(f *os.File, before os.FileInfo) (*os.File, error) {
+	after, e := f.Stat()
+	if e != nil {
+		f.Close()
+		return nil, e
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(before, after) {
+		f.Close()
+		return nil, fail("local file changed: %s", f.Name())
+	}
+	return f, nil
+}
+func openRegularAt(dir *os.Root, name string, flags int) (*os.File, error) {
+	before, e := dir.Lstat(name)
+	if e != nil {
+		return nil, e
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fail("expected a regular file: %s", name)
+	}
+	f, e := dir.OpenFile(name, flags|nofollow|nonblock, 0)
+	if e != nil {
+		return nil, e
+	}
+	return checkedFile(f, before)
+}
+func pathIdentity(p string) (fileMark, error) {
+	f, e := openSource(p)
+	if e != nil {
+		return fileMark{}, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return fileMark{}, e
+	}
+	return fileIdentity(f, st)
+}

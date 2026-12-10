@@ -20,11 +20,10 @@ func TestCheckpointLocksAndReplacedPartial(t *testing.T) {
 	if err = os.WriteFile(part, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(part)
-	if err != nil {
-		t.Fatal(err)
+	m, idErr := pathIdentity(part)
+	if idErr != nil {
+		t.Fatal(idErr)
 	}
-	m := mark(st)
 	if err = writeJSON(j, downloadState{Partial: part, Device: m.Device, Inode: m.Inode + 1}); err != nil {
 		t.Fatal(err)
 	}

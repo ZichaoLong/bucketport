@@ -1,6 +1,6 @@
 # Bucketport
 
-Bucketport 是华为云 OBS 的 Linux 终端文件管理器。可以像用 FTP 一样执行 `cd`、`ls`、`put`、`get`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
+Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`put`、`get`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
 
 | 使用方式 | 适合谁 | 打开的空间 |
 | --- | --- | --- |
@@ -9,33 +9,42 @@ Bucketport 是华为云 OBS 的 Linux 终端文件管理器。可以像用 FTP �
 
 ## 下载与安装
 
-在每台要运行 Bucketport 的 Linux 机器上用 `uname -m` 查看架构。用浏览器下载匹配的安装包和 `SHA256SUMS`，放入同一目录。服务端与客户端共用一个二进制，离线包内含使用指南。
+用浏览器下载与**操作系统和处理器**都匹配的包，以及同一版本的 [SHA256SUMS][checksums]。Linux 和 macOS 可用 `uname -m` 查看架构，Windows 在“设置 → 系统 → 系统信息”中查看系统类型。
 
-| `uname -m` | 浏览器下载 |
-| --- | --- |
-| `x86_64` | [Linux AMD64 安装包][amd64] |
-| `aarch64` 或 `arm64` | [Linux ARM64 安装包][arm64] |
+| 操作系统 | Intel / AMD 64 位 | ARM64 |
+| --- | --- | --- |
+| Linux（客户端和服务端） | [Linux AMD64][linux-amd64] | [Linux ARM64][linux-arm64] |
+| macOS（客户端） | [Intel Mac][darwin-amd64] | [Apple 芯片 Mac][darwin-arm64] |
+| Windows（客户端） | [Windows x64][windows-amd64] | [Windows ARM64][windows-arm64] |
 
-[下载 SHA256SUMS][checksums] · [查看 GitHub Release][release]
+[查看 GitHub Release][release]
 
-在下载目录执行以下命令。ARM64 用户将第一行的 `amd64` 改为 `arm64`。
-
-```sh
-package=bucketport-v0.1.1-linux-amd64
-sha256sum --ignore-missing -c SHA256SUMS &&
-  tar -xzf "$package.tar.gz" &&
-  cd "$package"
-./bucketport --version
-```
-
-在笔记本或普通 Linux 账户中，从解压目录执行个人安装。把 `~/.local/bin` 加入 shell 的 `PATH` 后即可直接调用 `bucketport`。
+**Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
+package=bucketport-v0.2.0-darwin-arm64
+tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
+bucketport --version
 ```
 
-共享站点的管理员在服务器上使用下节的 `install --system`。
+**Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
+
+```powershell
+$package = 'bucketport-v0.2.0-windows-amd64'
+(Get-FileHash "$package.zip" -Algorithm SHA256).Hash
+# 核对 SHA256SUMS 中的同名记录，再继续
+Expand-Archive "$package.zip" -DestinationPath .
+Set-Location $package
+.\bucketport.exe install --user
+$env:Path = "$HOME\.local\bin;$env:Path"
+bucketport --version
+```
+
+个人安装将程序放在用户主目录的 `.local/bin`。请把该目录加入用户的 PATH，使新终端也能找到程序。共享站点的管理员在 Linux 上使用下节的 `install --system`。Windows 和 macOS 可通过 OpenSSH 连接站点，也可直接用个人配置连接 OBS。
+
+**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `source <(bucketport completion bash)`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如 `put` 先补全本机文件，`get` 先补全 OBS 对象。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
 
 ## 共享站点
 
@@ -85,7 +94,7 @@ exit
 
 ### 在第一台机器配置区域别名
 
-完成 `install --user` 后，绑定自己的 AK/SK CSV。每个别名对应一个区域、桶和前缀，多个别名可以复用同一个凭据引用。将下面的桶和前缀替换为自己有权访问的位置。
+在任意受支持的客户端完成 `install --user` 后，绑定自己的 AK/SK CSV。每个别名对应一个区域、桶和前缀，多个别名可以复用同一个凭据引用。将下面的桶和前缀替换为自己有权访问的位置。
 
 ```sh
 bucketport config bind mykey --credentials-file ~/.secrets/obs.csv
@@ -115,7 +124,7 @@ bucketport --profile east shell
 bucketport config export ./bucketport-profiles.json
 ```
 
-在第二台机器完成个人安装后，导入配置并绑定当地的凭据文件。`--home work` 使两台机器都能用 `/home/work` 访问同一别名下的对象，即使 Linux 登录名不同。各客户端独立直连 OBS，无需互相 SSH。
+在第二台机器完成个人安装后，导入配置并绑定当地的凭据文件。`--home work` 使两台机器都能用 `/home/work` 访问同一别名下的对象，即使本机登录名不同。各客户端独立直连 OBS，无需互相 SSH。
 
 ```sh
 bucketport config import ./bucketport-profiles.json
@@ -128,7 +137,7 @@ bucketport --profile southwest ls /home/work
 
 ## 卸载与彻底清除
 
-以下命令在原安装包的解压目录执行，选择对应的安装范围。卸载会停用服务、移除程序与 unit，并保留配置以便重装。彻底清除还会移除该范围的本机配置、检查点，以及系统站点的账户绑定。OBS 对象和外部凭据 CSV 继续由其所有者管理。
+以下命令在原安装包的解压目录执行，选择对应的安装范围。卸载会移除程序和托管的补全配置，在 Linux 还会停用并移除已安装的服务。用户配置保留以便重装。Windows 请从解压目录运行 `.\bucketport.exe uninstall --user` 或 `.\bucketport.exe purge --user`。彻底清除还会移除该范围的本机配置、检查点，以及系统站点的账户绑定。OBS 对象和外部凭据 CSV 继续由其所有者管理。
 
 | 安装范围 | 卸载并保留配置 | 彻底清除本机记录 |
 | --- | --- | --- |
@@ -145,7 +154,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.1.1
-[amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.1.1/bucketport-v0.1.1-linux-amd64.tar.gz
-[arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.1.1/bucketport-v0.1.1-linux-arm64.tar.gz
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.1.1/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.2.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/bucketport-v0.2.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.2.0/SHA256SUMS

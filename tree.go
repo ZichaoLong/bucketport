@@ -2,14 +2,12 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 func intOpt(o options, k string, def, minVal, maxVal int) (int, error) {
@@ -37,36 +35,6 @@ func safeRelative(s string) bool {
 	}
 	return true
 }
-func openUnder(base, rel string) (*os.File, error) {
-	if e := os.MkdirAll(base, 0700); e != nil {
-		return nil, e
-	}
-	fd, e := syscall.Open(base, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if e != nil {
-		return nil, e
-	}
-	if rel != "." && rel != "" {
-		if !safeRelative(rel) {
-			syscall.Close(fd)
-			return nil, fail("unsafe directory name")
-		}
-		for _, part := range strings.Split(rel, "/") {
-			next, er := syscall.Openat(fd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-			if er == syscall.ENOENT {
-				if er = syscall.Mkdirat(fd, part, 0700); er == nil || er == syscall.EEXIST {
-					next, er = syscall.Openat(fd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-				}
-			}
-			syscall.Close(fd)
-			if er != nil {
-				return nil, er
-			}
-			fd = next
-		}
-	}
-	return os.NewFile(uintptr(fd), filepath.Join(base, rel)), nil
-}
-func fdPath(f *os.File, leaf string) string { return fmt.Sprintf("/proc/self/fd/%d/%s", f.Fd(), leaf) }
 func (c *Client) walk(prefix string) ([]string, error) {
 	var found []string
 	var visit func(string) error
@@ -133,7 +101,15 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 
 // A recursive retry can encounter files already published before the interruption.
 func localMatches(local string, remote Info) (bool, error) {
-	file, e := os.OpenFile(local, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	dir, e := os.OpenRoot(filepath.Dir(local))
+	if e != nil {
+		return false, e
+	}
+	defer dir.Close()
+	return localMatchesAt(dir, filepath.Base(local), remote)
+}
+func localMatchesAt(dir *os.Root, name string, remote Info) (bool, error) {
+	file, e := openRegularAt(dir, name, os.O_RDONLY)
 	if e != nil {
 		return false, e
 	}
@@ -159,8 +135,15 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	rels := make([]string, len(files))
 	for i, k := range files {
-		rel := strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
+		rels[i] = strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
+	}
+	if e = checkLocalTree(rels); e != nil {
+		return nil, e
+	}
+	for i, k := range files {
+		rel := rels[i]
 		if rel == "" || strings.HasSuffix(rel, "/") {
 			f, er := openUnder(local, strings.TrimSuffix(rel, "/"))
 			if er != nil {
@@ -176,13 +159,13 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 		if er != nil {
 			return nil, er
 		}
-		dst := fdPath(d, path.Base(rel))
-		_, er = c.get(k, dst, ow)
+		name := path.Base(rel)
+		_, er = c.getAt(k, d, name, ow)
 		if isCode(er, "exists") {
 			info, err := c.stat(k)
 			if err == nil {
 				var ok bool
-				ok, err = localMatches(dst, info)
+				ok, err = localMatchesAt(d, name, info)
 				if ok {
 					er = nil
 				}

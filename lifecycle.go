@@ -14,23 +14,30 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
 const unitName = "bucketport.service"
 
 type installRecord struct {
-	UID            string `json:"created_uid,omitempty"`
-	UnitHash       string `json:"unit_sha256,omitempty"`
-	Hash           string `json:"binary_sha256"`
-	CreatedAccount bool   `json:"created_service_account"`
+	Completions    map[string]string      `json:"completion_sha256,omitempty"`
+	Hooks          map[string]profileHook `json:"profile_hooks,omitempty"`
+	UID            string                 `json:"created_uid,omitempty"`
+	UnitHash       string                 `json:"unit_sha256,omitempty"`
+	Hash           string                 `json:"binary_sha256"`
+	CreatedAccount bool                   `json:"created_service_account"`
 }
 
 func installPaths(system bool) (bin, unit, receipt string) {
 	if system {
 		return exeSystem, "/etc/systemd/system/" + unitName, "/var/lib/bucketport-installer/install.json"
 	}
-	return userBin(), filepath.Join(userUnits(), unitName), filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "installer", "install.json")
+	unit = ""
+	if linuxService {
+		unit = filepath.Join(userUnits(), unitName)
+	}
+	return userBin(), unit, filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "installer", "install.json")
 }
 func systemctl(system bool, args ...string) error {
 	scope := "--user"
@@ -74,7 +81,7 @@ func unitText(system bool, bin string) string {
 }
 func install(system bool) error {
 	if system && os.Geteuid() != 0 {
-		return fail("system installation requires root")
+		return rootRequired()
 	}
 	bin, unit, receipt := installPaths(system)
 	unlock, e := fileLock(receipt + ".lock")
@@ -100,6 +107,14 @@ func install(system bool) error {
 		if er != nil || hashString(b) != r.UnitHash {
 			return fail("existing unmanaged or modified unit: %s", unit)
 		}
+	}
+	files := completionFiles(system)
+	if e = verifyCompletions(files, r); e != nil {
+		return e
+	}
+	hooks, e := completionHooks(files)
+	if e != nil {
+		return e
 	}
 	if system {
 		exists := exec.Command("id", "-u", "bucketport").Run() == nil
@@ -133,9 +148,43 @@ func install(system bool) error {
 		return e
 	}
 	r.Hash = hashString(data)
-	r.UnitHash = hashString([]byte(unitText(system, bin)))
+	if linuxService {
+		r.UnitHash = hashString([]byte(unitText(system, bin)))
+	}
+	if r.Completions == nil {
+		r.Completions = map[string]string{}
+	}
+	for p, body := range files {
+		r.Completions[p] = hashString([]byte(body))
+	}
+	if r.Hooks == nil {
+		r.Hooks = map[string]profileHook{}
+	}
+	for p, line := range hooks {
+		if _, ok := r.Hooks[p]; !ok {
+			r.Hooks[p] = profileHook{line, !present(p)}
+		}
+	}
 	if e = writeJSON(receipt, r); e != nil {
 		return e
+	}
+	for p, body := range files {
+		if system {
+			if e = os.MkdirAll(filepath.Dir(p), 0755); e != nil {
+				return e
+			}
+		}
+		if e = writeAtomic(p, []byte(body), 0644); e != nil {
+			return e
+		}
+	}
+	for p := range hooks {
+		if e = editProfile(p, r.Hooks[p], true); e != nil {
+			return e
+		}
+	}
+	if !linuxService {
+		return nil
 	}
 	if e = writeAtomic(unit, []byte(unitText(system, bin)), 0644); e != nil {
 		return e
@@ -193,7 +242,10 @@ func cleanState(dir string) error {
 			if filepath.IsAbs(cp.Partial) && filepath.Base(cp.Partial) == ".bucketport-"+d.Name()+".part" {
 				st, er := os.Lstat(cp.Partial)
 				if er == nil && st.Mode().IsRegular() {
-					m := mark(st)
+					m, err := pathIdentity(cp.Partial)
+					if err != nil {
+						return err
+					}
 					if m.Device == cp.Device && m.Inode == cp.Inode {
 						if er = safeRemove(cp.Partial); er != nil {
 							return er
@@ -228,7 +280,20 @@ func pruneEmpty(dir string) {
 }
 func removalPaths(system, purge bool) []string {
 	bin, unit, receipt := installPaths(system)
-	out := []string{bin, unit}
+	out := []string{bin}
+	if unit != "" {
+		out = append(out, unit)
+	}
+	var r installRecord
+	if readJSON(receipt, &r) == nil {
+		for p := range r.Completions {
+			out = append(out, p)
+		}
+		for p := range r.Hooks {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
 	if purge {
 		if system {
 			out = append(out, siteState, filepath.Dir(siteConfig), filepath.Dir(receipt))
@@ -240,15 +305,17 @@ func removalPaths(system, purge bool) []string {
 }
 func uninstall(system, purge bool) error {
 	if system && os.Geteuid() != 0 {
-		return fail("system removal requires root")
+		return rootRequired()
 	}
 	bin, unit, receipt := installPaths(system)
+	release := func() {}
 	if present(receipt) || present(receipt+".lock") {
 		unlock, e := fileLock(receipt + ".lock")
 		if e != nil {
 			return e
 		}
-		defer unlock()
+		release = sync.OnceFunc(unlock)
+		defer release()
 	}
 	var r installRecord
 	if e := readJSON(receipt, &r); e != nil && !errors.Is(e, os.ErrNotExist) {
@@ -262,6 +329,9 @@ func uninstall(system, purge bool) error {
 		if h != r.Hash {
 			return fail("preserving unmanaged or modified executable")
 		}
+	}
+	if e := verifyCompletions(r.Completions, r); e != nil {
+		return e
 	}
 	if system && r.CreatedAccount {
 		u, er := user.Lookup("bucketport")
@@ -310,6 +380,16 @@ func uninstall(system, purge bool) error {
 			return e
 		}
 	}
+	for p, h := range r.Hooks {
+		if e := editProfile(p, h, false); e != nil {
+			return e
+		}
+	}
+	for p := range r.Completions {
+		if e := safeRemove(p); e != nil {
+			return e
+		}
+	}
 	if !purge {
 		return nil
 	}
@@ -351,6 +431,7 @@ func uninstall(system, purge bool) error {
 	if e := safeRemove(receipt); e != nil {
 		return e
 	}
+	release()
 	if e := safeRemove(receipt + ".lock"); e != nil {
 		return e
 	}

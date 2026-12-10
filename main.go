@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/term"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,7 +16,7 @@ import (
 	"time"
 )
 
-const usage = `Bucketport ` + version + ` — Linux OBS file manager
+const usage = `Bucketport ` + version + ` — OBS file manager (Linux, macOS, Windows)
   bucketport install --user|--system
   bucketport uninstall|purge --user|--system [--dry-run]
   bucketport config bind REF --credentials-file CSV
@@ -28,6 +30,7 @@ const usage = `Bucketport ` + version + ` — Linux OBS file manager
   bucketport [connection] archive LOCAL_DIR REMOTE_DIR | restore REMOTE_DIR LOCAL_DIR
   options: --json --refresh --limit N --cursor TOKEN --recursive --overwrite --remove-source
   archive: --shard-mib N    restore: --shard N    transfers: abort-put|archive-abort LOCAL REMOTE
+  bucketport completion bash|zsh|powershell
   bucketport members export|import FILE
   use ALIAS:/home/NAME/key for same-region copy between personal profiles
 `
@@ -94,6 +97,9 @@ func configCmd(a []string, o options) (any, error) {
 		return nil, fail("config action required")
 	}
 	action := a[0]
+	if action == "site" && os.Geteuid() != 0 {
+		return nil, rootRequired()
+	}
 	args := a[1:]
 	switch action {
 	case "show":
@@ -131,8 +137,8 @@ func configCmd(a []string, o options) (any, error) {
 			return nil, e
 		}
 		if action == "site" {
-			if len(args) != 0 || os.Geteuid() != 0 {
-				return nil, fail("config site requires root")
+			if len(args) != 0 {
+				return nil, fail("unexpected config site argument")
 			}
 			var admins []string
 			for _, v := range strings.Split(o.v["admins"], ",") {
@@ -341,6 +347,11 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		if op == "put" || op == "archive" || op == "abort-put" || op == "archive-abort" {
+			if _, e = c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
+				return nil, e
+			}
+		}
 		switch op {
 		case "get":
 			if o.b["recursive"] {
@@ -370,69 +381,46 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	return nil, fail("unknown command %q", op)
 }
-func words(line string) ([]string, error) {
-	var a []string
-	var b strings.Builder
-	var quote rune
-	esc, word := false, false
-	for _, r := range line {
-		if esc {
-			b.WriteRune(r)
-			esc = false
-			word = true
-			continue
-		}
-		if r == '\\' && quote != '\'' {
-			esc = true
-			word = true
-			continue
-		}
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			} else {
-				b.WriteRune(r)
-			}
-			continue
-		}
-		switch r {
-		case '"', '\'':
-			quote = r
-			word = true
-		case ' ', '\t':
-			if word {
-				a = append(a, b.String())
-				b.Reset()
-				word = false
-			}
-		default:
-			b.WriteRune(r)
-			word = true
-		}
-	}
-	if quote != 0 || esc {
-		return nil, fail("unterminated quote or escape")
-	}
-	if word {
-		a = append(a, b.String())
-	}
-	return a, nil
-}
 func (c *Client) shell() error {
 	reader := bufio.NewScanner(os.Stdin)
 	reader.Buffer(make([]byte, 4096), 1<<20)
-	interactive := false
-	if st, e := os.Stdin.Stat(); e == nil {
-		interactive = st.Mode()&os.ModeCharDevice != 0
+	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
+	var editor *term.Terminal
+	if interactive {
+		restoreOutput, err := terminalOutput()
+		if err != nil {
+			return err
+		}
+		defer restoreOutput()
+		editor = term.NewTerminal(struct {
+			io.Reader
+			io.Writer
+		}{os.Stdin, os.Stderr}, "")
+		editor.AutoCompleteCallback = c.tabComplete(editor)
 	}
 	for {
+		var line string
 		if interactive {
-			fmt.Fprintf(os.Stderr, "%s:%s> ", c.label, c.cwd)
+			editor.SetPrompt(fmt.Sprintf("%s:%s> ", c.label, c.cwd))
+			if w, h, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 && h > 0 {
+				editor.SetSize(w, h)
+			}
+			var err error
+			line, err = readTerminalLine(editor)
+			if err != nil {
+				fmt.Fprintln(os.Stderr)
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+		} else {
+			if !reader.Scan() {
+				return reader.Err()
+			}
+			line = reader.Text()
 		}
-		if !reader.Scan() {
-			return reader.Err()
-		}
-		a, e := words(reader.Text())
+		a, e := words(line)
 		if e == nil && len(a) > 0 {
 			if a[0] == "exit" || a[0] == "quit" {
 				return nil
@@ -452,14 +440,33 @@ func (c *Client) shell() error {
 			}
 		}
 		if e != nil {
-			fmt.Fprintln(os.Stderr, e)
 			if !interactive {
 				return e
 			}
+			fmt.Fprintln(os.Stderr, e)
 		}
 	}
 }
+func readTerminalLine(t *term.Terminal) (string, error) {
+	fd := int(os.Stdin.Fd())
+	state, e := term.MakeRaw(fd)
+	if e != nil {
+		return "", e
+	}
+	defer term.Restore(fd, state)
+	return t.ReadLine()
+}
+func rootRequired() error { return fault("denied", "此操作需要 Linux 系统管理员权限。") }
+func clientOnly() error {
+	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")
+}
 func run(a []string) (err error) {
+	if len(a) > 1 && a[0] == "__complete" && strings.HasPrefix(a[1], "@") {
+		for _, v := range completions(nil, a[2:], a[1][1:]) {
+			fmt.Println(v)
+		}
+		return nil
+	}
 	o, args, e := parse(a)
 	if e != nil {
 		return e
@@ -475,7 +482,20 @@ func run(a []string) (err error) {
 	if o.b["dry-run"] && cmd != "uninstall" && cmd != "purge" {
 		return fail("--dry-run is supported by uninstall and purge")
 	}
+	if !linuxService && (cmd == "service" || cmd == "members" || cmd == "serve" || cmd == "bridge" || o.b["system"] || cmd == "config" && len(args) > 1 && args[1] == "site") {
+		return clientOnly()
+	}
 	switch cmd {
+	case "completion":
+		if len(args) != 2 {
+			return fail("usage: bucketport completion bash|zsh|powershell")
+		}
+		script, e := completionScript(args[1])
+		if e != nil {
+			return e
+		}
+		fmt.Print(script)
+		return nil
 	case "help":
 		fmt.Print(usage)
 		return nil
@@ -518,6 +538,9 @@ func run(a []string) (err error) {
 		}
 		return e
 	case "service":
+		if o.b["system"] && len(args) == 2 && args[1] != "status" && os.Geteuid() != 0 {
+			return rootRequired()
+		}
 		sys, e := scope(o)
 		if e != nil {
 			return e

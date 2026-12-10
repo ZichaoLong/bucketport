@@ -17,7 +17,7 @@ type registryBackup struct {
 
 func registry(a []string) (any, error) {
 	if os.Geteuid() != 0 {
-		return nil, fail("binding administration requires root")
+		return nil, rootRequired()
 	}
 	if len(a) != 2 {
 		return nil, fail("usage: members export|import FILE")

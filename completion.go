@@ -1,0 +1,347 @@
+package main
+
+import (
+	"fmt"
+	"golang.org/x/term"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+const fileCommands = "pwd ls cd stat get put cp mv rm archive restore abort-put archive-abort"
+const clientCommands = "shell config completion install uninstall purge help version"
+const serverCommands = "service members"
+
+type shellToken struct {
+	value      string
+	start, end int
+}
+
+func tokenize(line string, partial bool) ([]shellToken, error) {
+	var tokens []shellToken
+	var word strings.Builder
+	var quote rune
+	start := -1
+	escape := false
+	for i, r := range line {
+		if escape {
+			word.WriteRune(r)
+			escape = false
+			continue
+		}
+		if quote == 0 && (r == ' ' || r == '\t') {
+			if start >= 0 {
+				tokens = append(tokens, shellToken{word.String(), start, i})
+				word.Reset()
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+		if r == '\\' && quote != '\'' && runtime.GOOS != "windows" {
+			escape = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		} else if r == '\'' || r == '"' {
+			quote = r
+		} else {
+			word.WriteRune(r)
+		}
+	}
+	if !partial && (quote != 0 || escape) {
+		return nil, fail("unterminated quote or escape")
+	}
+	if start >= 0 {
+		tokens = append(tokens, shellToken{word.String(), start, len(line)})
+	}
+	return tokens, nil
+}
+func words(line string) ([]string, error) {
+	tokens, e := tokenize(line, false)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		out = append(out, t.value)
+	}
+	return out, nil
+}
+func quoteWord(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t'\"\\") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+func (c *Client) tabComplete(t *term.Terminal) func(string, int, rune) (string, int, bool) {
+	return func(line string, pos int, key rune) (string, int, bool) {
+		if key != '\t' {
+			return "", 0, false
+		}
+		tokens, _ := tokenize(line[:pos], true)
+		start, end := pos, pos
+		prefix := ""
+		if n := len(tokens); n > 0 && tokens[n-1].end == pos {
+			last := tokens[n-1]
+			start, prefix = last.start, last.value
+			tokens = tokens[:n-1]
+		}
+		// Replace the current word when completing in the middle of a line.
+		all, _ := tokenize(line, true)
+		for _, token := range all {
+			if token.start == start {
+				end = token.end
+				break
+			}
+		}
+		var before []string
+		for _, token := range tokens {
+			before = append(before, token.value)
+		}
+		matches := completions(c, before, prefix)
+		if len(matches) == 0 {
+			return "", 0, false
+		}
+		v := matches[0]
+		if len(matches) > 1 {
+			for _, s := range matches[1:] {
+				for !strings.HasPrefix(s, v) {
+					_, n := utf8.DecodeLastRuneInString(v)
+					v = v[:len(v)-n]
+				}
+			}
+			if len(v) <= len(prefix) {
+				fmt.Fprintln(t, strings.Join(matches, "  "))
+				return line, pos, true
+			}
+		}
+		value := quoteWord(v)
+		if len(matches) == 1 && !strings.HasSuffix(v, "/") && !strings.HasSuffix(v, string(filepath.Separator)) && (end == len(line) || line[end] != ' ' && line[end] != '\t') {
+			value += " "
+		}
+		return line[:start] + value + line[end:], start + len(value), true
+	}
+}
+func sortedMatches(items []string, prefix string) []string {
+	var out []string
+	for _, s := range items {
+		if strings.HasPrefix(s, prefix) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0 {
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+func localEntries(p string, onlyDirs bool) []string {
+	dir, leaf := filepath.Split(p)
+	search := dir
+	if search == "" {
+		search = "."
+	}
+	entries, _ := os.ReadDir(search)
+	var out []string
+	for _, v := range entries {
+		if !strings.HasPrefix(v.Name(), leaf) || (strings.HasPrefix(v.Name(), ".") && !strings.HasPrefix(leaf, ".")) {
+			continue
+		}
+		s := dir + v.Name()
+		isDir := v.IsDir()
+		if v.Type()&os.ModeSymlink != 0 {
+			if st, e := os.Stat(s); e == nil {
+				isDir = st.IsDir()
+			}
+		}
+		if isDir {
+			s += string(filepath.Separator)
+		} else if onlyDirs {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
+	dir, leaf := path.Split(p)
+	base, err := c.path(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	cursor := ""
+	for {
+		page, err := c.list(base, cursor, 500, false)
+		if err != nil {
+			return nil
+		}
+		for _, v := range page.Entries {
+			if !strings.HasPrefix(v.Key, leaf) || !safeName(v.Key) || onlyDirs && !v.Dir {
+				continue
+			}
+			value := dir + v.Key
+			if v.Dir {
+				value += "/"
+			}
+			out = append(out, value)
+		}
+		if page.Next == "" || len(out) >= 100 {
+			break
+		}
+		cursor = page.Next
+	}
+	return out
+}
+func completions(c *Client, before []string, word string) []string {
+	var pos []string
+	valueOpts := strings.Fields("host profile region root credential credentials-file home admins members limit cursor shard-mib shard")
+	var value string
+	flags := true
+	for _, s := range before {
+		if value != "" {
+			value = ""
+			continue
+		}
+		if flags && s == "--" {
+			flags = false
+			continue
+		}
+		if flags && strings.HasPrefix(s, "-") {
+			if opt, ok := strings.CutPrefix(s, "--"); ok && slices.Contains(valueOpts, opt) {
+				value = opt
+			}
+			continue
+		}
+		pos = append(pos, s)
+	}
+	prefix := ""
+	if flags && value == "" && strings.HasPrefix(word, "--") {
+		if k, rest, found := strings.Cut(word, "="); found {
+			value = k[2:]
+			prefix = k + "="
+			word = rest
+		}
+	}
+	cmd, sub := "", ""
+	if len(pos) > 0 {
+		cmd = pos[0]
+	}
+	if len(pos) > 1 {
+		sub = pos[1]
+	}
+	var items []string
+	var choices string
+	switch {
+	case value == "profile" || (value == "" && cmd == "config" && len(pos) == 2 && (sub == "default" || sub == "remove")):
+		cfg, _ := loadConfig()
+		for v := range cfg.Profiles {
+			items = append(items, v)
+		}
+		if linuxService && sub != "remove" {
+			items = append(items, "system", "user-service")
+		}
+	case value == "credential":
+		cfg, _ := loadConfig()
+		for v := range cfg.Credentials {
+			items = append(items, v)
+		}
+	case value == "credentials-file":
+		items = localEntries(word, false)
+	case value != "":
+		return nil
+	case flags && strings.HasPrefix(word, "-"):
+		choices = "--json"
+		if c == nil {
+			choices += " --help --version --host --profile"
+		}
+		switch cmd {
+		case "install", "uninstall", "purge", "service":
+			choices += " --user"
+			if linuxService {
+				choices += " --system"
+			}
+			if cmd == "uninstall" || cmd == "purge" {
+				choices += " --dry-run"
+			}
+		case "config":
+			switch sub {
+			case "add":
+				choices += " --home --credential --region --root"
+			case "site":
+				choices += " --admins --members --credentials-file --region --root"
+			case "bind":
+				choices += " --credentials-file"
+			}
+		case "ls":
+			choices += " --refresh --cursor --limit"
+		case "get", "cp", "mv":
+			choices += " --recursive --overwrite"
+		case "put":
+			choices += " --recursive --overwrite --remove-source"
+		case "rm":
+			choices += " --recursive"
+		case "archive":
+			choices += " --overwrite --remove-source --shard-mib"
+		case "restore":
+			choices += " --overwrite --shard"
+		}
+	case len(pos) == 0:
+		choices = fileCommands
+		if c != nil {
+			choices += " exit quit help"
+		} else {
+			choices += " " + clientCommands
+			if linuxService {
+				choices += " " + serverCommands
+			}
+		}
+	case len(pos) == 1 && cmd == "config":
+		choices = "add bind show remove default export import"
+		if linuxService {
+			choices += " site"
+		}
+	case len(pos) == 1 && cmd == "completion":
+		choices = "bash zsh powershell"
+	case len(pos) == 1 && cmd == "service":
+		choices = "enable disable start stop restart status"
+	case len(pos) == 1 && cmd == "members":
+		choices = "export import"
+	case (cmd == "config" || cmd == "members") && len(pos) == 2 && (sub == "export" || sub == "import"):
+		items = localEntries(word, false)
+	default:
+		switch cmd {
+		case "put", "archive", "abort-put", "archive-abort":
+			if len(pos) == 1 {
+				items = localEntries(word, cmd == "archive" || cmd == "archive-abort")
+			} else if c != nil && len(pos) == 2 {
+				items = c.remoteEntries(word, false)
+			}
+		case "get", "restore":
+			if len(pos) == 2 {
+				items = localEntries(word, cmd == "restore")
+			} else if c != nil && len(pos) == 1 {
+				items = c.remoteEntries(word, cmd == "restore")
+			}
+		case "cd", "ls", "stat", "rm", "cp", "mv":
+			if c != nil && (len(pos) == 1 || len(pos) == 2 && (cmd == "cp" || cmd == "mv")) {
+				items = c.remoteEntries(word, cmd == "cd")
+			}
+		}
+	}
+	items = sortedMatches(append(items, strings.Fields(choices)...), word)
+	for i := range items {
+		items[i] = prefix + items[i]
+	}
+	return items
+}

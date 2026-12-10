@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -109,16 +108,6 @@ type fileMark struct {
 	Device, Inode        uint64
 }
 
-func mark(f os.FileInfo) fileMark {
-	m := fileMark{Size: f.Size(), ModTime: f.ModTime().UnixNano()}
-	if st, ok := f.Sys().(*syscall.Stat_t); ok {
-		m.Device = uint64(st.Dev)
-		m.Inode = st.Ino
-		m.Ctime = st.Ctim.Sec*1e9 + st.Ctim.Nsec
-	}
-	return m
-}
-
 type uploadState struct {
 	ID, SHA   string
 	Size      int64
@@ -137,7 +126,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
-	f, e := os.OpenFile(lp, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, e := os.OpenFile(lp, os.O_RDONLY|nonblock, 0)
 	if e != nil {
 		return result, e
 	}
@@ -149,7 +138,10 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if !st.Mode().IsRegular() {
 		return result, fail("expected a regular file")
 	}
-	original := mark(st)
+	original, e := fileIdentity(f, st)
+	if e != nil {
+		return result, e
+	}
 	sha, md, n, e := checksum(f)
 	if e != nil {
 		return result, e
@@ -175,11 +167,14 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 		return result, fail("uploaded object verification failed")
 	}
 	if remove {
-		after, er := os.Lstat(lp)
+		if er := f.Close(); er != nil {
+			return result, er
+		}
+		after, er := pathIdentity(lp)
 		if er != nil {
 			return result, er
 		}
-		if mark(after) != original || !after.Mode().IsRegular() {
+		if after != original {
 			return result, fail("source changed; retained")
 		}
 		if er = os.Remove(lp); er != nil {
@@ -315,14 +310,14 @@ func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error 
 	}
 	return e
 }
-func publishFile(part, local string, overwrite bool) error {
+func publishFile(dir *os.Root, part, local string, overwrite bool) error {
 	if overwrite {
-		return os.Rename(part, local)
+		return dir.Rename(part, local)
 	}
-	if e := os.Link(part, local); e != nil {
+	if e := dir.Link(part, local); e != nil {
 		return e
 	}
-	return os.Remove(part)
+	return dir.Remove(part)
 }
 
 type downloadState struct {
@@ -334,10 +329,6 @@ type downloadState struct {
 
 func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	result := receipt{Path: local, Route: "obs-to-client"}
-	i, e := c.stat(p)
-	if e != nil {
-		return result, e
-	}
 	lp, e := filepath.Abs(local)
 	if e != nil {
 		return result, e
@@ -349,7 +340,22 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
-	canonicalTarget := filepath.Join(canonicalParent, filepath.Base(lp))
+	dir, e := os.OpenRoot(canonicalParent)
+	if e != nil {
+		return result, e
+	}
+	defer dir.Close()
+	result, e = c.getAt(p, dir, filepath.Base(lp), overwrite)
+	result.Path = local
+	return result, e
+}
+func (c *Client) getAt(p string, dir *os.Root, name string, overwrite bool) (receipt, error) {
+	canonicalTarget := filepath.Join(dir.Name(), name)
+	result := receipt{Path: canonicalTarget, Route: "obs-to-client"}
+	i, e := c.stat(p)
+	if e != nil {
+		return result, e
+	}
 	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
 	unlock, e := checkpointLock(journal)
 	if e != nil {
@@ -357,24 +363,25 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	}
 	defer unlock()
 	if !overwrite {
-		if _, er := os.Lstat(lp); er == nil {
+		if _, er := dir.Lstat(name); er == nil {
 			return result, fault("exists", "local destination exists")
 		} else if !errors.Is(er, os.ErrNotExist) {
 			return result, er
 		}
 	}
-	part := filepath.Join(filepath.Dir(lp), ".bucketport-"+filepath.Base(journal)+".part")
+	part := ".bucketport-" + filepath.Base(journal) + ".part"
 	var cp downloadState
 	e = readJSON(journal, &cp)
 	fresh := errors.Is(e, os.ErrNotExist)
 	if e != nil && !fresh {
 		return result, e
 	}
-	flags := os.O_RDWR | syscall.O_NOFOLLOW
+	var f *os.File
 	if fresh {
-		flags |= os.O_CREATE | os.O_EXCL
+		f, e = dir.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	} else {
+		f, e = openRegularAt(dir, part, os.O_RDWR)
 	}
-	f, e := os.OpenFile(part, flags, 0600)
 	if e != nil {
 		return result, e
 	}
@@ -383,14 +390,18 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
-	m := mark(st)
+	m, e := fileIdentity(f, st)
+	if e != nil {
+		return result, e
+	}
 	if !st.Mode().IsRegular() {
 		return result, fail("partial download is not a regular file")
 	}
 	if fresh {
-		cp = downloadState{Partial: filepath.Join(canonicalParent, filepath.Base(part)), Device: m.Device, Inode: m.Inode}
+		cp = downloadState{Partial: filepath.Join(dir.Name(), part), Device: m.Device, Inode: m.Inode}
 		if e = writeJSON(journal, cp); e != nil {
-			_ = os.Remove(part)
+			f.Close()
+			_ = dir.Remove(part)
 			return result, e
 		}
 	} else if cp.Device != m.Device || cp.Inode != m.Inode {
@@ -454,7 +465,7 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	if e = f.Close(); e != nil {
 		return result, e
 	}
-	if e = publishFile(part, lp, overwrite); e != nil {
+	if e = publishFile(dir, part, name, overwrite); e != nil {
 		return result, e
 	}
 	if er := os.Remove(journal); er != nil && !errors.Is(er, os.ErrNotExist) {

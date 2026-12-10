@@ -15,9 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"time"
-	"unsafe"
 )
 
 type archiveMember struct {
@@ -67,6 +64,7 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 			return nil
 		}
 		rel, e := filepath.Rel(root, f)
+		rel = filepath.ToSlash(rel)
 		if e != nil || !safeRelative(rel) {
 			return fail("unsupported archive pathname")
 		}
@@ -77,7 +75,7 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 		if !d.Type().IsRegular() {
 			return fail("unsupported archive entry %s", rel)
 		}
-		file, e := os.OpenFile(f, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		file, e := openSource(f)
 		if e != nil {
 			return e
 		}
@@ -98,7 +96,10 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 			used = 0
 		}
 		m.Files = append(m.Files, archiveMember{rel, size, sha, int64(info.Mode().Perm() & 0777), n})
-		marks[rel] = mark(info)
+		marks[rel], e = fileIdentity(file, info)
+		if e != nil {
+			return e
+		}
 		used += size + 512
 		return nil
 	})
@@ -107,7 +108,7 @@ func inventory(root string, target int64) (manifest, map[string]fileMark, error)
 func writeTar(w io.Writer, root string, items []archiveMember, marks map[string]fileMark) error {
 	tw := tar.NewWriter(w)
 	for _, m := range items {
-		f, e := os.OpenFile(filepath.Join(root, m.Name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		f, e := openSource(filepath.Join(root, m.Name))
 		if e != nil {
 			return e
 		}
@@ -117,7 +118,11 @@ func writeTar(w io.Writer, root string, items []archiveMember, marks map[string]
 			if e != nil {
 				return e
 			}
-			if mark(i) != marks[m.Name] {
+			id, e := fileIdentity(f, i)
+			if e != nil {
+				return e
+			}
+			if id != marks[m.Name] {
 				return fail("source changed: %s", m.Name)
 			}
 			if e = tw.WriteHeader(&tar.Header{Name: m.Name, Size: m.Size, Mode: m.Mode, Typeflag: tar.TypeReg, Format: tar.FormatPAX}); e != nil {
@@ -453,14 +458,14 @@ func (c *Client) finishArchiveCleanup(root, p, journal, cleanup string) (any, er
 		if !ok {
 			return false, fail("missing source identity")
 		}
-		st, e := os.Lstat(filepath.Join(root, f.Name))
+		id, e := pathIdentity(filepath.Join(root, f.Name))
 		if errors.Is(e, os.ErrNotExist) {
 			return false, nil
 		}
 		if e != nil {
 			return false, e
 		}
-		if !st.Mode().IsRegular() || mark(st) != original {
+		if id != original {
 			return false, fail("source changed; retaining %s", f.Name)
 		}
 		return true, nil
@@ -537,64 +542,6 @@ func (c *Client) abortArchive(local, p string) error {
 	return os.Remove(journal)
 }
 
-type diskQuota struct {
-	Hard, Soft, Used, IHard, ISoft, IUsed, Grace, IGrace uint64
-	Valid, Pad                                           uint32
-}
-
-func availableBytes(dir string) (uint64, bool, error) {
-	var s syscall.Statfs_t
-	if e := syscall.Statfs(dir, &s); e != nil {
-		return 0, false, e
-	}
-	avail := s.Bavail * uint64(s.Bsize)
-	abs, e := filepath.EvalSymlinks(dir)
-	if e != nil {
-		return 0, false, e
-	}
-	abs, _ = filepath.Abs(abs)
-	mounts, e := os.ReadFile("/proc/self/mountinfo")
-	if e != nil {
-		return avail, false, nil
-	}
-	device, best := "", 0
-	for _, line := range strings.Split(string(mounts), "\n") {
-		left, right, ok := strings.Cut(line, " - ")
-		if !ok {
-			continue
-		}
-		a, b := strings.Fields(left), strings.Fields(right)
-		if len(a) < 5 || len(b) < 2 {
-			continue
-		}
-		m := strings.ReplaceAll(a[4], `\040`, " ")
-		if (abs == m || strings.HasPrefix(abs, strings.TrimSuffix(m, "/")+"/")) && len(m) > best {
-			best = len(m)
-			device = b[1]
-		}
-	}
-	if !strings.HasPrefix(device, "/") {
-		return avail, false, nil
-	}
-	d, _ := syscall.BytePtrFromString(device)
-	var q diskQuota
-	_, _, errno := syscall.Syscall6(syscall.SYS_QUOTACTL, 0x80000700, uintptr(unsafe.Pointer(d)), uintptr(os.Getuid()), uintptr(unsafe.Pointer(&q)), 0, 0)
-	if errno != 0 {
-		return avail, false, nil
-	}
-	limit := q.Hard
-	if q.Soft > 0 && q.Grace > 0 && uint64(time.Now().Unix()) >= q.Grace && (limit == 0 || q.Soft < limit) {
-		limit = q.Soft
-	}
-	if limit != 0 {
-		n := limit * 1024
-		if n < q.Used {
-			n = q.Used
-		}
-		avail = min(avail, n-q.Used)
-	}
-	return avail, true, nil
-}
 func (c *Client) restore(p, local string, o options) (any, error) {
 	m, e := c.readManifest(path.Join(p, "manifest.json"))
 	if e != nil {
@@ -606,6 +553,16 @@ func (c *Client) restore(p, local string, o options) (any, error) {
 	}
 	root, e := filepath.Abs(local)
 	if e != nil {
+		return nil, e
+	}
+	var paths []string
+	for _, d := range m.Directories {
+		paths = append(paths, d+"/")
+	}
+	for _, f := range m.Files {
+		paths = append(paths, f.Name)
+	}
+	if e = checkLocalTree(paths); e != nil {
 		return nil, e
 	}
 	f, e := openUnder(root, ".")
@@ -626,7 +583,7 @@ func (c *Client) restore(p, local string, o options) (any, error) {
 		if er != nil {
 			return nil, er
 		}
-		skip, er := restoreExisting(fdPath(dir, path.Base(v.Name)), v, o.b["overwrite"])
+		skip, er := restoreExisting(dir, path.Base(v.Name), v, o.b["overwrite"])
 		dir.Close()
 		if er != nil {
 			return nil, er
@@ -677,8 +634,8 @@ func (c *Client) restore(p, local string, o options) (any, error) {
 }
 
 // A verified existing file makes an interrupted restore retryable without extra quota.
-func restoreExisting(dst string, v archiveMember, ow bool) (bool, error) {
-	st, e := os.Lstat(dst)
+func restoreExisting(dir *os.Root, dst string, v archiveMember, ow bool) (bool, error) {
+	st, e := dir.Lstat(dst)
 	if errors.Is(e, os.ErrNotExist) {
 		return false, nil
 	}
@@ -691,7 +648,7 @@ func restoreExisting(dst string, v archiveMember, ow bool) (bool, error) {
 	if ow {
 		return false, nil
 	}
-	f, e := os.OpenFile(dst, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, e := openRegularAt(dir, dst, os.O_RDONLY)
 	if e != nil {
 		return false, e
 	}
@@ -730,8 +687,11 @@ func extractShard(r io.Reader, root, sha string, expected map[string]archiveMemb
 		}
 		e = func() error {
 			defer dir.Close()
-			dst := fdPath(dir, path.Base(v.Name))
-			skip, e := restoreExisting(dst, v, ow)
+			dst := path.Base(v.Name)
+			if !localComponent(dst) {
+				return fail("unsupported local name %q", dst)
+			}
+			skip, e := restoreExisting(dir, dst, v, ow)
 			if e != nil {
 				return e
 			}
@@ -747,21 +707,22 @@ func extractShard(r io.Reader, root, sha string, expected map[string]archiveMemb
 				return nil
 			}
 			journal := filepath.Join(stateDir(), "downloads", digestID("restore", hexID())+".json")
-			tmp, e := os.OpenFile(fdPath(dir, ".bucketport-"+filepath.Base(journal)+".part"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+			tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
+			tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 			if e != nil {
 				return e
 			}
+			defer dir.Remove(tmpName)
 			defer tmp.Close()
-			defer os.Remove(tmp.Name())
-			real, e := filepath.EvalSymlinks(tmp.Name())
-			if e != nil {
-				return e
-			}
+			real := filepath.Join(dir.Name(), tmpName)
 			st, e := tmp.Stat()
 			if e != nil {
 				return e
 			}
-			identity := mark(st)
+			identity, e := fileIdentity(tmp, st)
+			if e != nil {
+				return e
+			}
 			if e = writeJSON(journal, downloadState{Partial: real, Device: identity.Device, Inode: identity.Inode}); e != nil {
 				return e
 			}
@@ -783,7 +744,7 @@ func extractShard(r io.Reader, root, sha string, expected map[string]archiveMemb
 			if e = tmp.Close(); e != nil {
 				return e
 			}
-			return publishFile(tmp.Name(), dst, ow)
+			return publishFile(dir, tmpName, dst, ow)
 		}()
 		if e != nil {
 			return count, e

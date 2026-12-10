@@ -114,8 +114,10 @@ func TestCleanupOwnership(t *testing.T) {
 	if e := os.WriteFile(part, []byte("partial"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	st, _ := os.Stat(part)
-	m := mark(st)
+	m, idErr := pathIdentity(part)
+	if idErr != nil {
+		t.Fatal(idErr)
+	}
 	if e := writeJSON(j, downloadState{Partial: part, Device: m.Device, Inode: m.Inode}); e != nil {
 		t.Fatal(e)
 	}
