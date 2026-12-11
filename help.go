@@ -18,6 +18,8 @@ var commands = map[string]commandDoc{
 	"stat":            {"stat REMOTE", "查看对象大小和身份。", "", "stat runs/log.txt"},
 	"put":             {"put LOCAL REMOTE", "上传单个文件，-r 上传目录。默认保留源文件，--remove-source 在核验后清理。", "recursive overwrite remove-source jobs", "put -r ./runs runs"},
 	"get":             {"get REMOTE LOCAL", "下载单个文件，-r 下载目录。已有不同内容的目标需要显式覆盖。", "recursive overwrite jobs", "get -r runs/exp01 ./exp01"},
+	"pack":            {"pack REMOTE_DIR REMOTE.tar [--abort]", "将 OBS 目录流式打成同一空间内的单个未压缩 tar。中断后重复原命令续传。", "abort", "pack /public/datasets/example exports/example.tar"},
+	"link":            {"link REMOTE", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
 	"cp":              {"cp SOURCE TARGET", "在 OBS 上复制对象或整个前缀。", "recursive overwrite", "cp notes.txt notes-copy.txt"},
 	"mv":              {"mv SOURCE TARGET", "移动 OBS 对象，递归移动可用相同参数重试。", "recursive overwrite", "mv old.txt new.txt"},
 	"rm":              {"rm REMOTE", "删除对象或整个前缀。归档按整份回收。", "recursive", "rm -r old-snapshot"},
@@ -83,7 +85,7 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
-	"recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
+	"abort": "取消这次打包并回收未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看归档实际分片", "shard-mib": "每个 tar 分片的目标 MiB",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的归档代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",

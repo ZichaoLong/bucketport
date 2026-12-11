@@ -19,6 +19,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `pack REMOTE_DIR REMOTE.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
+| `link REMOTE` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
 | `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
 | `archive LOCAL REMOTE` | `manifest`、`generation`、`files`、`shards`，源清理成功时另有 `local_cleanup` |
@@ -57,6 +59,10 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":2` 与 `"op"`。握手 `{"v":2,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
+
+支持浏览器链接的服务在 `hello` 中返回 `download_links: true`。`link` 按普通用户的读取权限解析对象，控制响应的 `link` 字段包含上述 URL 和有效期。客户端检查对应能力，没有该能力时返回 `upgrade_required`。
+
+支持打包的服务在 `hello` 中返回 `pack: true`。`pack-list` 按原始键序分页返回授权前缀内的相对路径，`start` 接受随机 `pack_id`，`pack-finish` 在 OBS 端禁止覆盖。对象身份上的 `pack_id` 用于提交响应丢失后的归属核对。传输请求仍经原有数据票据和调度。
 
 归档的文件索引仍采用 v2，每个成员保存 `name`、`offset`、`size`、`shard` 和 `sha256`。v0.4.0 引入 v3 发布记录。`archive` 回执的 `manifest` 指向这次发布的独立清单。查询当前版本使用 `ls ARCHIVE`，恢复使用 `restore ARCHIVE`。首次记录位于归档根的 `manifest.json`，此后的记录位于保留目录 `.bucketport-archives/revisions/`。每条发布记录指定代号和清单哈希。已发布代的分片、清单及退役收据可用 `retire` 回收，修订记录保留到整档删除。
 

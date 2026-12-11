@@ -24,6 +24,37 @@ exit
 
 对象名中的 `/` 形成可浏览的前缀。`put` 可以直接写入新的子路径。`ls PATH` 列出这个前缀的一级子项，单个文件的信息用 `stat PATH`。`ls --limit 100` 控制每页的条数，后续使用输出中的 `--cursor` 和同一目录继续。交互进程缓存同一页 4 秒。`ls --refresh` 强制重读。普通浏览直接查询 OBS，不维护一份要随每次写入更新的全站文件清单。
 
+## 在只有浏览器的机器上下载
+
+在服务器运行 `bucketport --profile system link /public/datasets/example.tar`，或从已有 SSH 登录权的客户机运行下面的命令。在交互 shell 中直接输入 `link 文件路径` 即可。
+
+```sh
+bucketport --host obs-site link /public/datasets/example.tar
+```
+
+把输出的 HTTPS 地址复制到目标机器，在浏览器中打开。接收方只需能访问该区域的 OBS。站点成员可为自己目录和 `/public` 中有权读取的单个对象签发链接。个人 profile 也可以为自己区域内的文件生成链接。清单中的归档成员可用 `get` 或 `restore` 提取。
+
+请在 **30 分钟内开始下载**。如果 IAM 将临时凭据限制在 15 分钟，终端会显示相应的实际截止时间。OBS 在收到每个 HTTP 请求时检查签名。已开始的响应通常可以跨过截止时间继续传输，过期后重连或新发起分段请求需要重新领取链接。普通 `bucketport get` 为每个分段和重试单独申请 4 分钟的票据，整个文件可以下载超过 4 分钟。
+
+持有完整地址的人可以在到期前重复下载同一对象。桶提供不可变版本号时，链接固定到签发时的版本。未版本化的对象在有效期内被同名覆盖后，链接可能读到新内容。
+
+## 将 OBS 目录打成单个 tar
+
+在服务器的 `bucketport shell` 中，下面两条命令将公共数据集放进自己的 OBS 目录，然后为只有浏览器的机器生成下载链接。
+
+```text
+pack /public/datasets/example exports/example.tar
+link exports/example.tar
+```
+
+目标与源目录属于同一个站点或个人别名。选一个在源目录外、自己有写权限的文件名。成品是单个未压缩的 POSIX tar，成员从源目录的下一层开始，保留原始相对路径、文件内容、OBS 修改时间和空目录标记。下载后可用 `tar -tf example.tar` 浏览，用 `tar -xf example.tar` 解包。源目录中的对象保留。分享结束后用 `rm exports/example.tar` 回收这份副本。
+
+打包进程只使用内存和 OBS 空间。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site pack ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system pack /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east pack data exports/data.tar`。
+
+终端显示文件数、字节和速度。重复原命令可在能访问同一空间的另一台机器继续，已核验的分段直接复用。对同一份未变的成品再次运行会返回原回执。其他同名文件会阻止发布。要放弃任务并回收已上传的分段，在原命令加 `--abort`。取消与最终发布同时发生时，以 OBS 已完成的操作为准，回执会显示成品或取消状态。打包记录在本人 OBS 家目录的 `.bucketport-packs/`，完成或取消后只保留小型任务与结果回执。
+
+清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。单包上限 625 GiB，更大的目录可按子目录分别打包。`pack` 处理实际 OBS 对象，打包已有 Bucketport 冷归档会收录其清单和 tar 分片。要从冷归档提取原始成员请使用 `restore`。
+
 ## 脚本和大文件
 
 ```sh

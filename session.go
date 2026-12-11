@@ -21,6 +21,7 @@ import (
 )
 
 type Request struct {
+	PackID    string  `json:"pack_id,omitempty"`
 	Seq       uint64  `json:"seq,omitempty"`
 	V         int     `json:"v"`
 	Op        string  `json:"op"`
@@ -39,22 +40,25 @@ type Request struct {
 	Expected  *Info   `json:"expected,omitempty"`
 }
 type Hello struct {
-	Home    string `json:"home"`
-	Realm   string `json:"realm"`
-	Admin   bool   `json:"admin"`
-	Site    bool   `json:"site"`
-	Version int    `json:"protocol"`
+	Pack          bool   `json:"pack,omitempty"`
+	Home          string `json:"home"`
+	Realm         string `json:"realm"`
+	Admin         bool   `json:"admin"`
+	Site          bool   `json:"site"`
+	Version       int    `json:"protocol"`
+	DownloadLinks bool   `json:"download_links,omitempty"`
 }
 type Answer struct {
-	Seq      uint64     `json:"seq,omitempty"`
-	Location *placement `json:"location,omitempty"`
-	Hello    *Hello     `json:"hello,omitempty"`
-	Page     *Page      `json:"page,omitempty"`
-	Info     *Info      `json:"object,omitempty"`
-	Ticket   *Ticket    `json:"ticket,omitempty"`
-	ID       string     `json:"upload,omitempty"`
-	Pieces   []Piece    `json:"parts,omitempty"`
-	Error    *Fault     `json:"error,omitempty"`
+	Seq      uint64        `json:"seq,omitempty"`
+	Location *placement    `json:"location,omitempty"`
+	Hello    *Hello        `json:"hello,omitempty"`
+	Page     *Page         `json:"page,omitempty"`
+	Info     *Info         `json:"object,omitempty"`
+	Ticket   *Ticket       `json:"ticket,omitempty"`
+	Link     *downloadLink `json:"link,omitempty"`
+	ID       string        `json:"upload,omitempty"`
+	Pieces   []Piece       `json:"parts,omitempty"`
+	Error    *Fault        `json:"error,omitempty"`
 }
 type Session interface {
 	Call(Request) (Answer, error)
@@ -70,7 +74,10 @@ type Backend struct {
 func (b *Backend) Close() error { return nil }
 func (b *Backend) home() string { return "/home/" + b.name }
 func (b *Backend) hello() Hello {
-	return Hello{b.home(), digestID(locationID(b.cloud.profile), b.homePrefix), b.admin, b.site, protocol}
+	return Hello{
+		Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
+		Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true,
+	}
 }
 func absolute(cwd, p string) (string, error) {
 	if badChars(p) || len(p) > 4096 {
@@ -181,8 +188,8 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		return a, e
 	}
 	c := b.cloud
-	write := slices.Contains([]string{"put", "start", "part", "parts", "finish", "abort", "delete", "locate-write"}, r.Op)
-	key, e := b.resolve(r.Path, write, r.Op == "ls" || r.Op == "locate-dir")
+	write := slices.Contains([]string{"put", "start", "part", "parts", "finish", "pack-finish", "abort", "delete", "locate-write"}, r.Op)
+	key, e := b.resolve(r.Path, write, r.Op == "ls" || r.Op == "pack-list" || r.Op == "locate-dir")
 	if e != nil {
 		return a, e
 	}
@@ -193,7 +200,7 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 	switch r.Op {
 	case "locate", "locate-write", "locate-dir":
 		a.Location = &placement{c.profile.Region, c.profile.Bucket, key}
-	case "ls":
+	case "ls", "pack-list":
 		marker := ""
 		if r.Marker != "" {
 			v, er := base64.RawURLEncoding.DecodeString(r.Marker)
@@ -202,7 +209,11 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 			}
 			marker = string(v)
 		}
-		p, er := c.list(key, marker, r.Limit)
+		delimiter := "/"
+		if r.Op == "pack-list" {
+			delimiter = ""
+		}
+		p, er := c.listKeys(key, marker, r.Limit, delimiter)
 		if er != nil {
 			return a, er
 		}
@@ -226,6 +237,8 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 			return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
 		}
 		a.Info = &i
+	case "link":
+		a.Link, e = c.downloadLink(key)
 	case "get", "put", "part":
 		h := map[string]string{}
 		q := map[string]string{}
@@ -273,23 +286,28 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 				q["partNumber"] = strconv.Itoa(r.Number)
 			}
 		}
-		t, er := c.ticket(method, key, h, q)
+		url, _, er := c.signedURL(method, key, h, q, transferTicketTTL)
 		if er != nil {
 			return a, er
 		}
-		a.Ticket = &t
+		a.Ticket = &Ticket{URL: url, Headers: h}
 	case "start":
 		if r.SHA != "" && !validDigest(r.SHA, 32) {
 			return a, fail("invalid SHA-256")
 		}
-		a.ID, e = c.start(key, r.SHA, r.Overwrite)
-	case "parts", "finish", "abort":
+		if r.PackID != "" && (!validDigest(r.PackID, 16) || r.SHA != "" || r.Overwrite) {
+			return a, fail("invalid pack initiation")
+		}
+		a.ID, e = c.start(key, r.SHA, r.PackID, r.Overwrite)
+	case "parts", "finish", "pack-finish", "abort":
 		if !validID(r.ID) {
 			return a, fail("invalid upload ID")
 		}
 		switch r.Op {
 		case "parts":
 			a.Pieces, e = c.parts(key, r.ID)
+		case "pack-finish":
+			e = c.complete(key, r.ID, r.Pieces, false)
 		case "finish":
 			e = c.finish(key, r.ID, r.Pieces, r.Overwrite)
 		default:

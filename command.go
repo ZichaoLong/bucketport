@@ -68,8 +68,8 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		}
 		defer release()
 	}
-	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify", "checksum"}, op)
-	if op == "put" || op == "get" || op == "status" {
+	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify", "checksum", "pack"}, op)
+	if op == "put" || op == "get" || op == "status" || op == "pack" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
 			return nil, err
@@ -86,7 +86,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			return map[string]any{"entry": c.target, "identity": identity, "home": c.h.Home, "path": c.cwd, "transfer": policy}, nil
 		}
 	}
-	if transfer && !o.b["dry-run"] && !o.b["list"] {
+	if transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
 		c.progress = startProgress(!o.b["json"])
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
 	}

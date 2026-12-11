@@ -74,6 +74,9 @@ func (c *Client) logicalCommand(args []string, o options) (any, bool, error) {
 	if op == "pwd" {
 		return c.cwd, true, nil
 	}
+	if op == "link" {
+		return nil, true, fail("归档成员需用 get 或 restore 提取。要分享实际分片，请用 view shards 后选择单个 OBS 对象。")
+	}
 	if op != "cd" && op != "ls" && op != "stat" && op != "get" {
 		return nil, true, fail("清单视图只读，使用 view shards 返回归档根目录")
 	}

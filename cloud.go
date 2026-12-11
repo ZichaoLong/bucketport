@@ -31,6 +31,12 @@ type Cloud struct {
 	expires   time.Time
 }
 
+const (
+	transferTicketTTL = 4 * time.Minute
+	downloadLinkTTL   = 30 * time.Minute
+	shortIAMLifetime  = 15 * time.Minute
+)
+
 func obsAPI(p Profile, k Credentials, token string) (*obs.ObsClient, error) {
 	return obs.New(k.AK, k.SK, "https://obs."+p.Region+".myhuaweicloud.com", obs.WithSignature(obs.SignatureObs), obs.WithSecurityToken(token), obs.WithSslVerify(true), obs.WithRegion(p.Region), obs.WithProxyFromEnv(false), obs.WithMaxRedirectCount(0), obs.WithMaxRetryCount(0), obs.WithConnectTimeout(12), obs.WithHeaderTimeout(90), obs.WithSocketTimeout(120))
 }
@@ -73,18 +79,65 @@ func isCode(e error, code string) bool { var f *Fault; return errors.As(e, &f) &
 var directHTTP = &http.Client{Timeout: 15 * time.Minute, Transport: &http.Transport{ResponseHeaderTimeout: 100 * time.Second, IdleConnTimeout: 60 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func hashString(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
-func (c *Cloud) signer() (*obs.ObsClient, error) {
+func (c *Cloud) signer(ttl time.Duration) (*obs.ObsClient, time.Duration, error) {
 	if !c.delegated {
-		return c.api, nil
+		return c.api, ttl, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.temporary != nil && time.Until(c.expires) > 5*time.Minute {
-		return c.temporary, nil
+	// Leave room for signing and clock skew before the IAM credential expires.
+	minValidity := ttl + time.Minute
+	if c.temporary != nil && time.Until(c.expires) > minValidity {
+		return c.temporary, ttl, nil
 	}
+	lifetimes := []time.Duration{shortIAMLifetime}
+	if ttl == downloadLinkTTL {
+		lifetimes = []time.Duration{time.Hour, downloadLinkTTL, shortIAMLifetime}
+	}
+	var t signingIdentity
+	var status int
+	var err error
+	for _, lifetime := range lifetimes {
+		t, status, err = c.requestSigningIdentity(lifetime)
+		if err == nil || (status != http.StatusBadRequest && status != http.StatusForbidden) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if t.Access == "" || t.Access == c.keys.AK || t.Secret == "" || t.Securitytoken == "" {
+		return nil, 0, fault("iam", "invalid temporary signing identity")
+	}
+	remaining := time.Until(t.ExpiresAt)
+	if ttl == downloadLinkTTL {
+		// IAM may cap the grant at 15 minutes. Allow for transit and round down
+		// so the exported deadline fits wholly inside the actual grant.
+		if remaining < shortIAMLifetime-time.Minute {
+			return nil, 0, fault("iam", "IAM 临时凭据的剩余有效期不足以签发下载链接")
+		}
+		ttl = min(ttl, (remaining - time.Second).Truncate(time.Second))
+	} else if remaining <= minValidity {
+		return nil, 0, fault("iam", "IAM 临时凭据的剩余有效期不足以签发传输票据")
+	}
+	api, err := obsAPI(c.profile, Credentials{t.Access, t.Secret}, t.Securitytoken)
+	if err != nil {
+		return nil, 0, err
+	}
+	c.temporary = api
+	c.expires = t.ExpiresAt
+	return api, ttl, nil
+}
+
+type signingIdentity struct {
+	Access, Secret, Securitytoken string
+	ExpiresAt                     time.Time `json:"expires_at"`
+}
+
+func (c *Cloud) requestSigningIdentity(lifetime time.Duration) (signingIdentity, int, error) {
 	const host = "iam.myhuaweicloud.com"
 	const route = "/v3.0/OS-CREDENTIAL/securitytokens"
-	body := []byte(`{"auth":{"identity":{"methods":["token"],"token":{"duration_seconds":900}}}}`)
+	body := fmt.Appendf(nil, `{"auth":{"identity":{"methods":["token"],"token":{"duration_seconds":%d}}}}`, int(lifetime/time.Second))
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	headers := "content-type:application/json\nhost:" + host + "\nx-sdk-date:" + stamp + "\n"
 	named := "content-type;host;x-sdk-date"
@@ -97,32 +150,19 @@ func (c *Cloud) signer() (*obs.ObsClient, error) {
 	req.Header.Set("Authorization", "SDK-HMAC-SHA256 Access="+c.keys.AK+", SignedHeaders="+named+", Signature="+hex.EncodeToString(mac.Sum(nil)))
 	res, e := directHTTP.Do(req)
 	if e != nil {
-		return nil, fault("iam_transport", "cannot reach Huawei IAM")
+		return signingIdentity{}, 0, fault("iam_transport", "cannot reach Huawei IAM")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 201 {
-		return nil, fault("iam", fmt.Sprintf("temporary signing identity: HTTP %d", res.StatusCode))
+		return signingIdentity{}, res.StatusCode, fault("iam", fmt.Sprintf("temporary signing identity: HTTP %d", res.StatusCode))
 	}
 	var result struct {
-		Credential struct {
-			Access, Secret, Securitytoken string
-			ExpiresAt                     time.Time `json:"expires_at"`
-		}
+		Credential signingIdentity
 	}
 	if e = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&result); e != nil {
-		return nil, fault("iam", "invalid credential response")
+		return signingIdentity{}, res.StatusCode, fault("iam", "invalid credential response")
 	}
-	t := result.Credential
-	if t.Access == "" || t.Access == c.keys.AK || t.Secret == "" || t.Securitytoken == "" || time.Until(t.ExpiresAt) < 5*time.Minute {
-		return nil, fault("iam", "invalid temporary signing identity")
-	}
-	api, e := obsAPI(c.profile, Credentials{t.Access, t.Secret}, t.Securitytoken)
-	if e != nil {
-		return nil, e
-	}
-	c.temporary = api
-	c.expires = t.ExpiresAt
-	return api, nil
+	return result.Credential, res.StatusCode, nil
 }
 
 type Ticket struct {
@@ -130,19 +170,58 @@ type Ticket struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
-func (c *Cloud) ticket(method, key string, headers, query map[string]string) (Ticket, error) {
-	api, e := c.signer()
+func (c *Cloud) signedURL(method, key string, headers, query map[string]string, ttl time.Duration) (string, int, error) {
+	api, ttl, e := c.signer(ttl)
 	if e != nil {
-		return Ticket{}, e
+		return "", 0, e
 	}
-	r, e := api.CreateSignedUrl(&obs.CreateSignedUrlInput{Bucket: c.profile.Bucket, Key: key, Method: obs.HttpMethodType(method), Expires: 240, Headers: headers, QueryParams: query})
+	seconds := int(ttl / time.Second)
+	r, e := api.CreateSignedUrl(&obs.CreateSignedUrlInput{
+		Bucket: c.profile.Bucket, Key: key, Method: obs.HttpMethodType(method),
+		Expires: seconds, Headers: headers, QueryParams: query,
+	})
 	if e != nil {
-		return Ticket{}, cloudErr(e)
+		return "", 0, cloudErr(e)
 	}
-	return Ticket{r.SignedUrl, headers}, nil
+	return r.SignedUrl, seconds, nil
+}
+
+type downloadLink struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresIn int       `json:"expires_in_seconds"`
+}
+
+func (c *Cloud) downloadLink(key string) (*downloadLink, error) {
+	if strings.HasSuffix(key, "/") {
+		return nil, fail("link 需要单个 OBS 文件路径")
+	}
+	info, err := c.head(key)
+	if err != nil {
+		return nil, err
+	}
+	query := map[string]string{"response-content-disposition": "attachment"}
+	if version := objectVersion(info.Version); version != "" {
+		query["versionId"] = version
+	}
+	raw, seconds, err := c.signedURL("GET", key, nil, query, downloadLinkTTL)
+	if err != nil {
+		return nil, err
+	}
+	// Use the expiry in the OBS signature, including time spent obtaining credentials.
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, fail("OBS 返回的下载链接无效")
+	}
+	expires, err := strconv.ParseInt(u.Query().Get("Expires"), 10, 64)
+	if err != nil {
+		return nil, fail("OBS 下载链接缺少有效的过期时间")
+	}
+	return &downloadLink{URL: raw, ExpiresAt: time.Unix(expires, 0).UTC(), ExpiresIn: seconds}, nil
 }
 
 type Info struct {
+	PackID   string `json:"pack_id,omitempty"`
 	Archive  bool   `json:"archive,omitempty"`
 	Key      string `json:"name,omitempty"`
 	Dir      bool   `json:"directory,omitempty"`
@@ -165,7 +244,7 @@ func (c *Cloud) headVersion(key, version string) (Info, error) {
 		return Info{}, cloudErr(e)
 	}
 	format := o.Metadata["bucketport-format"]
-	return Info{Archive: format == "indexed-tar-v2" || format == "archive-revisions-v3", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
+	return Info{PackID: o.Metadata["bucketport-pack"], Archive: format == "indexed-tar-v2" || format == "archive-revisions-v3", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
 }
 
 type Page struct {
@@ -175,13 +254,17 @@ type Page struct {
 }
 
 func (c *Cloud) list(prefix, marker string, limit int) (Page, error) {
+	return c.listKeys(prefix, marker, limit, "/")
+}
+
+func (c *Cloud) listKeys(prefix, marker string, limit int, delimiter string) (Page, error) {
 	if marker != "" && !strings.HasPrefix(marker, prefix) {
 		return Page{}, fail("invalid page marker")
 	}
 	if limit < 1 || limit > 1000 {
 		limit = 500
 	}
-	o, e := c.api.ListObjects(&obs.ListObjectsInput{Bucket: c.profile.Bucket, Marker: marker, ListObjsInput: obs.ListObjsInput{Prefix: prefix, Delimiter: "/", MaxKeys: limit}})
+	o, e := c.api.ListObjects(&obs.ListObjectsInput{Bucket: c.profile.Bucket, Marker: marker, ListObjsInput: obs.ListObjsInput{Prefix: prefix, Delimiter: delimiter, MaxKeys: limit}})
 	if e != nil {
 		return Page{}, cloudErr(e)
 	}
@@ -197,6 +280,9 @@ func (c *Cloud) list(prefix, marker string, limit int) (Page, error) {
 			return p, fail("unexpected OBS key")
 		}
 		if v.Key == prefix {
+			if delimiter == "" && v.Size != 0 {
+				return p, fail("non-empty OBS directory marker")
+			}
 			p.MarkerObject = true
 			continue
 		}
@@ -242,7 +328,7 @@ func (c *Cloud) del(key string, expected *Info) error {
 	_, e := c.api.DeleteObject(in)
 	return cloudErr(e)
 }
-func (c *Cloud) start(key, sha string, overwrite bool) (string, error) {
+func (c *Cloud) start(key, sha, packID string, overwrite bool) (string, error) {
 	if e := c.available(key, overwrite); e != nil {
 		return "", e
 	}
@@ -252,6 +338,10 @@ func (c *Cloud) start(key, sha string, overwrite bool) (string, error) {
 	in.ContentType = "application/octet-stream"
 	if sha != "" {
 		in.Metadata = map[string]string{"sha256": sha}
+	}
+	if packID != "" {
+		in.Metadata = map[string]string{"bucketport-pack": packID}
+		in.ContentType = "application/x-tar"
 	}
 	o, e := c.api.InitiateMultipartUpload(in)
 	if e != nil {
@@ -288,11 +378,15 @@ func (c *Cloud) parts(key, id string) ([]Piece, error) {
 	return pieces, nil
 }
 func (c *Cloud) finish(key, id string, pieces []Piece, overwrite bool) error {
-	if len(pieces) == 0 || len(pieces) > 10000 {
-		return fail("invalid part count")
-	}
 	if e := c.available(key, overwrite); e != nil {
 		return e
+	}
+	return c.complete(key, id, pieces, overwrite)
+}
+
+func (c *Cloud) complete(key, id string, pieces []Piece, overwrite bool) error {
+	if len(pieces) == 0 || len(pieces) > 10000 {
+		return fail("invalid part count")
 	}
 	in := &obs.CompleteMultipartUploadInput{Bucket: c.profile.Bucket, Key: key, UploadId: id}
 	for i, p := range pieces {
@@ -306,6 +400,10 @@ func (c *Cloud) finish(key, id string, pieces []Piece, overwrite bool) error {
 		_, e = c.api.CompleteMultipartUpload(in)
 	} else {
 		_, e = c.api.CompleteMultipartUpload(in, obs.WithCustomHeader("x-obs-forbid-overwrite", "true"))
+	}
+	var obsErr obs.ObsError
+	if !overwrite && errors.As(e, &obsErr) && (obsErr.StatusCode == 409 || obsErr.StatusCode == 412) {
+		return fault("exists", "OBS refused to publish over an existing object")
 	}
 	return cloudErr(e)
 }
@@ -341,7 +439,7 @@ func (c *Cloud) copyFrom(src *Cloud, source, target string, origin Info, overwri
 			return fail("copy returned no object identity")
 		}
 	} else {
-		id, e := c.start(target, origin.SHA, overwrite)
+		id, e := c.start(target, origin.SHA, "", overwrite)
 		if e != nil {
 			return e
 		}

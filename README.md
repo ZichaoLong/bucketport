@@ -29,6 +29,17 @@ exit
 
 `put -r` 将目录内的普通文件逐个上传，每个文件都可单独浏览和取回，默认保留本地源。传输期间终端会显示已核验文件数、字节数、速度和当前活动。脚本可执行 `bucketport --host obs-site put -r ./dir dir --json`。大量小文件确定作为冷备时，可选用流式归档和按路径恢复。[用户指南](docs/USER.md)
 
+只有浏览器的机器也能下载文件。在站点终端输入 `link dir/report.txt`，或在可以 SSH 登录站点的客户机运行 `bucketport --host obs-site link dir/report.txt`。将输出的 HTTPS 地址复制到目标机器的浏览器，在 30 分钟内开始下载。若站点获得的 IAM 临时凭据有效期较短，请以终端显示的到期时间为准。持有链接的人均可直接从 OBS 下载这个文件。
+
+要分享整个 OBS 目录，可在服务器的 `bucketport shell` 中先打成单个标准 tar，再领取链接。两条命令里的路径都在 OBS；服务器从 OBS 读、向 OBS 写，用户家目录即使已满也可执行。
+
+```text
+pack /public/datasets/example exports/example.tar
+link exports/example.tar
+```
+
+目标文件名须在源目录外。中断后重复同一条 `pack` 续传，放弃时在原命令末尾加 `--abort`。下载期限从执行 `link` 时开始。[打包、续传与清理](docs/USER.md#将-obs-目录打成单个-tar)
+
 ## 下载与安装
 
 用浏览器下载与**操作系统和处理器**都匹配的包，以及同一版本的 [SHA256SUMS][checksums]。Linux 和 macOS 可用 `uname -m` 查看架构，Windows 在“设置 → 系统 → 系统信息”中查看系统类型。
@@ -46,7 +57,7 @@ exit
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v0.6.2-darwin-arm64
+package=bucketport-v0.7.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -56,7 +67,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v0.6.2-windows-amd64'
+$package = 'bucketport-v0.7.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -185,11 +196,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.6.2
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/bucketport-v0.6.2-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.6.2/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.7.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/SHA256SUMS

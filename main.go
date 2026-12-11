@@ -21,7 +21,7 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | checksum | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | pack | link | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
@@ -43,7 +43,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only "
+	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -299,6 +299,17 @@ func emit(v any, machine bool) error {
 		case string:
 			fmt.Println(r)
 			return nil
+		case packReceipt:
+			if r.Aborted {
+				fmt.Fprintln(os.Stdout, "已取消打包并回收未完成的分段。")
+				return nil
+			}
+			_, err := fmt.Fprintf(os.Stdout, "OBS 打包文件 %s（%d 个文件，tar 共 %d 字节）。用 link 命令可领取下载链接。\n", r.Path, r.Files, r.TarBytes)
+			return err
+		case downloadLink:
+			fmt.Fprintf(os.Stderr, "请在 %d 分钟内开始下载（截至 %s）。持有链接的人均可读取此文件。\n", (r.ExpiresIn+59)/60, r.ExpiresAt.Local().Format(time.RFC3339))
+			_, err := fmt.Fprintln(os.Stdout, r.URL)
+			return err
 		case shardView:
 			fmt.Printf("分片视图  当前版本 %s  清单 %s\n", r.Generation, r.Manifest)
 			for _, row := range r.Shards {
@@ -368,6 +379,33 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	}
 	ow := o.b["overwrite"]
 	switch op {
+	case "pack":
+		if err := need(a, 2, "pack REMOTE_DIR REMOTE.tar [--abort]"); err != nil {
+			return nil, err
+		}
+		return c.pack(a[0], a[1], o.b["abort"])
+	case "link":
+		if e := need(a, 1, "link REMOTE"); e != nil {
+			return nil, e
+		}
+		if a[0] == "" || strings.HasSuffix(a[0], "/") {
+			return nil, fail("link 需要单个 OBS 文件路径")
+		}
+		p, e := c.path(a[0])
+		if e != nil {
+			return nil, e
+		}
+		if !c.h.DownloadLinks {
+			return nil, fault("upgrade_required", "请升级提供此入口的 Bucketport 服务以使用 link")
+		}
+		answer, e := c.s.Call(Request{Op: "link", Path: p})
+		if e != nil {
+			return nil, e
+		}
+		if answer.Link == nil || answer.Link.URL == "" || answer.Link.ExpiresAt.IsZero() || answer.Link.ExpiresIn <= 0 {
+			return nil, fail("站点未返回完整的下载链接")
+		}
+		return *answer.Link, nil
 	case "checksum":
 		if e := need(a, 1, "checksum REMOTE"); e != nil {
 			return nil, e

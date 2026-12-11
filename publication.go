@@ -188,7 +188,7 @@ func (c *Client) createMetadata(key string, body []byte) error {
 	if verified(info, sha, size) {
 		return nil
 	}
-	return fault("conflict", "another archive publication owns this record; local sources retained")
+	return fault("conflict", "another writer owns this immutable record")
 }
 
 func (c *Client) removeProbe(key string, body []byte) error {
@@ -212,7 +212,10 @@ func (c *Client) removeProbe(key string, body []byte) error {
 	return fail("could not clear archive capability probe")
 }
 func (c *Client) requireCreateOnly(root, gen string) (result error) {
-	key := path.Join(root, ".bucketport-archives", gen, "create-check")
+	return c.probeCreateOnly(path.Join(root, ".bucketport-archives", gen, "create-check"), gen)
+}
+
+func (c *Client) probeCreateOnly(key, gen string) (result error) {
 	body := []byte(gen)
 	if err := c.removeProbe(key, body); err != nil {
 		return err
@@ -227,7 +230,7 @@ func (c *Client) requireCreateOnly(root, gen string) (result error) {
 		return err
 	}
 	if a.Ticket == nil || a.Ticket.Headers["x-obs-forbid-overwrite"] != "true" {
-		return fail("archive publication requires signed create-only PUT")
+		return fail("publication requires signed create-only PUT")
 	}
 	defer func() {
 		if e := c.removeProbe(key, body); result == nil {
@@ -254,5 +257,5 @@ func (c *Client) requireCreateOnly(root, gen string) (result error) {
 	if err != nil {
 		return err
 	}
-	return fault("unsupported", "this OBS bucket does not enforce create-only PUT; archive publication stopped")
+	return fault("unsupported", "this OBS bucket does not enforce create-only PUT")
 }
