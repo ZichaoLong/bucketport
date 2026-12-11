@@ -33,6 +33,10 @@ func checkpointLease(dir string, exclusive bool) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = checkWindowsGate(windows.Handle(f.Fd())); err != nil {
+		f.Close()
+		return nil, err
+	}
 	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
 	if exclusive {
 		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
@@ -44,6 +48,18 @@ func checkpointLease(dir string, exclusive bool) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
+// A managed gate is an empty regular file. Preserve unrelated content.
+func checkWindowsGate(h windows.Handle) error {
+	var st windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &st); err != nil {
+		return err
+	}
+	if st.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || st.FileSizeHigh != 0 || st.FileSizeLow != 0 {
+		return fail("preserving an unrecognized checkpoint gate")
+	}
+	return nil
+}
+
 // Use an exclusive Windows share while purging. Delete-on-close retires the
 // gate before another transfer can acquire it. A preview never creates a file.
 func checkpointPurgeLease(dir string, dry bool) (func(), error) {
@@ -51,9 +67,9 @@ func checkpointPurgeLease(dir string, dry bool) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	access, creation, flags := uint32(windows.GENERIC_READ|windows.DELETE), uint32(windows.OPEN_ALWAYS), uint32(windows.FILE_FLAG_DELETE_ON_CLOSE)
+	access, creation, flags := uint32(windows.GENERIC_READ|windows.DELETE), uint32(windows.OPEN_ALWAYS), uint32(windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if dry {
-		access, creation, flags = windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL
+		access, creation = windows.GENERIC_READ, windows.OPEN_EXISTING
 	}
 	h, err := windows.CreateFile(path, access, 0, nil, creation, flags, 0)
 	if dry && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
@@ -61,6 +77,14 @@ func checkpointPurgeLease(dir string, dry bool) (func(), error) {
 	}
 	if err != nil {
 		return nil, busyCheckpoint(dir, err)
+	}
+	if err = checkWindowsGate(h); err == nil && !dry {
+		var remove byte = 1
+		err = windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
 	}
 	return func() { windows.CloseHandle(h) }, nil
 }

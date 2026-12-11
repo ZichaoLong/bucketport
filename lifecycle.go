@@ -263,6 +263,7 @@ func safeRemove(p string) error {
 }
 func removeEmpty(p string) { _ = syscall.Rmdir(p) }
 
+var checkpointFile = regexp.MustCompile(`^[a-f0-9]{64}\.json(\.lock)?$`)
 var stateFile = regexp.MustCompile(`^([a-f0-9]{64}|[0-9]+)\.json(\.lock)?$`)
 
 func cleanState(dir string) error {
@@ -290,7 +291,7 @@ func cleanState(dir string) error {
 		if suffix, ok := strings.CutPrefix(d.Name(), ".lock-"); ok && validDigest(suffix, 1) {
 			return safeRemove(p)
 		}
-		if !stateFile.MatchString(d.Name()) {
+		if !checkpointFile.MatchString(d.Name()) {
 			return nil
 		}
 		return cleanCheckpoint(p, pieces[0])

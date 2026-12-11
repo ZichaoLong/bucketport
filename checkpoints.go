@@ -91,7 +91,7 @@ func checkpointFiles(dir string, locks bool) ([]string, error) {
 		for _, entry := range entries {
 			name := entry.Name()
 			isLock := strings.HasPrefix(name, ".lock-") && validDigest(strings.TrimPrefix(name, ".lock-"), 1)
-			if !stateFile.MatchString(name) && !(locks && isLock) {
+			if !checkpointFile.MatchString(name) && !(locks && isLock) {
 				continue
 			}
 			if !entry.Type().IsRegular() {

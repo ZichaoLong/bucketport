@@ -13,7 +13,7 @@ func TestCheckpointScopeAndPurge(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	dir := stateDir()
 	p := filepath.Join(dir, "uploads", digestID("payload")+".json")
-	unknown := filepath.Join(filepath.Dir(p), "notes.txt")
+	unknown := filepath.Join(filepath.Dir(p), "123.json")
 	source := filepath.Join(t.TempDir(), "source")
 	for _, f := range []string{p, unknown, source} {
 		if err := writeAtomic(f, []byte("original"), 0600); err != nil {
