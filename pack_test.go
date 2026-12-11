@@ -68,6 +68,25 @@ func TestPackSourceFaultNamesMember(t *testing.T) {
 	}
 }
 
+func TestPackRangeUsesPartBuffer(t *testing.T) {
+	w := packParts{size: 2 * block, total: 2 * block, buffer: make([]byte, 2*block)}
+	if err := w.literal([]byte("tar")); err != nil {
+		t.Fatal(err)
+	}
+	var read int64
+	err := w.feed(block+511, nil, func(dst []byte, off int64) error {
+		if off != read || int64(len(dst)) != min(block, block+511-off) || &dst[0] != &w.buffer[3+off] {
+			t.Fatal("range does not use its window in the upload part", off, len(dst))
+		}
+		dst[0] = 1
+		read += int64(len(dst))
+		return nil
+	})
+	if err != nil || read != block+511 || w.used != 3+read || w.buffer[3] != 1 || w.buffer[3+block] != 1 {
+		t.Fatal(err, read, w.used)
+	}
+}
+
 func TestPackScopeBeforeCloud(t *testing.T) {
 	c, e := client(testBackend(), entry{Host: "site"})
 	if e != nil {

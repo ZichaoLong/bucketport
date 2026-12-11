@@ -1,6 +1,6 @@
 # Bucketport
 
-Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`put`、`get`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
+Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`du`、`put`、`get`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
 
 | 使用方式 | 适合谁 | 打开的空间 |
 | --- | --- | --- |
@@ -31,14 +31,17 @@ exit
 
 只有浏览器的机器也能下载文件。在站点终端输入 `link dir/report.txt`，或在可以 SSH 登录站点的客户机运行 `bucketport --host obs-site link dir/report.txt`。将输出的 HTTPS 地址复制到目标机器的浏览器，在 30 分钟内开始下载。若站点获得的 IAM 临时凭据有效期较短，请以终端显示的到期时间为准。持有链接的人均可直接从 OBS 下载这个文件。
 
-要分享整个 OBS 目录，可在服务器的 `bucketport shell` 中先打成单个标准 tar，再领取链接。两条命令里的路径都在 OBS；服务器从 OBS 读、向 OBS 写，用户家目录即使已满也可执行。
+要了解一个 OBS 目录有多大，再把它分享给浏览器用户，可在服务器的 `bucketport shell` 中执行以下命令。把示例路径换成实际目录。打包时服务器从 OBS 读、向 OBS 写，用户家目录即使已满也可执行。
 
 ```text
+du --max-depth 1 /public/datasets/example
 pack /public/datasets/example exports/example.tar
 link exports/example.tar
 ```
 
-目标文件名须在源目录外。中断后重复同一条 `pack` 续传，放弃时在原命令末尾加 `--abort`。下载期限从执行 `link` 时开始。[打包、续传与清理](docs/USER.md#将-obs-目录打成单个-tar)
+`du` 查看当前目录的总大小和对象数，加 `--max-depth 1` 可按大小列出一级子目录。笔记本上的脚本可用 `bucketport --host obs-site du /public/datasets --json` 获取精确字节数。站点在每页 OBS 列表上加总，SSH 只返回小计、所选分组和续页标识。[目录容量](docs/USER.md#查看-obs-目录大小)
+
+打包的目标文件名须在源目录外。打包进程复用一个最大 64 MiB 的数据分段。在笔记本运行 `bucketport --host obs-site pack ...` 时，由笔记本提供内存并通过 HTTPS 从 OBS 读、向 OBS 写。中断后重复同一条 `pack` 续传，放弃时在原命令末尾加 `--abort`。下载期限从执行 `link` 时开始。[打包、续传与清理](docs/USER.md#将-obs-目录打成单个-tar)
 
 ## 下载与安装
 
@@ -57,7 +60,7 @@ link exports/example.tar
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v0.7.0-darwin-arm64
+package=bucketport-v0.8.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -67,7 +70,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v0.7.0-windows-amd64'
+$package = 'bucketport-v0.8.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -196,11 +199,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.7.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/bucketport-v0.7.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.7.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.8.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/bucketport-v0.8.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.8.0/SHA256SUMS

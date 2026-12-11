@@ -2,7 +2,7 @@
 
 ## 在公共站点放取文件
 
-在服务器上运行 `bucketport shell`。如果已将个人区域设为默认，运行 `bucketport --profile system shell` 选择共享站点。在笔记本上运行 `bucketport --host obs-site shell` 打开同一站点，其中 `obs-site` 代表自己的 OpenSSH 主机别名。远程交互会话一直使用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
+在服务器上运行 `bucketport shell`。如果已将个人区域设为默认，运行 `bucketport --profile system shell` 选择共享站点。在笔记本上运行 `bucketport --host obs-site shell` 打开同一站点，其中 `obs-site` 代表自己的 OpenSSH 主机别名。远程交互命令复用一个 `ssh -T` 子进程。服务器根据 SSH 登录账户在服务器上的 UID 授权，笔记本登录名可以与服务器不同。会话从 `/home/<服务器登录名>` 开始。
 
 ```text
 pwd
@@ -23,6 +23,22 @@ exit
 `cd` 在 shell 内切换目录，无参数回自己的虚拟家目录。共享站点的 `ls /home` 按登录名排序，列出已绑定且仍有访问资格的成员。其他成员的目录名可见，进入、列举和读写该目录均返回 `denied`。个人 profile 的 `/home` 只列出该 profile 的逻辑家目录。站点成员可浏览和下载 `/public`，发布和清理公共数据由站点管理员操作。
 
 对象名中的 `/` 形成可浏览的前缀。`put` 可以直接写入新的子路径。`ls PATH` 列出这个前缀的一级子项，单个文件的信息用 `stat PATH`。`ls --limit 100` 控制每页的条数，后续使用输出中的 `--cursor` 和同一目录继续。交互进程缓存同一页 4 秒。`ls --refresh` 强制重读。普通浏览直接查询 OBS，不维护一份要随每次写入更新的全站文件清单。
+
+## 查看 OBS 目录大小
+
+在 `bucketport shell` 中运行 `du` 或 `du .` 查看当前目录的合计。要找出哪个子目录最大，可执行以下命令。
+
+```text
+du --max-depth 1 /public/datasets
+```
+
+每行列出大小、对象数和目录。一级子目录按字节数从大到小排列，同大小按路径排序。直属文件计入最后一行合计。普通零字节文件和真实的目录标记各算一个对象。刚分配的空家目录显示 0 字节、0 个对象。一个 tar 相当于一个对象，冷归档的分片、清单和仍保留的代按其实际 OBS 对象计入。在归档文件清单视图可输入 `view shards` 返回实际对象视图，再运行 `du`。
+
+站点按登录身份统计。共享站点的 `du /home` 统计本人家目录，`du /` 合计本人家目录与公共目录，个人别名的根只含该别名的家目录。无访问权的路径返回 `denied`。对子目录的统计以该路径加斜杠为前缀；单个文件可用 `stat` 查询。
+
+`du` 依次列举当前对象，每页最多 1,000 项，正文读取量为 0。耗时和 LIST 请求数主要取决于对象数量。选择一级分组时，客户端会保留每个一级子目录的小计供排序。终端显示已扫描对象数，按 Ctrl+C 可中断。若这次中断也关闭了 SSH，交互 shell 会重连同一站点并保留当前目录。扫描期间发生写入时，结果反映各页遍历所见。历史对象版本、未完成的分段上传和云存储账单有各自的统计口径。
+
+脚本可执行 `bucketport --host obs-site du /public/datasets --json`，获取精确字节数。站点随每页 LIST 汇总，客户机经 SSH 收到小计、请求的一级分组及续页标识。个人别名可用 `bucketport --profile east du --max-depth 1 .` 直接统计该区域。
 
 ## 在只有浏览器的机器上下载
 
@@ -50,6 +66,8 @@ link exports/example.tar
 目标与源目录属于同一个站点或个人别名。选一个在源目录外、自己有写权限的文件名。成品是单个未压缩的 POSIX tar，成员从源目录的下一层开始，保留原始相对路径、文件内容、OBS 修改时间和空目录标记。下载后可用 `tar -tf example.tar` 浏览，用 `tar -xf example.tar` 解包。源目录中的对象保留。分享结束后用 `rm exports/example.tar` 回收这份副本。
 
 打包进程只使用内存和 OBS 空间。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site pack ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system pack /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east pack data exports/data.tar`。
+
+每条 `pack` 复用一块上传缓冲，源文件按最多 8 MiB 的区间直接读进这块内存。分段通常为 8 MiB，随成品大小按需增加，上限为 64 MiB。例如 200 GiB 的 tar 使用 24 MiB 分段。进程总内存还包括 Go 运行时、网络连接、分页清单和分段收据。Linux ARM64 上打包 256 MiB 单文件时，实测打包进程峰值约 50 MiB。[实测记录](ACCEPTANCE.md#v080-目录容量与打包内存)
 
 终端显示文件数、字节和速度。重复原命令可在能访问同一空间的另一台机器继续，已核验的分段直接复用。对同一份未变的成品再次运行会返回原回执。其他同名文件会阻止发布。要放弃任务并回收已上传的分段，在原命令加 `--abort`。取消与最终发布同时发生时，以 OBS 已完成的操作为准，回执会显示成品或取消状态。打包记录在本人 OBS 家目录的 `.bucketport-packs/`，完成或取消后只保留小型任务与结果回执。
 

@@ -258,15 +258,9 @@ func (c *Cloud) list(prefix, marker string, limit int) (Page, error) {
 }
 
 func (c *Cloud) listKeys(prefix, marker string, limit int, delimiter string) (Page, error) {
-	if marker != "" && !strings.HasPrefix(marker, prefix) {
-		return Page{}, fail("invalid page marker")
-	}
-	if limit < 1 || limit > 1000 {
-		limit = 500
-	}
-	o, e := c.api.ListObjects(&obs.ListObjectsInput{Bucket: c.profile.Bucket, Marker: marker, ListObjsInput: obs.ListObjsInput{Prefix: prefix, Delimiter: delimiter, MaxKeys: limit}})
+	o, e := c.listObjects(marker, obs.ListObjsInput{Prefix: prefix, Delimiter: delimiter, MaxKeys: limit})
 	if e != nil {
-		return Page{}, cloudErr(e)
+		return Page{}, e
 	}
 	p := Page{Entries: []Info{}}
 	for _, k := range o.CommonPrefixes {
@@ -289,12 +283,26 @@ func (c *Cloud) listKeys(prefix, marker string, limit int, delimiter string) (Pa
 		p.Entries = append(p.Entries, Info{Key: strings.TrimPrefix(v.Key, prefix), Size: v.Size, ETag: strings.Trim(v.ETag, "\""), Modified: v.LastModified.UTC().Format(time.RFC3339)})
 	}
 	if o.IsTruncated {
-		if o.NextMarker == "" || o.NextMarker <= marker {
-			return p, fail("invalid OBS continuation")
-		}
 		p.Next = o.NextMarker
 	}
 	return p, nil
+}
+
+func (c *Cloud) listObjects(marker string, opts obs.ListObjsInput) (*obs.ListObjectsOutput, error) {
+	if marker != "" && !strings.HasPrefix(marker, opts.Prefix) {
+		return nil, fail("invalid page marker")
+	}
+	if opts.MaxKeys < 1 || opts.MaxKeys > 1000 {
+		opts.MaxKeys = 500
+	}
+	o, e := c.api.ListObjects(&obs.ListObjectsInput{Bucket: c.profile.Bucket, Marker: marker, ListObjsInput: opts})
+	if e != nil {
+		return nil, cloudErr(e)
+	}
+	if o.IsTruncated && (o.NextMarker <= marker || !strings.HasPrefix(o.NextMarker, opts.Prefix)) {
+		return nil, fail("invalid OBS continuation")
+	}
+	return o, nil
 }
 func (c *Cloud) available(key string, overwrite bool) error {
 	if overwrite {

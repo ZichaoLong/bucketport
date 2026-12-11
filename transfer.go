@@ -328,8 +328,19 @@ func (c *Client) abortPut(local, p string) error {
 	}
 	return os.Remove(file)
 }
-func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error {
-	return c.readIdentifiedRange(p, i, from, to, w, nil)
+
+// Retry a single range in place. A partial response is overwritten before
+// the caller can hash, publish or advance past this block.
+func (c *Client) readBlockInto(p string, i Info, from int64, dst []byte, actual *checksumReceipt) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		out := sliceWriter(dst)
+		err = c.readIdentifiedRange(p, i, from, from+int64(len(dst))-1, &out, actual)
+		if err == nil || !retryData(err) {
+			return err
+		}
+	}
+	return err
 }
 
 func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writer, actual *checksumReceipt) error {
@@ -520,28 +531,19 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 		}
 	}
 	c.activity.credited(cp.Size)
-	buf := make([]byte, 0, min(block, i.Size))
+	buf := make([]byte, min(block, i.Size))
 	for start := cp.Size; start < i.Size; start += block {
-		end := min(start+block, i.Size) - 1
-		var er error
-		for attempt := 0; attempt < 3; attempt++ {
-			out := sliceWriter{buf[:0]}
-			er = c.readRange(p, i, start, end, &out)
-			buf = out.data
-			if er == nil || !retryData(er) {
-				break
-			}
+		chunk := buf[:min(block, i.Size-start)]
+		if e = c.readBlockInto(p, i, start, chunk, nil); e != nil {
+			return result, e
 		}
-		if er != nil {
-			return result, er
-		}
-		if _, e = io.MultiWriter(f, sha).Write(buf); e != nil {
+		if _, e = io.MultiWriter(f, sha).Write(chunk); e != nil {
 			return result, e
 		}
 		if e = f.Sync(); e != nil {
 			return result, e
 		}
-		cp.Size = end + 1
+		cp.Size = start + int64(len(chunk))
 		cp.PrefixSHA = hex.EncodeToString(sha.Sum(nil))
 		if e = saveDownloadAt(dir, side, cp); e != nil {
 			return result, e
@@ -581,6 +583,13 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	return result, finishDownload(dir, side, journal)
 }
 
-type sliceWriter struct{ data []byte }
+type sliceWriter []byte
 
-func (w *sliceWriter) Write(p []byte) (int, error) { w.data = append(w.data, p...); return len(p), nil }
+func (w *sliceWriter) Write(p []byte) (int, error) {
+	n := copy(*w, p)
+	*w = (*w)[n:]
+	if n != len(p) {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
+}

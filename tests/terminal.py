@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,7 +39,14 @@ with tempfile.TemporaryDirectory() as work:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"lab:/home/alice> ")
-                assert "上传下载目录需加 -r 参数".encode() in welcome
+                for hint in ("du [目录]", "pack dir dir.tar", "link dir.tar", "put -r ./dir dir", "get -r dir ./dir"):
+                    assert hint.encode() in welcome, hint
+                os.write(master, b"help du\r")
+                assert b"du --max-depth 1 ." in until(master, b"lab:/home/alice> ")
+                os.write(master, b"help pack\r")
+                assert b"exports/example.tar" in until(master, b"lab:/home/alice> ")
+                os.write(master, b"help link\r")
+                assert b"link /public/datasets/sample.tar" in until(master, b"lab:/home/alice> ")
                 os.write(master, b"help put\r")
                 detail = until(master, b"lab:/home/alice> ")
                 assert b"  put -r ./runs runs" in detail and b"bucketport put" not in detail
@@ -76,4 +84,46 @@ with tempfile.TemporaryDirectory() as work:
     finally:
         os.close(slave)
         os.close(master)
-print("Tab, virtual directories, exit, quit, Ctrl+D, terminal restoration and piped JSON passed.")
+    # A foreground Ctrl+C also reaches the SSH process. Make the interrupted
+    # LIST deterministic and require a working control connection afterwards.
+    ssh = Path(work, "ssh")
+    ssh.write_text("""#!/usr/bin/env python3
+import json, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["op"] == "hello":
+        answer = {"hello": {"protocol": 2, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
+    elif req["op"] == "du":
+        time.sleep(8)
+        answer = {"usage": {"bytes": 1, "objects": 1}}
+    else:
+        answer = {"page": {"entries": [{"name": "public", "directory": True}]}}
+    print(json.dumps(dict(answer, seq=req["seq"])), flush=True)
+""")
+    ssh.chmod(0o700)
+    pid, master = pty.fork()
+    if pid == 0:
+        os.execve(binary, [binary, "--host", "fixture", "shell"], dict(env, PATH=work+os.pathsep+env["PATH"]))
+    try:
+        prompt = b"fixture:/home/alice> "
+        until(master, prompt)
+        os.write(master, b"du\r")
+        until(master, "正在统计 OBS 目录".encode())
+        os.write(master, b"\x03")
+        assert "中断".encode() in until(master, prompt)
+        os.write(master, b"ls / --json\r")
+        assert b'"entries":[' in until(master, prompt)
+        os.write(master, b"exit\r")
+        _, status = os.waitpid(pid, 0)
+        pid = 0
+        assert os.waitstatus_to_exitcode(status) == 0
+    finally:
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+        os.close(master)
+print("Shell help, Tab, Ctrl+C recovery, clean exits, terminal restoration and piped JSON passed.")

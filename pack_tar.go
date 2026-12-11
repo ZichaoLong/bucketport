@@ -301,7 +301,7 @@ func (w *packParts) feed(n int64, act *activity, fill func([]byte, int64) error)
 		return fail("tar exceeds sealed size")
 	}
 	for off := int64(0); off < n; {
-		count := min(n-off, w.length()-w.used)
+		count := min(n-off, w.length()-w.used, block)
 		if w.reuse {
 			act.credited(count)
 		} else {
@@ -351,7 +351,7 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 		err := w.literal(header)
 		if err == nil {
 			err = w.feed(i.Size, reader.activity, func(out []byte, off int64) error {
-				err := reader.readIntervalIdentity(remote, i, off, off+int64(len(out)), bytes.NewBuffer(out[:0]), &checksumReceipt{})
+				err := reader.readBlockInto(remote, i, off, out, &checksumReceipt{})
 				if err != nil {
 					return packSourceError(remote, err)
 				}

@@ -1,0 +1,299 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/signal"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
+	"golang.org/x/term"
+)
+
+type duCount struct {
+	Bytes   int64 `json:"bytes"`
+	Objects int64 `json:"objects"`
+}
+
+func (n *duCount) add(v duCount) error {
+	if v.Bytes < 0 || v.Objects < 0 || n.Bytes > math.MaxInt64-v.Bytes || n.Objects > math.MaxInt64-v.Objects {
+		return fail("invalid or overflowing OBS directory totals")
+	}
+	n.Bytes += v.Bytes
+	n.Objects += v.Objects
+	return nil
+}
+
+type duGroups map[string]duCount
+
+func (g duGroups) add(name string, v duCount) error {
+	n := g[name]
+	if err := n.add(v); err != nil {
+		return err
+	}
+	g[name] = n
+	return nil
+}
+
+type duPage struct {
+	duCount
+	Groups duGroups `json:"groups,omitempty"`
+	Next   string   `json:"next,omitempty"`
+}
+
+// OBS uses an object key as its marker. Seal it so a summary response does
+// not disclose that individual name or require a per-scan table on the site.
+var duCursorCipher = sync.OnceValues(func() (cipher.AEAD, error) {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+})
+
+func (b *Backend) usagePage(prefix string, r Request) (*duPage, error) {
+	if r.MaxDepth != 0 && r.MaxDepth != 1 {
+		return nil, fail("max-depth must be 0 or 1")
+	}
+	aead, err := duCursorCipher()
+	if err != nil {
+		return nil, err
+	}
+	scope := []byte(digestID(b.hello().Realm, prefix, fmt.Sprint(r.MaxDepth)))
+	marker := ""
+	if r.Marker != "" {
+		if len(r.Marker) > 2048 {
+			return nil, fail("invalid du cursor")
+		}
+		sealed, e := base64.RawURLEncoding.DecodeString(r.Marker)
+		if e != nil {
+			return nil, fail("invalid du cursor")
+		}
+		plain, e := aead.Open(nil, nil, sealed, scope)
+		if e != nil {
+			return nil, fail("invalid du cursor")
+		}
+		marker = string(plain)
+	}
+	out, err := b.cloud.listObjects(marker, obs.ListObjsInput{Prefix: prefix, MaxKeys: 1000, EncodingType: "url"})
+	if err != nil {
+		return nil, err
+	}
+	page := &duPage{}
+	if r.MaxDepth == 1 {
+		page.Groups = duGroups{}
+	}
+	if len(out.CommonPrefixes) != 0 {
+		return nil, fail("OBS returned a grouped listing for a recursive scan")
+	}
+	for _, obj := range out.Contents {
+		rel, ok := strings.CutPrefix(obj.Key, prefix)
+		if !ok {
+			return nil, fail("unexpected OBS key outside requested directory")
+		}
+		v := duCount{Bytes: obj.Size, Objects: 1}
+		if err := page.duCount.add(v); err != nil {
+			return nil, err
+		}
+		if r.MaxDepth == 1 {
+			if name, _, group := strings.Cut(rel, "/"); group {
+				if err := page.Groups.add(name, v); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if out.IsTruncated {
+		token := aead.Seal(nil, nil, []byte(out.NextMarker), scope)
+		page.Next = base64.RawURLEncoding.EncodeToString(token)
+	}
+	return page, nil
+}
+
+type duRow struct {
+	Path string `json:"path"`
+	duCount
+}
+type duReport struct {
+	duRow
+	Directories []duRow `json:"directories,omitempty"`
+}
+
+func scanUsage(ctx context.Context, session Session, h Hello, p string, depth int, scanned *atomic.Int64) (duReport, error) {
+	total := duReport{duRow: duRow{Path: p}}
+	groups := duGroups{}
+	roots := []string{p}
+	if p == "/" || p == "/home" {
+		roots = []string{h.Home}
+		if p == "/" && h.Site {
+			roots = append(roots, "/public")
+		}
+	}
+	for _, root := range roots {
+		// At a synthetic root, the entire authorized prefix is a single
+		// child group. Asking OBS for its own children would reveal too much.
+		req := Request{Op: "du", Path: root, MaxDepth: depth}
+		virtualGroup := ""
+		if root != p {
+			req.MaxDepth = 0
+			base := strings.TrimSuffix(p, "/") + "/"
+			child, _, _ := strings.Cut(strings.TrimPrefix(root, base), "/")
+			virtualGroup = base + child
+		}
+		for {
+			if err := ctx.Err(); err != nil {
+				return duReport{}, err
+			}
+			a, err := session.Call(req)
+			if err != nil {
+				return duReport{}, err
+			}
+			page := a.Usage
+			if page == nil {
+				return duReport{}, fail("missing directory usage response")
+			}
+			if err = total.duCount.add(page.duCount); err != nil {
+				return duReport{}, err
+			}
+			scanned.Store(total.Objects)
+			if virtualGroup != "" && depth == 1 {
+				if err = groups.add(virtualGroup, page.duCount); err != nil {
+					return duReport{}, err
+				}
+			} else {
+				for name, v := range page.Groups {
+					if req.MaxDepth != 1 || strings.Contains(name, "/") {
+						return duReport{}, fail("invalid directory group")
+					}
+					// Preserve the literal OBS prefix, including unusual components such as "..".
+					group := root + "/" + name
+					if name == "" {
+						group += "/"
+					}
+					if err = groups.add(group, v); err != nil {
+						return duReport{}, err
+					}
+				}
+			}
+			if page.Next == "" {
+				break
+			}
+			if page.Next == req.Marker {
+				return duReport{}, fail("repeated du cursor")
+			}
+			req.Marker = page.Next
+		}
+	}
+	if total.Objects == 0 && p != "/" && p != "/home" && p != h.Home && !(h.Site && p == "/public") {
+		return duReport{}, fault("not_found", "没有找到该 OBS 目录。查看单个文件请使用 stat")
+	}
+	for name, v := range groups {
+		total.Directories = append(total.Directories, duRow{Path: name, duCount: v})
+	}
+	sort.Slice(total.Directories, func(i, j int) bool {
+		a, b := total.Directories[i], total.Directories[j]
+		if a.Bytes != b.Bytes {
+			return a.Bytes > b.Bytes
+		}
+		return a.Path < b.Path
+	})
+	return total, nil
+}
+
+func (c *Client) du(args []string, o options) (any, error) {
+	if len(args) > 1 {
+		return nil, fail("usage: du [REMOTE_DIR] [--max-depth 0|1]")
+	}
+	depth, err := intOpt(o, "max-depth", 0, 0, 1)
+	if err != nil {
+		return nil, err
+	}
+	p := c.cwd
+	if len(args) == 1 {
+		p, err = c.path(args[0])
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !c.h.DirectoryUsage {
+		return nil, fault("upgrade_required", "请升级提供此入口的 Bucketport 服务以使用 du")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	type result struct {
+		report duReport
+		err    error
+	}
+	done := make(chan result, 1)
+	var scanned atomic.Int64
+	go func(s Session, h Hello) {
+		report, e := scanUsage(ctx, s, h, p, depth, &scanned)
+		done <- result{report, e}
+	}(c.s, c.h)
+	var ticks <-chan time.Time
+	if !o.b["json"] && term.IsTerminal(int(os.Stderr.Fd())) {
+		fmt.Fprint(os.Stderr, "正在统计 OBS 目录，已扫描 0 个对象")
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		defer fmt.Fprint(os.Stderr, "\r\x1b[2K")
+		ticks = ticker.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fault("interrupted", "已中断 OBS 目录统计")
+		case v := <-done:
+			if ctx.Err() == nil {
+				return v.report, v.err
+			}
+			return nil, fault("interrupted", "已中断 OBS 目录统计")
+		case <-ticks:
+			fmt.Fprintf(os.Stderr, "\r\x1b[2K正在统计 OBS 目录，已扫描 %d 个对象", scanned.Load())
+		}
+	}
+}
+
+func (r duReport) print(w io.Writer) error {
+	row := func(label string, v duRow) error {
+		units := [...]string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+		n := float64(v.Bytes)
+		i := 0
+		for n >= 1024 && i < len(units)-1 {
+			n /= 1024
+			i++
+		}
+		size := fmt.Sprintf("%d B", v.Bytes)
+		if i > 0 {
+			size = fmt.Sprintf("%.2f %s", n, units[i])
+		}
+		name := v.Path
+		if strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			name = strconv.QuoteToGraphic(name)
+		}
+		_, err := fmt.Fprintf(w, "%s  %s  %d 个对象  %s\n", label, size, v.Objects, name)
+		return err
+	}
+	for _, v := range r.Directories {
+		if err := row("目录", v); err != nil {
+			return err
+		}
+	}
+	return row("合计", r.duRow)
+}

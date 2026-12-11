@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "status pwd ls stat checksum get link pack put cp mv rm archive restore verify retire abort-put archive-abort"
+const fileCommands = "status pwd ls du stat checksum get link pack put cp mv rm archive restore verify retire abort-put archive-abort"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site"
 
@@ -298,6 +298,8 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case value == "credentials-file" || value == "file":
 		local = true
 		items = localEntries(word, false)
+	case value == "max-depth" && cmd == "du":
+		choices = "0 1"
 	case value != "":
 		return nil, false
 	case flags && strings.HasPrefix(word, "-"):
@@ -384,9 +386,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			if c != nil && (len(pos) == 1 || len(pos) == 2) {
 				items = c.remoteEntries(word, len(pos) == 1)
 			}
-		case "cd", "ls", "stat", "checksum", "link", "rm", "cp", "mv", "verify", "retire":
+		case "cd", "ls", "du", "stat", "checksum", "link", "rm", "cp", "mv", "verify", "retire":
 			if c != nil && (len(pos) == 1 || len(pos) == 2 && (cmd == "cp" || cmd == "mv")) {
-				items = c.remoteEntries(word, cmd == "cd")
+				items = c.remoteEntries(word, cmd == "cd" || cmd == "du")
 			}
 		}
 	}

@@ -21,6 +21,7 @@ import (
 )
 
 type Request struct {
+	MaxDepth  int     `json:"max_depth,omitempty"`
 	PackID    string  `json:"pack_id,omitempty"`
 	Seq       uint64  `json:"seq,omitempty"`
 	V         int     `json:"v"`
@@ -40,15 +41,17 @@ type Request struct {
 	Expected  *Info   `json:"expected,omitempty"`
 }
 type Hello struct {
-	Pack          bool   `json:"pack,omitempty"`
-	Home          string `json:"home"`
-	Realm         string `json:"realm"`
-	Admin         bool   `json:"admin"`
-	Site          bool   `json:"site"`
-	Version       int    `json:"protocol"`
-	DownloadLinks bool   `json:"download_links,omitempty"`
+	DirectoryUsage bool   `json:"directory_usage,omitempty"`
+	Pack           bool   `json:"pack,omitempty"`
+	Home           string `json:"home"`
+	Realm          string `json:"realm"`
+	Admin          bool   `json:"admin"`
+	Site           bool   `json:"site"`
+	Version        int    `json:"protocol"`
+	DownloadLinks  bool   `json:"download_links,omitempty"`
 }
 type Answer struct {
+	Usage    *duPage       `json:"usage,omitempty"`
 	Seq      uint64        `json:"seq,omitempty"`
 	Location *placement    `json:"location,omitempty"`
 	Hello    *Hello        `json:"hello,omitempty"`
@@ -76,7 +79,7 @@ func (b *Backend) home() string { return "/home/" + b.name }
 func (b *Backend) hello() Hello {
 	return Hello{
 		Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
-		Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true,
+		Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true, DirectoryUsage: true,
 	}
 }
 func absolute(cwd, p string) (string, error) {
@@ -189,7 +192,7 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 	}
 	c := b.cloud
 	write := slices.Contains([]string{"put", "start", "part", "parts", "finish", "pack-finish", "abort", "delete", "locate-write"}, r.Op)
-	key, e := b.resolve(r.Path, write, r.Op == "ls" || r.Op == "pack-list" || r.Op == "locate-dir")
+	key, e := b.resolve(r.Path, write, r.Op == "ls" || r.Op == "pack-list" || r.Op == "du" || r.Op == "locate-dir")
 	if e != nil {
 		return a, e
 	}
@@ -198,6 +201,8 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
 	}
 	switch r.Op {
+	case "du":
+		a.Usage, e = b.usagePage(key, r)
 	case "locate", "locate-write", "locate-dir":
 		a.Location = &placement{c.profile.Region, c.profile.Bucket, key}
 	case "ls", "pack-list":

@@ -254,21 +254,16 @@ func (c *Client) readInterval(p string, obj Info, from, until int64, w io.Writer
 	return c.readIntervalIdentity(p, obj, from, until, w, nil)
 }
 func (c *Client) readIntervalIdentity(p string, obj Info, from, until int64, w io.Writer, actual *checksumReceipt) error {
-	var b sliceWriter
+	if from >= until {
+		return nil
+	}
+	buf := make([]byte, min(block, until-from))
 	for off := from; off < until; off += block {
-		end := min(off+block, until) - 1
-		var e error
-		for k := 0; k < 3; k++ {
-			b.data = b.data[:0]
-			e = c.readIdentifiedRange(p, obj, off, end, &b, actual)
-			if e == nil || !retryData(e) {
-				break
-			}
-		}
-		if e != nil {
+		chunk := buf[:min(block, until-off)]
+		if e := c.readBlockInto(p, obj, off, chunk, actual); e != nil {
 			return e
 		}
-		if _, e = w.Write(b.data); e != nil {
+		if _, e := w.Write(chunk); e != nil {
 			return e
 		}
 	}

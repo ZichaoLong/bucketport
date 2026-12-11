@@ -7,6 +7,7 @@ bucketport --version --json
 bucketport --profile system status --json
 bucketport --host obs-site pwd --json
 bucketport --host obs-site ls /public/datasets --limit 100 --json
+bucketport --host obs-site du /public/datasets --max-depth 1 --json
 bucketport --host obs-site stat /public/datasets/v1.tar --json
 bucketport --host obs-site get /public/datasets/v1.tar ./v1.tar --json
 bucketport --profile east put ./output.bin runs/output.bin --json
@@ -16,6 +17,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | --- | --- |
 | `version`、`pwd`、shell 内的 `cd` | JSON 字符串 |
 | `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。仍有下一页时含 `next` 字符串 |
+| `du [REMOTE_DIR] [--max-depth 0或1]` | `path` 为虚拟绝对路径，`bytes`、`objects` 为总字节数、对象数。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
@@ -59,6 +61,8 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":2` 与 `"op"`。握手 `{"v":2,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
+
+支持目录容量的服务在 `hello` 中返回 `directory_usage: true`。`du` 控制请求指定已授权的实际虚拟目录、`max_depth`（0 或 1）和可选的 `marker`。每次处理一页最多 1,000 项的 OBS LIST。`usage` 响应含本页的 `bytes`、`objects`、可选的一级目录 `groups` 和用于下一页的私有标识 `next`。标识绑定身份、前缀和分组深度，客户端只在本次统计中使用。虚拟根按身份展开到家目录与可读公共目录。扫描成功时才输出最终 JSON；中断或列举失败时可重新运行命令。
 
 支持浏览器链接的服务在 `hello` 中返回 `download_links: true`。`link` 按普通用户的读取权限解析对象，控制响应的 `link` 字段包含上述 URL 和有效期。客户端检查对应能力，没有该能力时返回 `upgrade_required`。
 

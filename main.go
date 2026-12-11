@@ -21,7 +21,7 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | pack | link | checksum | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | pack | link | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
@@ -299,6 +299,8 @@ func emit(v any, machine bool) error {
 		case string:
 			fmt.Println(r)
 			return nil
+		case duReport:
+			return r.print(os.Stdout)
 		case packReceipt:
 			if r.Aborted {
 				fmt.Fprintln(os.Stdout, "已取消打包并回收未完成的分段。")
@@ -379,6 +381,8 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	}
 	ow := o.b["overwrite"]
 	switch op {
+	case "du":
+		return c.du(a, o)
 	case "pack":
 		if err := need(a, 2, "pack REMOTE_DIR REMOTE.tar [--abort]"); err != nil {
 			return nil, err
@@ -593,9 +597,35 @@ func (c *Client) shell() error {
 				return e
 			}
 			fmt.Fprintln(os.Stderr, e)
+			if isCode(e, "interrupted") && c.target.Host != "" {
+				if err := c.resumeSSHAfterInterrupt(); err != nil {
+					return err
+				}
+			}
 		}
 	}
 }
+
+// A terminal interrupt can reach OpenSSH as well as bucketport. Reuse a
+// surviving bridge, or resume the shell at the same site and directory.
+func (c *Client) resumeSSHAfterInterrupt() error {
+	if _, err := c.s.Call(Request{Op: "hello"}); err == nil {
+		return nil
+	}
+	next, err := openClient(c.target)
+	if err != nil {
+		return err
+	}
+	if next.h.Realm != c.h.Realm || next.h.Home != c.h.Home {
+		next.s.Close()
+		return fail("SSH 重连后站点或家目录已更改，请重新进入 shell")
+	}
+	c.s.Close()
+	c.s, c.h = next.s, next.h
+	clear(c.pages)
+	return nil
+}
+
 func readTerminalLine(t *term.Terminal) (line string, err error) {
 	fd := int(os.Stdin.Fd())
 	state, e := term.MakeRaw(fd)
