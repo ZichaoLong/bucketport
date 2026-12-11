@@ -37,7 +37,7 @@ bucketport --host obs-site rm --recursive archived/weights
 
 每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host obs-site shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
 
-进入 `shell` 后，提示符显示本次会话的入口与当前目录，输入 `status` 可查看当前身份和并发。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。
+进入交互终端后，首屏列出常用命令。在里面输入 `help put` 或 `help get`，可看到能直接输入的示例。提示符显示本次会话的入口与当前目录，输入 `status` 可查看当前身份和并发。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。
 
 站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
 

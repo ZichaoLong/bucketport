@@ -37,7 +37,11 @@ with tempfile.TemporaryDirectory() as work:
         try:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
-                until(master, b"lab:/home/alice> ")
+                welcome = until(master, b"lab:/home/alice> ")
+                assert "上传下载目录需加 -r 参数".encode() in welcome
+                os.write(master, b"help put\r")
+                detail = until(master, b"lab:/home/alice> ")
+                assert b"  put -r ./runs runs" in detail and b"bucketport put" not in detail
                 os.write(master, b"pw\t\r")
                 until(master, b"/home/alice\r\n")
                 os.write(master, b"cd /ho\t\r")

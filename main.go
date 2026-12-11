@@ -483,6 +483,9 @@ func (c *Client) shell() error {
 			io.Writer
 		}{transform.NewReader(os.Stdin, encoding.UTF8Validator), os.Stderr}, "")
 		editor.AutoCompleteCallback = c.tabComplete(editor)
+		if _, err := fmt.Fprint(os.Stderr, shellHelp); err != nil {
+			return err
+		}
 	}
 	for {
 		var line string
@@ -518,7 +521,7 @@ func (c *Client) shell() error {
 				e = fail("select --host or --profile when starting the shell")
 			}
 			if e == nil && (o.b["help"] || len(a) > 0 && a[0] == "help") {
-				e = printHelp(os.Stdout, a)
+				e = printHelp(os.Stdout, a, true)
 				if e == nil {
 					continue
 				}
@@ -586,7 +589,7 @@ func run(a []string) (err error) {
 		return emit(version, o.b["json"])
 	}
 	if o.b["help"] || len(args) == 0 || args[0] == "help" {
-		return printHelp(os.Stdout, args)
+		return printHelp(os.Stdout, args, false)
 	}
 	cmd := args[0]
 	if e = validateFlags(args, o, true); e != nil {

@@ -90,12 +90,19 @@ var flagHints = map[string]string{
 	"admins": "逗号分隔的管理员登录名", "members": "允许连接的登录名", "system": "Linux 系统范围", "user": "当前用户范围",
 }
 
-func printHelp(w io.Writer, a []string) error {
+const shellHelp = "ls 列目录   cd 切换目录   mv 移动或改名   help put 看示例   exit 退出\n" +
+	"put 本地路径 OBS路径（上传）   get OBS路径 本地路径（下载）   上传下载目录需加 -r 参数\n"
+
+func printHelp(w io.Writer, a []string, inShell bool) error {
 	if len(a) > 0 && a[0] == "help" {
 		a = a[1:]
 	}
 	if len(a) == 0 {
-		_, e := fmt.Fprint(w, usage)
+		message := usage
+		if inShell {
+			message = shellHelp + "更多命令   " + fileCommands + " view   输入 help 命令名查看用法\n"
+		}
+		_, e := fmt.Fprint(w, message)
 		return e
 	}
 	key := docKey(a)
@@ -103,7 +110,20 @@ func printHelp(w io.Writer, a []string) error {
 	if !ok {
 		return fail("unknown command %q", key)
 	}
-	fmt.Fprintf(w, "bucketport %s\n%s\n", d.usage, d.description)
+	prefix := "bucketport "
+	example := d.example
+	inside := inShell && (shellOnly(key) || key == "help" || (key != "shell" && sessionCommand(key)))
+	if inside {
+		prefix = ""
+		if key == "status" {
+			example = "status"
+		} else if key == "help" {
+			example = "help put"
+		}
+	} else if inShell {
+		fmt.Fprintln(w, "在系统终端中执行下列命令。")
+	}
+	fmt.Fprintf(w, "%s%s\n%s\n", prefix, d.usage, d.description)
 	var children []string
 	for k := range commands {
 		if strings.HasPrefix(k, key+" ") {
@@ -114,11 +134,11 @@ func printHelp(w io.Writer, a []string) error {
 		slices.Sort(children)
 		fmt.Fprintln(w, strings.Join(children, "  "))
 	}
-	if shellOnly(key) {
+	if shellOnly(key) && !inside {
 		fmt.Fprintf(w, "  在 bucketport shell 内执行 %s\n", d.example)
 		return nil
 	}
-	if sessionCommand(key) {
+	if !inside && sessionCommand(key) {
 		fmt.Fprintln(w, "  在启动命令或 shell 时选用 --host SSH_ALIAS 或 --profile ALIAS。")
 	} else if personalService(key) {
 		fmt.Fprintln(w, "  --user 可配合 --profile ALIAS 选择个人服务管理的空间。")
@@ -129,7 +149,7 @@ func printHelp(w io.Writer, a []string) error {
 		}
 		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "  bucketport %s\n", d.example)
+	fmt.Fprintf(w, "  %s%s\n", prefix, example)
 	return nil
 }
 func shellOnly(key string) bool {
