@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"golang.org/x/sys/windows"
 	"os"
+	"path/filepath"
 	"unsafe"
 )
 
@@ -26,6 +28,43 @@ func fileIdentity(f *os.File, info os.FileInfo) (fileMark, error) {
 	}
 	return fileMark{info.Size(), info.ModTime().UnixNano(), basic.Change, uint64(id.VolumeSerialNumber), uint64(id.FileIndexHigh)<<32 | uint64(id.FileIndexLow)}, nil
 }
+func checkpointLease(dir string, exclusive bool) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".checkpoint-gate"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if exclusive {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+	if err = windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &windows.Overlapped{}); err != nil {
+		f.Close()
+		return nil, busyCheckpoint(dir, err)
+	}
+	return func() { f.Close() }, nil
+}
+
+// Use an exclusive Windows share while purging. Delete-on-close retires the
+// gate before another transfer can acquire it. A preview never creates a file.
+func checkpointPurgeLease(dir string, dry bool) (func(), error) {
+	path, err := windows.UTF16PtrFromString(filepath.Join(dir, ".checkpoint-gate"))
+	if err != nil {
+		return nil, err
+	}
+	access, creation, flags := uint32(windows.GENERIC_READ|windows.DELETE), uint32(windows.OPEN_ALWAYS), uint32(windows.FILE_FLAG_DELETE_ON_CLOSE)
+	if dry {
+		access, creation, flags = windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL
+	}
+	h, err := windows.CreateFile(path, access, 0, nil, creation, flags, 0)
+	if dry && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, busyCheckpoint(dir, err)
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}
+
 func lockFile(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &windows.Overlapped{})
 }

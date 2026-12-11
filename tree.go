@@ -362,6 +362,7 @@ func (c *Client) endpoint(input string) (*Client, string, func(), error) {
 	if e != nil {
 		return nil, "", nil, e
 	}
+	other.checkpoints = c.checkpoints
 	return other, p, func() { other.s.Close() }, nil
 }
 func physical(c *Client, p string, write bool) (placement, error) {

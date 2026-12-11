@@ -302,7 +302,7 @@ func (c *Client) restoreFrom(m manifest, p, local string, o options, strip, rena
 						if _, er := io.CopyN(io.Discard, r, f.Offset-cursor); er != nil {
 							return er
 						}
-						if er := writeMember(plan.root, f.dest, f.archiveMember, io.LimitReader(r, f.Size), o.b["overwrite"]); er != nil {
+						if er := writeMember(plan.root, f.dest, f.archiveMember, io.LimitReader(r, f.Size), o.b["overwrite"], c.checkpointBase()); er != nil {
 							return er
 						}
 						mark()
@@ -320,7 +320,7 @@ func (c *Client) restoreFrom(m manifest, p, local string, o options, strip, rena
 				expected[f.Name] = f.archiveMember
 			}
 			err = pipeRead(func(w io.Writer) error { return c.readObject(key, obj, w) }, func(r io.Reader) error {
-				_, er := extractMembers(r, plan.root, s.SHA, expected, o.b["overwrite"], mark)
+				_, er := extractMembers(r, plan.root, s.SHA, expected, o.b["overwrite"], mark, c.checkpointBase())
 				return er
 			})
 		}

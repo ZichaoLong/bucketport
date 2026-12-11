@@ -157,7 +157,10 @@ func (a Info) same(b Info) bool {
 	return a.Size == b.Size && a.ETag == b.ETag && a.Version == b.Version && a.Modified == b.Modified
 }
 func (c *Cloud) head(key string) (Info, error) {
-	o, e := c.api.GetObjectMetadata(&obs.GetObjectMetadataInput{Bucket: c.profile.Bucket, Key: key})
+	return c.headVersion(key, "")
+}
+func (c *Cloud) headVersion(key, version string) (Info, error) {
+	o, e := c.api.GetObjectMetadata(&obs.GetObjectMetadataInput{Bucket: c.profile.Bucket, Key: key, VersionId: version})
 	if e != nil {
 		return Info{}, cloudErr(e)
 	}

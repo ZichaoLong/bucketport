@@ -17,6 +17,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `version`、`pwd`、shell 内的 `cd` | JSON 字符串 |
 | `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。仍有下一页时含 `next` 字符串 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
+| `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
 | `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |

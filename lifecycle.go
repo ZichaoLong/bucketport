@@ -293,35 +293,39 @@ func cleanState(dir string) error {
 		if !stateFile.MatchString(d.Name()) {
 			return nil
 		}
-		if pieces[0] == "downloads" && strings.HasSuffix(p, ".json") {
-			var cp downloadState
-			if e = readJSON(p, &cp); e != nil {
+		return cleanCheckpoint(p, pieces[0])
+	})
+}
+func cleanCheckpoint(p, kind string) error {
+	var e error
+	if kind == "downloads" && strings.HasSuffix(p, ".json") {
+		var cp downloadState
+		if e = readJSON(p, &cp); e != nil {
+			return e
+		}
+		if cp.ObjectID != "" {
+			if e = cleanDownloadLocator(filepath.Base(p), cp); e != nil {
 				return e
 			}
-			if cp.ObjectID != "" {
-				if e = cleanDownloadLocator(d.Name(), cp); e != nil {
-					return e
+		} else if filepath.IsAbs(cp.Partial) && filepath.Base(cp.Partial) == ".bucketport-"+filepath.Base(p)+".part" {
+			st, er := os.Lstat(cp.Partial)
+			if er == nil && st.Mode().IsRegular() {
+				m, err := pathIdentity(cp.Partial)
+				if err != nil {
+					return err
 				}
-			} else if filepath.IsAbs(cp.Partial) && filepath.Base(cp.Partial) == ".bucketport-"+d.Name()+".part" {
-				st, er := os.Lstat(cp.Partial)
-				if er == nil && st.Mode().IsRegular() {
-					m, err := pathIdentity(cp.Partial)
-					if err != nil {
-						return err
+				if m.Device == cp.Device && m.Inode == cp.Inode {
+					if er = safeRemove(cp.Partial); er != nil {
+						return er
 					}
-					if m.Device == cp.Device && m.Inode == cp.Inode {
-						if er = safeRemove(cp.Partial); er != nil {
-							return er
-						}
-					}
-				}
-				if er != nil && !errors.Is(er, os.ErrNotExist) {
-					return er
 				}
 			}
+			if er != nil && !errors.Is(er, os.ErrNotExist) {
+				return er
+			}
 		}
-		return safeRemove(p)
-	})
+	}
+	return safeRemove(p)
 }
 func pruneEmpty(dir string) {
 	if dir == siteState {
@@ -370,6 +374,10 @@ func removalPaths(system, purge bool) []string {
 	return out
 }
 func uninstall(system, purge bool) error {
+	return uninstallWithCleanup(system, purge, nil)
+}
+
+func uninstallWithCleanup(system, purge bool, clean func() error) error {
 	if system && os.Geteuid() != 0 {
 		return rootRequired()
 	}
@@ -404,6 +412,11 @@ func uninstall(system, purge bool) error {
 		u, er := user.Lookup("bucketport")
 		if er == nil && u.Uid != r.UID {
 			return fail("service account identity changed; preserving it")
+		}
+	}
+	if clean != nil {
+		if err := clean(); err != nil {
+			return err
 		}
 	}
 	if present(unit) {

@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "status pwd ls stat get put cp mv rm archive restore verify retire abort-put archive-abort"
+const fileCommands = "status pwd ls stat checksum get put cp mv rm archive restore verify retire abort-put archive-abort"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site"
 
@@ -380,7 +380,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			} else if c != nil && len(pos) == 1 {
 				items = c.remoteEntries(word, cmd == "restore" || recursive)
 			}
-		case "cd", "ls", "stat", "rm", "cp", "mv", "verify", "retire":
+		case "cd", "ls", "stat", "checksum", "rm", "cp", "mv", "verify", "retire":
 			if c != nil && (len(pos) == 1 || len(pos) == 2 && (cmd == "cp" || cmd == "mv")) {
 				items = c.remoteEntries(word, cmd == "cd")
 			}

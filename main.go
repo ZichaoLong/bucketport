@@ -21,7 +21,7 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
@@ -43,7 +43,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards "
+	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -368,6 +368,15 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	}
 	ow := o.b["overwrite"]
 	switch op {
+	case "checksum":
+		if e := need(a, 1, "checksum REMOTE"); e != nil {
+			return nil, e
+		}
+		p, e := c.path(a[0])
+		if e != nil {
+			return nil, e
+		}
+		return c.objectChecksum(p, o)
 	case "pwd":
 		return c.cwd, nil
 	case "cd", "ls", "stat", "rm":
@@ -567,6 +576,9 @@ func clientOnly() error {
 	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")
 }
 func run(a []string) (err error) {
+	if len(a) == 2 && a[0] == "__managed-checkpoint-cleanup" {
+		return managedCheckpointWorker(a[1])
+	}
 	if len(a) > 1 && (a[0] == "__complete" || a[0] == "__complete-bash") && strings.HasPrefix(a[1], "@") {
 		items, local := completeResult(nil, a[2:], a[1][1:])
 		if a[0] == "__complete-bash" {
@@ -639,7 +651,15 @@ func run(a []string) (err error) {
 		if e != nil {
 			return e
 		}
-		if cmd == "install" {
+		if cmd == "purge" {
+			paths, err := purgeCommand(sys, o.b["checkpoints-only"], o.b["dry-run"])
+			if err != nil {
+				return err
+			}
+			if o.b["dry-run"] {
+				return emit(paths, o.b["json"])
+			}
+		} else if cmd == "install" {
 			e = install(sys)
 		} else if o.b["dry-run"] {
 			return emit(removalPaths(sys, cmd == "purge"), o.b["json"])

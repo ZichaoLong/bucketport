@@ -14,6 +14,7 @@ var commands = map[string]commandDoc{
 	"pwd":             {"pwd", "显示当前 OBS 虚拟目录。", "", "pwd"},
 	"cd":              {"cd [REMOTE_DIR]", "切换目录，省略路径返回自己的家目录。", "", "cd /public"},
 	"ls":              {"ls [REMOTE_DIR]", "浏览本身份可见的目录。归档根默认显示实际分片。", "refresh limit cursor shards", "ls /public"},
+	"checksum":        {"checksum REMOTE", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
 	"stat":            {"stat REMOTE", "查看对象大小和身份。", "", "stat runs/log.txt"},
 	"put":             {"put LOCAL REMOTE", "上传单个文件，-r 上传目录。默认保留源文件，--remove-source 在核验后清理。", "recursive overwrite remove-source jobs", "put -r ./runs runs"},
 	"get":             {"get REMOTE LOCAL", "下载单个文件，-r 下载目录。已有不同内容的目标需要显式覆盖。", "recursive overwrite jobs", "get -r runs/exp01 ./exp01"},
@@ -49,7 +50,7 @@ var commands = map[string]commandDoc{
 	"help":            {"help [COMMAND [ACTION]]", "查看命令的说明和示例。", "", "help profile add"},
 	"install":         {"install --user|--system", "安装程序、补全和相应服务文件。", "user system", "install --user"},
 	"uninstall":       {"uninstall --user|--system", "卸载程序，保留配置。", "user system dry-run", "uninstall --user --dry-run"},
-	"purge":           {"purge --user|--system", "清除相应范围内由安装器管理的程序、配置和本地状态。", "user system dry-run", "purge --user --dry-run"},
+	"purge":           {"purge --user|--system", "清除相应范围内由安装器管理的程序、配置和本地状态。", "user system dry-run checkpoints-only", "purge --user --dry-run"},
 	"members":         {"members export|import FILE", "管理员管理站点 UID 绑定。", "", "members export bindings.json"},
 	"service":         {"service ACTION --user|--system", "管理 Linux 服务。", "user system", "service status --system"},
 	"bridge":          {"bridge", "SSH 控制通道入口。", "", "bridge --help"},
@@ -66,7 +67,7 @@ func init() {
 	}
 }
 
-const valueFlags = "host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation"
+const valueFlags = "host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -84,7 +85,7 @@ func docKey(a []string) string {
 var flagHints = map[string]string{
 	"recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看归档实际分片", "shard-mib": "每个 tar 分片的目标 MiB",
-	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的归档代号",
+	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的归档代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",
 	"region": "OBS 区域", "root": "OBS 桶和授权前缀", "credential": "凭据引用", "credentials-file": "本机 AK/SK CSV", "home": "个人空间的稳定目录名",
 	"admins": "逗号分隔的管理员登录名", "members": "允许连接的登录名", "system": "Linux 系统范围", "user": "当前用户范围",

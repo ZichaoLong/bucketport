@@ -1,0 +1,318 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const checkpointConfig = "/etc/bucketport/client.json"
+
+var checkpointKinds = []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress"}
+
+type checkpointLayout struct{ Pool, Active, Legacy string }
+
+func checkpointLocations() (checkpointLayout, error) {
+	legacy := stateDir()
+	layout := checkpointLayout{Active: legacy, Legacy: legacy}
+	if !linuxService || filepath.IsAbs(os.Getenv("XDG_STATE_HOME")) {
+		return layout, nil
+	}
+	pool, err := configuredPool()
+	if err != nil || pool == "" {
+		return layout, err
+	}
+	dir := filepath.Join(pool, strconv.Itoa(os.Getuid()))
+	if _, err = os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return layout, nil
+	}
+	if err = checkAccountDir(dir, os.Getuid()); err != nil {
+		return layout, err
+	}
+	layout.Pool, layout.Active = pool, dir
+	return layout, nil
+}
+
+func configuredPool() (string, error) {
+	if !linuxService {
+		return "", nil
+	}
+	var cfg struct {
+		Root string `json:"checkpoint_root"`
+	}
+	err := readJSON(checkpointConfig, &cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || !filepath.IsAbs(cfg.Root) || cfg.Root != filepath.Clean(cfg.Root) || cfg.Root == "/" {
+		return "", fail("invalid %s", checkpointConfig)
+	}
+	if err = checkPool(cfg.Root); err != nil {
+		return "", err
+	}
+	return cfg.Root, nil
+}
+
+// Only known journal files and the bounded lock set belong to Bucketport.
+// Locate download partials through their ownership receipts when actually cleaning.
+func checkpointFiles(dir string, locks bool) ([]string, error) {
+	var out []string
+	for _, kind := range checkpointKinds {
+		sub := filepath.Join(dir, kind)
+		st, err := os.Lstat(sub)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsDir() {
+			return nil, fail("expected checkpoint directory: %s", sub)
+		}
+		entries, err := os.ReadDir(sub)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			isLock := strings.HasPrefix(name, ".lock-") && validDigest(strings.TrimPrefix(name, ".lock-"), 1)
+			if !stateFile.MatchString(name) && !(locks && isLock) {
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				return nil, fail("unexpected checkpoint entry: %s", name)
+			}
+			out = append(out, filepath.Join(sub, name))
+		}
+	}
+	return out, nil
+}
+
+func migrateCheckpoints(layout checkpointLayout) error {
+	files, err := checkpointFiles(layout.Legacy, false)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	unlock, err := checkpointLease(layout.Active, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	release, err := checkpointLease(layout.Legacy, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	files, err = checkpointFiles(layout.Legacy, false)
+	if err != nil {
+		return err
+	}
+	for _, old := range files {
+		data, err := os.ReadFile(old)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(layout.Active, filepath.Base(filepath.Dir(old)), filepath.Base(old))
+		saved, err := os.ReadFile(dest)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			err = writeAtomic(dest, data, 0600)
+		case err == nil && !bytes.Equal(saved, data):
+			return fail("conflicting checkpoints at %s and %s", old, dest)
+		}
+		if err != nil {
+			return err
+		}
+		if err = os.Remove(old); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func needsCheckpoint(args []string, o options) bool {
+	switch args[0] {
+	case "put":
+		if !o.b["recursive"] && len(args) == 3 {
+			if st, e := os.Stat(args[1]); e == nil && st.Size() <= 2*block {
+				return false
+			}
+		}
+		return true
+	case "restore":
+		return !o.b["dry-run"] && !o.b["list"]
+	case "get", "mv", "archive", "abort-put", "archive-abort":
+		return true
+	}
+	return false
+}
+
+func (c *Client) checkpointBase() string {
+	if c.checkpoints != "" {
+		return c.checkpoints
+	}
+	return stateDir()
+}
+
+func (c *Client) useCheckpoints() (func(), error) {
+	layout, err := checkpointLocations()
+	if err != nil {
+		return nil, err
+	}
+	unlockPool := func() {}
+	if layout.Pool != "" {
+		unlockPool, err = checkpointPoolLease(false)
+		if err != nil {
+			return nil, err
+		}
+		if err = migrateCheckpoints(layout); err != nil {
+			unlockPool()
+			return nil, err
+		}
+	} else if err = os.MkdirAll(layout.Active, 0700); err != nil {
+		return nil, err
+	}
+	release, err := checkpointLease(layout.Active, false)
+	if err != nil {
+		unlockPool()
+		return nil, err
+	}
+	c.checkpoints = layout.Active
+	return func() { c.checkpoints = ""; release(); unlockPool() }, nil
+}
+
+// Clean checkpoint state only. The caller holds the exclusive scope lease.
+func checkpointCleanup(dir string, dry bool) ([]string, error) {
+	files, err := checkpointFiles(dir, true)
+	if err != nil || dry {
+		return files, err
+	}
+	for _, p := range files {
+		if err = cleanCheckpoint(p, filepath.Base(filepath.Dir(p))); err != nil {
+			return nil, err
+		}
+	}
+	for _, kind := range checkpointKinds {
+		removeEmpty(filepath.Join(dir, kind))
+	}
+	return files, nil
+}
+
+// Keep every existing scope leased until uninstall and checkpoint cleanup finish.
+func cleanUserScopes(dirs []string, dry bool) (paths []string, release func(), err error) {
+	var held []func()
+	release = func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			held[i]()
+		}
+	}
+	for _, dir := range dirs {
+		if _, e := os.Stat(dir); errors.Is(e, os.ErrNotExist) {
+			continue
+		} else if e != nil {
+			release()
+			return nil, nil, e
+		}
+		done, e := checkpointPurgeLease(dir, dry)
+		if e != nil {
+			release()
+			return nil, nil, e
+		}
+		held = append(held, done)
+	}
+	for _, dir := range dirs {
+		files, e := checkpointCleanup(dir, dry)
+		if e != nil {
+			release()
+			return nil, nil, e
+		}
+		paths = append(paths, files...)
+	}
+	return paths, release, nil
+}
+
+func purgeCommand(system, only, dry bool) ([]string, error) {
+	var out []string
+	var scopeRelease, poolRelease func()
+	defer func() {
+		if scopeRelease != nil {
+			scopeRelease()
+		}
+		if poolRelease != nil {
+			poolRelease()
+		}
+		if !system && !only && !dry && scopeRelease != nil {
+			removeEmpty(stateDir())
+		}
+	}()
+	var pool string
+	clean := func() error {
+		var err error
+		var files []string
+		if system {
+			if !dry && os.Geteuid() != 0 {
+				return rootRequired()
+			}
+			pool, err = configuredPool()
+			if err != nil || pool == "" {
+				return err
+			}
+			poolRelease, err = checkpointPoolLease(true)
+			if err != nil {
+				return err
+			}
+			files, err = purgeManagedPool(pool, dry)
+		} else {
+			layout, e := checkpointLocations()
+			if e != nil {
+				return e
+			}
+			if layout.Pool != "" {
+				poolRelease, err = checkpointPoolLease(false)
+				if err != nil {
+					return err
+				}
+			}
+			dirs := []string{layout.Active}
+			if layout.Legacy != layout.Active {
+				dirs = append(dirs, layout.Legacy)
+			}
+			files, scopeRelease, err = cleanUserScopes(dirs, dry)
+		}
+		out = append(out, files...)
+		return err
+	}
+	if only || dry {
+		if err := clean(); err != nil {
+			return nil, err
+		}
+	} else if err := uninstallWithCleanup(system, true, clean); err != nil {
+		return nil, err
+	}
+	if !only {
+		out = append(out, removalPaths(system, true)...)
+		if pool != "" {
+			out = append(out, checkpointConfig)
+			if !dry {
+				if err := safeRemove(checkpointConfig); err != nil {
+					return nil, err
+				}
+				removeEmpty(filepath.Dir(checkpointConfig))
+			}
+		}
+	}
+	slices.Sort(out)
+	if out == nil {
+		out = []string{}
+	}
+	return out, nil
+}
+
+func busyCheckpoint(dir string, err error) error {
+	return fmt.Errorf("checkpoint scope %s is busy or unavailable: %w", dir, err)
+}

@@ -95,7 +95,7 @@ verify snapshots/run42 --shard 1
 
 **清理与回收。** 交互归档发布后会询问是否清理本地源，直接回车保留。脚本显式使用 `--remove-source` 才会执行清理。工具核对当前清单、所有分片身份和本地源文件身份，再清理已记录文件。中断后以同样路径和 `--remove-source` 重试。同一目录里，基于同一父版本同时发起的归档只有一份能成为下一版。收到 `conflict` 时，源文件保留，在发起命令的机器运行 `archive-abort LOCAL_DIR ARCHIVE` 可回收这次未发布的数据。发布中断可用原参数重试。`archive --overwrite` 在同一个目录发布新版本，旧分片继续保留。确认相应读写任务结束后，用 `retire ARCHIVE --generation ID --dry-run` 查看有退役记录的旧分片，去掉 `--dry-run` 执行。放弃未完成归档可运行 `archive-abort LOCAL_DIR ARCHIVE`。整份归档可以用 `rm -r ARCHIVE` 删除，已有其他文件的目录也会被递归删除，请选准归档根目录。
 
-**断点记录。** 默认状态目录是 `~/.local/state/bucketport`。配额紧张且 Linux 会话提供用户独占的运行目录时，可以运行以下命令，将该会话的断点记录放入 tmpfs。普通 `get` 和 `get -r` 在目标目录保存未完成文件和很小的校验记录。即使 tmpfs 被清空，使用同一入口、对象和目标路径重试，也会校验已经落盘的前缀，从最后一个已确认区块继续。发布完成后会清理记录。上传、归档及清源的断点仍需沿用同一状态目录。需要这些操作跨重启恢复时，应选择本人独占、留有字节和 inode 的持久目录（模式 `0700`）。
+**断点记录。** Linux 站点可为每位用户预留持久断点空间。直接进入 `bucketport shell` 即可使用；中断后对同一对象、同一本地文件重试原命令，成功后释放对应的记录。单文件分段上传只记录分段身份，目录或归档的空间随条目数增加。下载的文件正文和未完成文件需要目标盘有可用配额。未配置站点空间时，默认状态目录是 `~/.local/state/bucketport`。配额紧张且 Linux 会话提供用户独占的运行目录时，可以运行以下命令，将该会话的断点记录放入 tmpfs。普通 `get` 和 `get -r` 在目标目录保存未完成文件和很小的校验记录。即使 tmpfs 被清空，使用同一入口、对象和目标路径重试，也会校验已经落盘的前缀，从最后一个已确认区块继续。发布完成后会清理记录。上传、归档及清源的断点仍需沿用同一状态目录。需要这些操作跨重启恢复时，应选择本人独占、留有字节和 inode 的持久目录（模式 `0700`）。
 
 ```sh
 XDG_STATE_HOME="${XDG_RUNTIME_DIR:?需要私有运行目录}" bucketport shell
@@ -159,3 +159,5 @@ bucketport --host obs-site cp east:/home/research/result.tar result.tar
 ```
 
 这些跨入口命令要求同区域，且执行 OBS 复制的个人身份对物理源有读权限、对物理目标有写权限。Bucketport 同时检查站点的虚拟路径权限。SSH 登录资格不会给个人 AK/SK 增加云端权限。只有站点身份能访问站点前缀时，可以在笔记本上从一个入口 `get` 到本地，再向另一个入口 `put`。两次文件传输都在该笔记本和 OBS 之间。跨区域同样可以显式取放。两个区域的别名独立管理，自动同步未实现。
+
+核验已上传的单个对象可用 `bucketport checksum REMOTE --json`。指定 `--etag ETAG` 或 `--version-id ID` 可约束读取的对象，SHA-256 按块计算。清理本人的断点可先用 `bucketport purge --user --checkpoints-only --dry-run` 检查，再去掉 `--dry-run` 执行。放弃上传时，先用 `abort-put` 或 `archive-abort` 回收云端未完成的分段。

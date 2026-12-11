@@ -61,7 +61,14 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		return nil, e
 	}
 	op := args[0]
-	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify"}, op)
+	if needsCheckpoint(args, o) {
+		release, err := c.useCheckpoints()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify", "checksum"}, op)
 	if op == "put" || op == "get" || op == "status" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {

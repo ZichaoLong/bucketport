@@ -251,13 +251,16 @@ func (c *Client) readObject(p string, obj Info, w io.Writer) error {
 	return c.readInterval(p, obj, 0, obj.Size, w)
 }
 func (c *Client) readInterval(p string, obj Info, from, until int64, w io.Writer) error {
+	return c.readIntervalIdentity(p, obj, from, until, w, nil)
+}
+func (c *Client) readIntervalIdentity(p string, obj Info, from, until int64, w io.Writer, actual *checksumReceipt) error {
+	var b sliceWriter
 	for off := from; off < until; off += block {
 		end := min(off+block, until) - 1
-		var b sliceWriter
 		var e error
 		for k := 0; k < 3; k++ {
 			b.data = b.data[:0]
-			e = c.readRange(p, obj, off, end, &b)
+			e = c.readIdentifiedRange(p, obj, off, end, &b, actual)
 			if e == nil || !retryData(e) {
 				break
 			}
@@ -762,9 +765,9 @@ func restoreExisting(dir *os.Root, dst string, v archiveMember, ow bool) (bool, 
 	return false, fault("exists", "different restore target exists")
 }
 func extractShard(r io.Reader, root, sha string, expected map[string]archiveMember, ow bool) (int, error) {
-	return extractMembers(r, root, sha, expected, ow, nil)
+	return extractMembers(r, root, sha, expected, ow, nil, stateDir())
 }
-func extractMembers(r io.Reader, root, sha string, expected map[string]archiveMember, ow bool, complete func()) (int, error) {
+func extractMembers(r io.Reader, root, sha string, expected map[string]archiveMember, ow bool, complete func(), checkpoints string) (int, error) {
 	h := sha256.New()
 	data := io.TeeReader(r, h)
 	tr := tar.NewReader(data)
@@ -782,7 +785,7 @@ func extractMembers(r io.Reader, root, sha string, expected map[string]archiveMe
 			return count, fail("unexpected archive member")
 		}
 		delete(expected, hdr.Name)
-		e = writeMember(root, v.Name, v, tr, ow)
+		e = writeMember(root, v.Name, v, tr, ow, checkpoints)
 		if e != nil {
 			return count, e
 		}
@@ -800,7 +803,7 @@ func extractMembers(r io.Reader, root, sha string, expected map[string]archiveMe
 	return count, nil
 }
 
-func writeMember(root, rel string, v archiveMember, r io.Reader, ow bool) error {
+func writeMember(root, rel string, v archiveMember, r io.Reader, ow bool, checkpoints string) error {
 	dir, e := openUnder(root, path.Dir(rel))
 	if e != nil {
 		return e
@@ -825,7 +828,7 @@ func writeMember(root, rel string, v archiveMember, r io.Reader, ow bool) error 
 		}
 		return nil
 	}
-	journal := filepath.Join(stateDir(), "downloads", digestID("restore", hexID())+".json")
+	journal := filepath.Join(checkpoints, "downloads", digestID("restore", hexID())+".json")
 	tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
 	tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if e != nil {

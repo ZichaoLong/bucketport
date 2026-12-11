@@ -20,6 +20,7 @@ const block int64 = 8 << 20
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
+	checkpoints string
 	s           Session
 	h           Hello
 	target      entry
@@ -58,7 +59,7 @@ func (c *Client) stat(p string) (Info, error) {
 	return *r.Info, nil
 }
 func (c *Client) state(kind string, stringsToHash ...string) string {
-	return filepath.Join(stateDir(), kind, digestID(append([]string{c.h.Realm}, stringsToHash...)...)+".json")
+	return filepath.Join(c.checkpointBase(), kind, digestID(append([]string{c.h.Realm}, stringsToHash...)...)+".json")
 }
 
 // A fixed set of locks per operation keeps successful transfers from consuming one inode per file.
@@ -185,6 +186,13 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	if n <= 2*block {
 		_, e = c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md, Overwrite: overwrite}, f, n)
 	} else {
+		if c.checkpoints == "" {
+			release, err := c.useCheckpoints()
+			if err != nil {
+				return result, err
+			}
+			defer release()
+		}
 		e = c.uploadMulti(f, lp, p, sha, n, overwrite)
 	}
 	if e != nil {
@@ -321,9 +329,10 @@ func (c *Client) abortPut(local, p string) error {
 	return os.Remove(file)
 }
 func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error {
-	if from > to {
-		return nil
-	}
+	return c.readIdentifiedRange(p, i, from, to, w, nil)
+}
+
+func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writer, actual *checksumReceipt) error {
 	ctx, release, e := c.permit()
 	if e != nil {
 		return e
@@ -338,13 +347,33 @@ func (c *Client) readRange(p string, i Info, from, to int64, w io.Writer) error 
 		return fail("missing download ticket")
 	}
 	c.activity.stage("下载")
-	res, e := doData(ctx, *a.Ticket, "GET", nil, 0, map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", from, to)})
+	headers := map[string]string{}
+	if i.Size > 0 {
+		headers["Range"] = fmt.Sprintf("bytes=%d-%d", from, to)
+	}
+	res, e := doData(ctx, *a.Ticket, "GET", nil, 0, headers)
 	if e != nil {
 		return e
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, to, i.Size) || strings.Trim(res.Header.Get("ETag"), "\"") != i.ETag {
+	etag := strings.Trim(res.Header.Get("ETag"), "\"")
+	if etag != i.ETag || (i.Size > 0 && (res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, to, i.Size))) {
 		return fail("OBS returned a different range or identity")
+	}
+	if actual != nil {
+		version := res.Header.Get("x-obs-version-id")
+		if objectVersion(version) != objectVersion(i.Version) {
+			return fault("conflict", "GET returned a different object version")
+		}
+		actual.ETag, actual.Version = etag, version
+	}
+	if i.Size == 0 {
+		var one [1]byte
+		n, err := io.ReadFull(res.Body, one[:])
+		if res.StatusCode != 200 || n != 0 || err != io.EOF {
+			return fail("expected empty object response")
+		}
+		return nil
 	}
 	n, e := io.CopyN(w, observe(res.Body, c.activity, false), to-from+1)
 	c.activity.finishAttempt(e == nil && n == to-from+1)

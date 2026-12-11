@@ -12,6 +12,31 @@ const executableName = "bucketport"
 const nonblock = syscall.O_NONBLOCK
 const nofollow = syscall.O_NOFOLLOW
 
+func checkpointLease(dir string, exclusive bool) (func(), error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	mode := syscall.LOCK_SH
+	if exclusive {
+		mode = syscall.LOCK_EX
+	}
+	if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, busyCheckpoint(dir, err)
+	}
+	current, err := os.Stat(dir)
+	held, stErr := f.Stat()
+	if err != nil || stErr != nil || !os.SameFile(current, held) {
+		f.Close()
+		return nil, fail("checkpoint directory changed")
+	}
+	return func() { f.Close() }, nil
+}
+func checkpointPurgeLease(dir string, dry bool) (func(), error) {
+	return checkpointLease(dir, true)
+}
+
 func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }
 func replaceFile(src, dst string) error {
 	if err := os.Rename(src, dst); err != nil {

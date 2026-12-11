@@ -214,7 +214,11 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		}
 		a.Page = &p
 	case "stat":
-		i, er := c.head(key)
+		var version string
+		if r.Expected != nil {
+			version = r.Expected.Version
+		}
+		i, er := c.headVersion(key, version)
 		if er != nil {
 			return a, er
 		}
