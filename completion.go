@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "pwd ls cd stat get put cp mv rm archive restore verify retire abort-put archive-abort"
-const clientCommands = "shell config completion install uninstall purge help version"
-const serverCommands = "service members"
+const fileCommands = "status pwd ls stat get put cp mv rm archive restore verify retire abort-put archive-abort"
+const clientCommands = "shell config profile credential completion install uninstall purge help version"
+const serverCommands = "service members site"
 
 type shellToken struct {
 	value      string
@@ -251,7 +251,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 				recursive = true
 			}
 			if opt, ok := strings.CutPrefix(s, "--"); ok && slices.Contains(valueOpts, opt) {
-				value = opt
+				if !strings.Contains(s, "=") {
+					value = opt
+				}
 			}
 			continue
 		}
@@ -274,18 +276,18 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	}
 	var items []string
 	var choices string
-	siteChoice := c == nil && (cmd == "" || sessionCommand(cmd))
+	siteChoice := c == nil && (cmd == "" || sessionCommand(cmd) || docKey(pos) == "config default")
 	serviceChoice := c == nil && personalService(docKey(pos)) && user && !system
 	if value == "profile" && (!siteChoice && !serviceChoice || selected == "--host") {
 		return nil, false
 	}
 	switch {
-	case value == "profile" || (value == "" && cmd == "config" && len(pos) == 2 && (sub == "default" || sub == "remove")):
+	case value == "profile" || (value == "" && cmd == "profile" && len(pos) == 2 && (sub == "show" || sub == "remove")):
 		cfg, _ := loadConfig()
 		for v := range cfg.Profiles {
 			items = append(items, v)
 		}
-		if linuxService && !serviceChoice && sub != "remove" {
+		if linuxService && value == "profile" && !serviceChoice {
 			items = append(items, "system", "user-service")
 		}
 	case value == "credential":
@@ -293,7 +295,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for v := range cfg.Credentials {
 			items = append(items, v)
 		}
-	case value == "credentials-file":
+	case value == "credentials-file" || value == "file":
 		local = true
 		items = localEntries(word, false)
 	case value != "":
@@ -321,7 +323,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case len(pos) == 0:
 		choices = fileCommands
 		if c != nil {
-			choices += " exit quit help view"
+			choices += " cd exit quit help view"
 		} else if selected != "" {
 			choices += " shell"
 			if linuxService && selected == "--profile" {
@@ -336,16 +338,22 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case cmd == "help":
 		for key := range commands {
 			parts := strings.Fields(key)
-			if len(pos) == len(parts) && (len(parts) == 1 || parts[0] == sub) {
+			if len(pos) == len(parts) && slices.Equal(pos[1:], parts[:len(parts)-1]) {
 				choices += " " + parts[len(parts)-1]
 			}
 		}
 	case len(pos) == 1 && cmd == "view" && c != nil:
 		choices = "files shards"
-	case len(pos) == 1 && cmd == "config":
-		choices = "add bind show remove default export import jobs status"
-		if linuxService {
-			choices += " site limits"
+	case cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
+		parent := strings.Join(pos, " ") + " "
+		for key := range commands {
+			if child, ok := strings.CutPrefix(key, parent); ok && !strings.Contains(child, " ") {
+				choices += " " + child
+			}
+		}
+		if cmd == "profile" && len(pos) == 2 && (sub == "export" || sub == "import") {
+			local = true
+			items = localEntries(word, false)
 		}
 	case len(pos) == 1 && cmd == "completion":
 		choices = "bash zsh powershell"
@@ -353,7 +361,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		choices = "enable disable start stop restart status"
 	case len(pos) == 1 && cmd == "members":
 		choices = "export import"
-	case (cmd == "config" || cmd == "members") && len(pos) == 2 && (sub == "export" || sub == "import"):
+	case cmd == "members" && len(pos) == 2 && (sub == "export" || sub == "import"):
 		local = true
 		items = localEntries(word, false)
 	default:

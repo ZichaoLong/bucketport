@@ -34,13 +34,51 @@ func loginName(uid uint32) (string, error) {
 	}
 	return fields[0], nil
 }
-func member(c *Cloud, uid uint32, admins []string) (*Backend, error) {
-	name, e := loginName(uid)
+
+type siteMembers struct {
+	dir             string
+	admins, allowed []string
+	lookup          func(uint32) (string, error)
+}
+
+func (m siteMembers) admits(uid uint32, name string) bool {
+	return uid == 0 || len(m.allowed) == 0 || slices.Contains(m.admins, name) || slices.Contains(m.allowed, name)
+}
+
+func (m siteMembers) names() ([]string, error) {
+	unlock, err := fileLock(filepath.Join(m.dir, "registry.lock"))
+	if err != nil {
+		return nil, err
+	}
+	records, err := readBindings(m.dir)
+	unlock()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for key, b := range records {
+		n, _ := strconv.ParseUint(key, 10, 32) // readBindings validated the UID.
+		uid := uint32(n)
+		if !m.admits(uid, b.Name) {
+			continue
+		}
+		if name, err := m.lookup(uid); err == nil && name == b.Name {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
+	name, e := m.lookup(uid)
+	if !m.admits(uid, name) {
+		return nil, fault("denied", "此账户无权访问该站点，请联系站点管理员。")
+	}
 	if e != nil {
 		return nil, e
 	}
-	realm := digestID(c.profile.Region, c.profile.Bucket, c.profile.Prefix)
-	file := filepath.Join(siteState, "members", realm, strconv.FormatUint(uint64(uid), 10)+".json")
+	file := filepath.Join(m.dir, strconv.FormatUint(uint64(uid), 10)+".json")
 	unlock, e := fileLock(filepath.Join(filepath.Dir(file), "registry.lock"))
 	if e != nil {
 		return nil, e
@@ -58,13 +96,13 @@ func member(c *Cloud, uid uint32, admins []string) (*Backend, error) {
 	if b.Name != name || !validDigest(b.ID, 16) {
 		return nil, fail("account binding changed; administrator must rebind")
 	}
-	return &Backend{c, name, c.profile.Prefix + "users/" + b.ID + "/", uid == 0 || slices.Contains(admins, name), true}, nil
+	return &Backend{cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberNames: m.names}, nil
 }
 func serve(system bool, profile string) error {
 	socket := userSocket()
 	var c *Cloud
 	var personal *Backend
-	var admins, members []string
+	var registry siteMembers
 	limits := defaultLimits()
 	var control *fairPool
 	if system {
@@ -92,8 +130,8 @@ func serve(system bool, profile string) error {
 			return e
 		}
 		control = newPool(limits.ControlUID, limits.ControlUID, limits.ControlTotal)
-		admins = cfg.Admins
-		members = cfg.Members
+		realm := digestID(cfg.Store.Region, cfg.Store.Bucket, cfg.Store.Prefix)
+		registry = siteMembers{filepath.Join(siteState, "members", realm), cfg.Admins, cfg.Members, loginName}
 		socket = siteSocket
 	} else {
 		var e error
@@ -159,15 +197,7 @@ func serve(system bool, profile string) error {
 			b := personal
 			if err == nil {
 				if system {
-					if len(members) > 0 && uid != 0 {
-						name, er := loginName(uid)
-						if er != nil || !slices.Contains(admins, name) && !slices.Contains(members, name) {
-							err = fault("denied", "此账户无权访问该站点，请联系站点管理员。")
-						}
-					}
-					if err == nil {
-						b, err = member(c, uid, admins)
-					}
+					b, err = registry.member(c, uid)
 				} else if uid != uint32(os.Getuid()) {
 					err = fault("denied", "个人服务只允许所属账户连接。")
 				}

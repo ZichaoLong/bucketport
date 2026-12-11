@@ -15,6 +15,34 @@ type registryBackup struct {
 	Members map[string]binding `json:"members"`
 }
 
+// The caller holds the station registry lock.
+func readBindings(dir string) (map[string]binding, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]binding)
+	for _, f := range files {
+		key, ok := strings.CutSuffix(f.Name(), ".json")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(key, 10, 32)
+		if err != nil || strconv.FormatUint(n, 10) != key {
+			return nil, fail("invalid binding UID")
+		}
+		var b binding
+		if err := readJSON(filepath.Join(dir, f.Name()), &b); err != nil {
+			return nil, err
+		}
+		if !nameRE.MatchString(b.Name) || !validDigest(b.ID, 16) {
+			return nil, fail("invalid member binding")
+		}
+		result[key] = b
+	}
+	return result, nil
+}
+
 func registry(a []string) (any, error) {
 	if os.Geteuid() != 0 {
 		return nil, rootRequired()
@@ -64,22 +92,13 @@ func registry(a []string) (any, error) {
 	if e = os.Chown(filepath.Join(dir, "registry.lock"), uid, gid); e != nil {
 		return nil, e
 	}
-	existing := registryBackup{1, realm, map[string]binding{}}
-	ids := map[string]string{}
-	entries, e := os.ReadDir(dir)
+	records, e := readBindings(dir)
 	if e != nil {
 		return nil, e
 	}
-	for _, f := range entries {
-		if !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		key := strings.TrimSuffix(f.Name(), ".json")
-		var b binding
-		if e = readJSON(filepath.Join(dir, f.Name()), &b); e != nil {
-			return nil, e
-		}
-		existing.Members[key] = b
+	existing := registryBackup{1, realm, records}
+	ids := map[string]string{}
+	for key, b := range records {
 		ids[b.ID] = key
 	}
 	switch a[0] {

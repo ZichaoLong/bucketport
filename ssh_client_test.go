@@ -65,7 +65,7 @@ func TestNativeOpenSSH(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	c, err := client(wire, "site")
+	c, err := client(wire, entry{Host: "test-site"})
 	if err != nil {
 		t.Fatal(err)
 	}

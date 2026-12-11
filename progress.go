@@ -193,11 +193,11 @@ func observe(r io.Reader, a *activity, hash bool) io.Reader {
 	return observedReader{r, a.attemptBytes}
 }
 
-// The lease belongs to the machine doing the HTTPS transfer, independently of
-// which site signs its request. Closing its socket also releases a crashed client.
+// Only the local system entry shares the station's data slots. Holding the
+// socket for the HTTPS request releases the slot even if the client exits.
 func (c *Client) permit() (context.Context, func(), error) {
 	ctx := context.Background()
-	if !c.managed {
+	if c.target.Profile != "system" {
 		return ctx, func() {}, nil
 	}
 	c.activity.stage("等待本机名额")

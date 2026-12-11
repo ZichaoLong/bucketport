@@ -4,6 +4,7 @@
 
 ```sh
 bucketport --version --json
+bucketport --profile system status --json
 bucketport --host obs-site pwd --json
 bucketport --host obs-site ls /public/datasets --limit 100 --json
 bucketport --host obs-site stat /public/datasets/v1.tar --json
@@ -13,7 +14,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 | 命令 | 成功输出 |
 | --- | --- |
-| `version`、`pwd`、`cd` | JSON 字符串 |
+| `version`、`pwd`、shell 内的 `cd` | JSON 字符串 |
 | `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。仍有下一页时含 `next` 字符串 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
@@ -24,8 +25,13 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `restore REMOTE LOCAL` | `files`、`path`、`quota_checked`、`obs_payload_bytes` |
 | `restore --list` / `restore --dry-run` | 清单中的目录汇总及成员 / 选中路径、文件数、字节与 inode 估算。`obs_payload_bytes` 只统计要读取的分片正文，清单和 HTTPS 封装另计 |
 | `verify ARCHIVE [--shard N]` / `retire ARCHIVE --generation ID [--dry-run]` | 核验的分片数及代号 / 对象名、字节、代号及预演标识 |
-| `config status` | `managed`、`personal_jobs`、`host`。受管机的 `host.limits`、`host_active`、`uid_active`、`host_waiting` 与 `control_active` 表示本机配置和占用 |
-| `config jobs N`、`config limits`、`config show` | 分别返回设置后的整数、生效需重启的站点策略对象、本机个人配置对象。`config show` 可能含凭据文件路径，迁移别名请用 `config export` |
+| `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
+| `config default [--profile NAME 或 --host SSH_ALIAS]` | 保存或读取当前客户机的选择，例如 `{"host":"obs-site"}`。未设置时，查询返回 `null` |
+| `config jobs [N]` | 客户机个人和 SSH 入口的并发整数，范围 1–256，默认 4 |
+| `profile list`、`profile show NAME` | 名称到个人 profile 的 JSON 对象，或指定 profile 的 `region`、`bucket`、`prefix`、`home`、`credential`。最后一项是个人凭据引用名 |
+| `profile export FILE`、`profile import FILE` | 文件包含 `{"profiles":{...}}`，传递个人定义。默认入口、并发、凭据文件路径和密钥留在各客户机 |
+| `site limits` | `limits` 含 `jobs`、`per_uid`、`total`、`control_per_uid`、`control_total`。顶层 `host_active`、`uid_active`、`host_waiting`、`control_active` 是本站本机数据与站点控制请求的即时计数 |
+| `site limits set` | 返回保存的上述五个限额字段，重启系统服务后生效 |
 | `members import FILE` | `bindings` 表示导入文件中的绑定数 |
 | `service status` | `ActiveState`、`SubState`、`LoadState`、`UnitFileState`、`MainPID` 等 systemd 字符串字段 |
 | `uninstall --dry-run`、`purge --dry-run` | 可能处理的本机路径数组，按指定安装范围返回 |
@@ -41,9 +47,11 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 ## 传输与集成边界
 
-脚本在**启动进程**时为文件操作选择站点或个人别名。shell 内的文件命令重新指定入口会报错。本机配置、安装、清除和服务管理拒绝 `--host`，站点运维通过 SSH 在目标机器上执行。要取得服务器的并发状态，可以执行 `ssh obs-site 'bucketport config status --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
+脚本在**启动进程**时为文件操作选择一个站点或个人 profile。显式选择优先，其次是当前用户在本机保存的默认入口，再其次是已安装的本机系统站点。没有入口或所选入口不可用时返回错误。shell 内的文件命令重新指定入口会报错。`config default --host SSH_ALIAS` 在本机保存 SSH 别名，站点运维通过 SSH 在目标机器上执行。查询站点数据名额用 `ssh obs-site 'bucketport site limits --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
+
+共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。访问其他成员目录由服务返回 `denied`。个人 profile 在该位置只列自己的逻辑家目录。
 
 控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":2` 与 `"op"`。握手 `{"v":2,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 

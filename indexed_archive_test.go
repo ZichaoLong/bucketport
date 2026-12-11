@@ -80,7 +80,7 @@ func TestIndexedRangesAndReadOnlyPreview(t *testing.T) {
 	defer func() { directHTTP = old }()
 	prefix := "/home/alice/runs"
 	fix := &indexedFixture{testBackend(), map[string]Info{prefix + "/" + sh: {Size: int64(tar.Len()), ETag: "abc123"}}, site.URL}
-	c, e := client(fix, "test")
+	c, e := client(fix, entry{Profile: "test"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -195,7 +195,7 @@ func TestRetireStopsOnPublicationAndResumes(t *testing.T) {
 	previous := directHTTP
 	directHTTP = server.Client()
 	defer func() { directHTTP = previous }()
-	c, e := client(fix, "fixture")
+	c, e := client(fix, entry{Profile: "fixture"})
 	if e != nil {
 		t.Fatal(e)
 	}

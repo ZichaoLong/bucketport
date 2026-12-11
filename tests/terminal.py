@@ -27,8 +27,8 @@ with tempfile.TemporaryDirectory() as work:
     env = dict(os.environ, XDG_CONFIG_HOME=work, XDG_STATE_HOME=work)
     key = Path(work, "test.csv")
     key.write_text("Access Key Id,Secret Access Key\nexample,example\n")
-    for args in (["config", "bind", "demo", "--credentials-file", str(key)],
-                 ["config", "add", "lab", "--region", "cn-east-4", "--root",
+    for args in (["credential", "bind", "demo", "--file", str(key)],
+                 ["profile", "add", "lab", "--region", "cn-east-4", "--root",
                   "obs://example/work/", "--home", "alice", "--credential", "demo"]):
         subprocess.run([binary, *args], env=env, check=True)
     command = [binary, "--profile", "lab", "shell"]

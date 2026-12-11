@@ -14,8 +14,8 @@ import (
 )
 
 func intOpt(o options, k string, def, minVal, maxVal int) (int, error) {
-	s := o.v[k]
-	if s == "" {
+	s, set := o.v[k]
+	if !set {
 		return def, nil
 	}
 	n, e := strconv.Atoi(s)
@@ -62,6 +62,9 @@ func (c *Client) walkEntries(prefix string, yield func(string, Info) error) erro
 					return fail("unsupported OBS path component in directory")
 				}
 				p := path.Join(dir, i.Key)
+				if dir == "/home" && c.h.Site && p != c.h.Home {
+					continue
+				}
 				if i.Dir {
 					if e = visit(p); e != nil {
 						return e
@@ -348,21 +351,18 @@ func (c *Client) endpoint(input string) (*Client, string, func(), error) {
 		p, e := c.path(input)
 		return c, p, func() {}, e
 	}
-	if alias == c.label || alias == "system" && strings.HasPrefix(c.label, "system@") {
-		p, e := c.path(p)
-		return c, p, func() {}, e
-	}
-	s, label, e := openSession(alias, "")
+	p, e := c.path(p)
 	if e != nil {
 		return nil, "", nil, e
 	}
-	other, e := client(s, label)
+	if alias == c.target.Profile || alias == "system" && c.target.Host != "" {
+		return c, p, func() {}, nil
+	}
+	other, e := openClient(entry{Profile: alias})
 	if e != nil {
-		s.Close()
 		return nil, "", nil, e
 	}
-	p, e = other.path(p)
-	return other, p, func() { s.Close() }, e
+	return other, p, func() { other.s.Close() }, nil
 }
 func physical(c *Client, p string, write bool) (placement, error) {
 	op := "locate"

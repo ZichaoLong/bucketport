@@ -9,7 +9,13 @@ Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、m
 
 ## 服务器已经安装时
 
-运行 `bucketport shell` 即可进入自己的 OBS 家目录。在笔记本上安装客户端后，运行 `bucketport --host obs-site shell`，其中 `obs-site` 是日常使用的 SSH 别名。
+在服务器运行 `bucketport --profile system shell` 即可进入站点分给自己的 OBS 家目录。笔记本可以使用平时登录服务器的 SSH 别名，把它保存为这台客户机的默认入口。
+
+```sh
+bucketport config default --host obs-site
+bucketport status
+bucketport shell
+```
 
 ```text
 ls /public
@@ -40,7 +46,7 @@ exit
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v0.4.0-darwin-arm64
+package=bucketport-v0.5.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -50,7 +56,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v0.4.0-windows-amd64'
+$package = 'bucketport-v0.5.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -76,20 +82,20 @@ bucketport --version
 
 ```sh
 sudo ./bucketport install --system
-sudo /usr/local/bin/bucketport config site \
+sudo /usr/local/bin/bucketport site configure \
   --region cn-east-4 \
   --root obs://example-team/bucketport/ \
   --credentials-file /root/.secrets/obs.csv \
   --admins root
-sudo /usr/local/bin/bucketport config limits --jobs 4 --per-uid 8 --total 32
+sudo /usr/local/bin/bucketport site limits set --per-command 4 --per-user 8 --total 32
 sudo /usr/local/bin/bucketport service enable --system
 bucketport service status --system --json
 bucketport --profile system ls /public
 ```
 
-`enable` 会立即启动服务并设为开机启动。`ActiveState` 为 `active` 表示服务已就绪，新站点的 `/public` 可以为空。默认向服务器上的 Linux 账户开放，首次连接会自动绑定 UID 和个人目录。`--admins` 填有权发布公共文件的登录名，例如 `root,storageadmin`。管理员轮换凭据或修改站点配置后，重新执行完整的 `config site` 命令，再运行 `sudo bucketport service restart --system`。
+`enable` 会立即启动服务并设为开机启动。`ActiveState` 为 `active` 表示服务已就绪，新站点的 `/public` 可以为空。默认向服务器上的 Linux 账户开放，首次连接会自动绑定 UID 和个人目录。`--admins` 填有权发布公共文件的登录名，例如 `root,storageadmin`。管理员轮换凭据或修改站点配置后，重新执行完整的 `site configure` 命令，再运行 `sudo bucketport service restart --system`。
 
-服务器上运行的传输由站点统一分配名额。上述配置允许单条命令最多 4 路，同一 UID 最多 8 路，全机最多 32 路。远程客户端直传占用该客户端的网络，站点对浏览和签名请求另行调度。
+选择本机 `--profile system` 时，站点按上例分配数据名额，每条命令最多 4 路，同一 UID 最多 8 路，本站合计 32 路。`--host` 使用 SSH 办理浏览、签名和分段控制，客户机通过 HTTPS 与 OBS 直传。站点限制其在途控制请求，客户机用自己的 `config jobs` 或 `--jobs` 决定直传并发。个人 profile 在同一台服务器上也使用个人并发设置。
 
 ### 成员在服务器或笔记本上使用
 
@@ -111,26 +117,26 @@ get notes/readme.md ./readme-from-obs.md
 exit
 ```
 
-`ls /home` 只列出自己的目录。所有成员都可下载 `/public` 中的文件，管理员可向其中上传。笔记本上的 `put` 读取笔记本文件，`get` 也写回笔记本。一次交互会话复用同一条 SSH 连接进行授权和浏览，文件正文由笔记本直连 OBS 传输。脚本可执行 `bucketport --host obs-site ls /public --json`。
+`ls /home` 列出本站已绑定且仍有资格访问的成员目录名。每个成员只能进入和读写自己的家目录。所有成员都可下载 `/public` 中的文件，管理员可向其中上传。笔记本上的 `put` 读取笔记本文件，`get` 写回笔记本。脚本可执行 `bucketport --host obs-site ls /public --json`。
 
 ## 个人多区域
 
 ### 在第一台机器配置区域别名
 
-在任意受支持的客户端完成 `install --user` 后，绑定自己的 AK/SK CSV。每个别名对应一个区域、桶和前缀，多个别名可以复用同一个凭据引用。将下面的桶和前缀替换为自己有权访问的位置。
+在任意受支持的客户端绑定自己的 AK/SK CSV。共享服务器上可以直接使用系统已安装的程序，配置保存在当前用户的账户中。每个 profile 对应一个区域、桶和前缀，多个 profile 可以复用同一个个人凭据引用。将下面的桶和前缀替换为自己有权访问的位置。
 
 ```sh
-bucketport config bind mykey --credentials-file ~/.secrets/obs.csv
-bucketport config add east --region cn-east-4 \
+bucketport credential bind mykey --file ~/.secrets/obs.csv
+bucketport profile add east --region cn-east-4 \
   --root obs://example-east/work/ --credential mykey --home work
-bucketport config add southwest --region cn-southwest-2 \
+bucketport profile add southwest --region cn-southwest-2 \
   --root obs://example-southwest/archive/ --credential mykey --home work
 
 bucketport config jobs 4
 bucketport --profile east shell
 ```
 
-退出终端后，运行 `bucketport --profile southwest ls` 即可浏览另一区域。希望平时默认使用华东时，可执行 `bucketport config default east`。在同时提供共享站点的机器上，用 `--profile system` 选择本机站点，用 `--profile east` 选择个人华东空间。
+退出终端后，运行 `bucketport --profile southwest ls` 即可浏览另一区域。运行 `bucketport config default --profile east` 可将个人华东空间设为本机默认值，`bucketport config default --profile system` 可将默认值设为本机共享站点。无参数的 `config default` 查看保存的选择，`status` 显示实际连接的入口、身份、路径和并发。单次显式选择优先。没有保存默认值时使用已安装的本机系统站点，否则提示选择入口。
 
 同一文件名 `notes/readme.md` 在以上示例中对应以下位置。各入口独立选择存储位置，跨区域数据需要显式复制或迁移。
 
@@ -145,14 +151,14 @@ bucketport --profile east shell
 在第一台机器导出配置，将 JSON 文件复制到其他客户端。导出文件只保存别名、区域、桶、前缀、逻辑家目录和凭据引用等配置，密钥值与凭据文件路径留在各自机器上。
 
 ```sh
-bucketport config export ./bucketport-profiles.json
+bucketport profile export ./bucketport-profiles.json
 ```
 
 在第二台机器完成个人安装后，导入配置并绑定当地的凭据文件。`--home work` 使两台机器都能用 `/home/work` 访问同一别名下的对象，即使本机登录名不同。各客户端独立直连 OBS，无需互相 SSH。
 
 ```sh
-bucketport config import ./bucketport-profiles.json
-bucketport config bind mykey --credentials-file ~/.private/obs.csv
+bucketport profile import ./bucketport-profiles.json
+bucketport credential bind mykey --file ~/.private/obs.csv
 bucketport --profile east ls /home/work
 bucketport --profile southwest ls /home/work
 ```
@@ -179,11 +185,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.4.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/bucketport-v0.4.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.4.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v0.5.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/bucketport-v0.5.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v0.5.0/SHA256SUMS

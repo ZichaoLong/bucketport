@@ -52,7 +52,15 @@ def main():
         timings = {}
         try:
             own = run("pwd")
-            assert [v["name"] for v in run("ls", "/home")["entries"]] == [own.split("/")[-1]]
+            members = []
+            cursor = []
+            while True:
+                page = run("ls", "/home", "--limit", "16", *cursor)
+                members.extend(v["name"] for v in page["entries"] if v["directory"])
+                if not page.get("next"):
+                    break
+                cursor = ["--cursor", page["next"]]
+            assert members == sorted(set(members)) and own.split("/")[-1] in members
             run("ls", "/public")
             assert run("ls", "/home/bp-other-" + secrets.token_hex(8), expect=3)["error"]["code"] == "denied"
             assert run("put", small / "0000.bin", "/public/" + target, expect=3)["error"]["code"] == "denied"

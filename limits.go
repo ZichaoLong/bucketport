@@ -24,7 +24,7 @@ func defaultLimits() Limits { return Limits{4, 8, 32, 16, 128} }
 func (l Limits) validate() error {
 	if l.Jobs < 1 || l.Jobs > 256 || l.PerUID < l.Jobs || l.Total < l.PerUID || l.Total > 65536 ||
 		l.ControlUID < 1 || l.ControlTotal < l.ControlUID || l.ControlTotal > 65536 {
-		return fail("expected 1 <= jobs <= per-uid <= total and 1 <= control-uid <= control-total")
+		return fail("expected 1 <= per-command <= per-user <= total <= 65536, per-command <= 256, and 1 <= control-uid <= control-total <= 65536")
 	}
 	return nil
 }
@@ -48,7 +48,7 @@ func configureLimits(o options) (any, error) {
 	if l == (Limits{}) {
 		l = defaultLimits()
 	}
-	for key, field := range map[string]*int{"jobs": &l.Jobs, "per-uid": &l.PerUID, "total": &l.Total, "control-uid": &l.ControlUID, "control-total": &l.ControlTotal} {
+	for key, field := range map[string]*int{"per-command": &l.Jobs, "per-user": &l.PerUID, "total": &l.Total, "control-uid": &l.ControlUID, "control-total": &l.ControlTotal} {
 		*field, e = intOpt(o, key, *field, 1, 65536)
 		if e != nil {
 			return nil, e

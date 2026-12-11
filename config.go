@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
 const siteSocket = "/run/bucketport/control.sock"
@@ -40,8 +40,53 @@ type Config struct {
 	Jobs        int                `json:"jobs,omitempty"`
 	Profiles    map[string]Profile `json:"profiles"`
 	Credentials map[string]string  `json:"credentials,omitempty"`
-	Default     string             `json:"default,omitempty"`
+	Default     *entry             `json:"default,omitempty"`
 }
+
+// A saved selection belongs to this client. An SSH alias and a personal
+// profile may have the same spelling.
+type entry struct {
+	Profile string `json:"profile,omitempty"`
+	Host    string `json:"host,omitempty"`
+}
+
+func (e *entry) UnmarshalJSON(data []byte) error {
+	// v0.4 saved only the profile name.
+	var saved entry
+	if len(data) > 0 && data[0] == '"' {
+		if err := json.Unmarshal(data, &saved.Profile); err != nil {
+			return err
+		}
+	} else {
+		type plain entry
+		if err := json.Unmarshal(data, (*plain)(&saved)); err != nil {
+			return err
+		}
+	}
+	*e = saved
+	return nil
+}
+
+func (e entry) validate() error {
+	if e.Host != "" && e.Profile == "" {
+		if !validHost(e.Host) {
+			return fail("invalid SSH host alias %q", e.Host)
+		}
+		return nil
+	}
+	if e.Host == "" && nameRE.MatchString(e.Profile) {
+		return nil
+	}
+	return fail("choose exactly one of --profile NAME and --host SSH_ALIAS")
+}
+
+func (e entry) label() string {
+	if e.Host != "" {
+		return "system@" + e.Host
+	}
+	return e.Profile
+}
+
 type Site struct {
 	Limits   Limits      `json:"limits"`
 	Identity Credentials `json:"identity"`

@@ -18,7 +18,7 @@ import (
 
 func TestCompletionScopeAndArguments(t *testing.T) {
 	isolated(t)
-	c, err := client(testBackend(), "site")
+	c, err := client(testBackend(), entry{Profile: "site"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestNativeHTTPSAndResume(t *testing.T) {
 	old := directHTTP
 	directHTTP = server.Client()
 	defer func() { directHTTP = old }()
-	c, e := client(s, "fixture")
+	c, e := client(s, entry{Profile: "fixture"})
 	if e != nil {
 		t.Fatal(e)
 	}

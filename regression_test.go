@@ -37,7 +37,7 @@ func TestCheckpointLocksAndReplacedPartial(t *testing.T) {
 }
 
 func TestExplicitSelectionAndDryRun(t *testing.T) {
-	c, err := client(testBackend(), "system@some-site")
+	c, err := client(testBackend(), entry{Host: "some-site"})
 	if err != nil {
 		t.Fatal(err)
 	}

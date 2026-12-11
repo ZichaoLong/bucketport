@@ -15,6 +15,44 @@ func personalJobs(c Config) int {
 	return 4
 }
 
+// A local system connection shares the station scheduler. For SSH, the
+// machine running this client makes the HTTPS requests; personal profiles
+// likewise use this client's settings, even on a managed Linux host.
+type transferPolicy struct {
+	Source  string       `json:"source"`
+	Jobs    int          `json:"jobs"`
+	Station *limitStatus `json:"station,omitempty"`
+}
+
+func (c *Client) transferPolicy(o options, stationStatus func() (limitStatus, bool, error)) (transferPolicy, error) {
+	policy := transferPolicy{Source: "client"}
+	if c.target.Profile == "system" {
+		status, managed, err := stationStatus()
+		if err != nil {
+			return policy, err
+		}
+		if !managed {
+			return policy, fail("local system transfer scheduler is unavailable")
+		}
+		policy = transferPolicy{Source: "local-site", Jobs: status.Limits.Jobs, Station: &status}
+	} else {
+		cfg, err := loadConfig()
+		if err != nil {
+			return policy, err
+		}
+		policy.Jobs = personalJobs(cfg)
+	}
+	jobs, err := intOpt(o, "jobs", policy.Jobs, 1, 256)
+	if err != nil {
+		return policy, err
+	}
+	if policy.Station != nil && jobs > policy.Station.Limits.Jobs {
+		return policy, fail("requested --jobs %d exceeds local site limit %d", jobs, policy.Station.Limits.Jobs)
+	}
+	policy.Jobs = jobs
+	return policy, nil
+}
+
 func (c *Client) cmd(args []string, o options) (any, error) {
 	if len(args) == 0 {
 		return nil, fail("command required")
@@ -24,27 +62,21 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	op := args[0]
 	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify"}, op)
-	// These management commands can also read a manifest over direct HTTPS.
-	if transfer || slices.Contains([]string{"ls", "view", "retire", "archive-abort"}, op) {
-		cfg, e := loadConfig()
-		if e != nil {
-			return nil, e
+	if op == "put" || op == "get" || op == "status" {
+		policy, err := c.transferPolicy(o, hostStatus)
+		if err != nil {
+			return nil, err
 		}
-		status, managed, e := hostStatus()
-		if e != nil {
-			return nil, e
-		}
-		c.managed = managed
-		def := personalJobs(cfg)
-		if managed {
-			def = status.Limits.Jobs
-		}
-		c.jobs, e = intOpt(o, "jobs", def, 1, 256)
-		if e != nil {
-			return nil, e
-		}
-		if managed {
-			c.jobs = min(c.jobs, status.Limits.Jobs)
+		c.jobs = policy.Jobs
+		if op == "status" {
+			if len(args) != 1 {
+				return nil, fail("usage: status")
+			}
+			identity := "personal"
+			if c.h.Site {
+				identity = "site"
+			}
+			return map[string]any{"entry": c.target, "identity": identity, "home": c.h.Home, "path": c.cwd, "transfer": policy}, nil
 		}
 	}
 	if transfer && !o.b["dry-run"] && !o.b["list"] {

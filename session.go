@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -63,6 +64,7 @@ type Backend struct {
 	cloud            *Cloud
 	name, homePrefix string
 	admin, site      bool
+	memberNames      func() ([]string, error)
 }
 
 func (b *Backend) Close() error { return nil }
@@ -114,6 +116,45 @@ func (b *Backend) resolve(p string, write, dir bool) (string, error) {
 	}
 	return key, nil
 }
+func (b *Backend) homesPage(r Request) (*Page, error) {
+	names := []string{b.name}
+	if b.site && b.memberNames != nil {
+		var err error
+		names, err = b.memberNames()
+		if err != nil {
+			return nil, fail("cannot list station members")
+		}
+	}
+	start := 0
+	if r.Marker != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(r.Marker)
+		if err != nil || !nameRE.Match(raw) {
+			return nil, fail("invalid home cursor")
+		}
+		index, found := slices.BinarySearch(names, string(raw))
+		start = index
+		if found {
+			start++
+		}
+	}
+	limit := r.Limit
+	if limit == 0 {
+		limit = 500
+	}
+	if limit < 1 || limit > 1000 {
+		return nil, fail("limit must be 1..1000")
+	}
+	stop := min(len(names), start+limit)
+	p := &Page{Entries: make([]Info, 0, stop-start)}
+	for _, name := range names[start:stop] {
+		p.Entries = append(p.Entries, Info{Key: name, Dir: true})
+	}
+	if stop < len(names) {
+		p.Next = base64.RawURLEncoding.EncodeToString([]byte(names[stop-1]))
+	}
+	return p, nil
+}
+
 func (b *Backend) Call(r Request) (a Answer, e error) {
 	if r.V != 0 && r.V != protocol {
 		return a, fail("unsupported protocol version")
@@ -123,13 +164,14 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		a.Hello = &h
 		return
 	}
-	if r.Op == "ls" && (r.Path == "/" || r.Path == "/home") {
-		entries := []Info{{Key: b.name, Dir: true}}
-		if r.Path == "/" {
-			entries = []Info{{Key: "home", Dir: true}}
-			if b.site {
-				entries = append(entries, Info{Key: "public", Dir: true})
-			}
+	if r.Op == "ls" && r.Path == "/home" {
+		a.Page, e = b.homesPage(r)
+		return a, e
+	}
+	if r.Op == "ls" && r.Path == "/" {
+		entries := []Info{{Key: "home", Dir: true}}
+		if b.site {
+			entries = append(entries, Info{Key: "public", Dir: true})
 		}
 		a.Page = &Page{Entries: entries}
 		return
@@ -359,7 +401,7 @@ func personalBackend(alias string) (*Backend, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Backend{c, p.Home, p.Prefix, true, false}, nil
+	return &Backend{cloud: c, name: p.Home, homePrefix: p.Prefix, admin: true}, nil
 }
 
 // A single SSH stream carries concurrent control requests. Payloads travel over HTTPS.
@@ -457,8 +499,11 @@ func remoteSession(host string) (Session, error) {
 	}
 	return sshWire(cmd)
 }
+func validHost(host string) bool {
+	return host != "" && !strings.HasPrefix(host, "-") && !strings.ContainsAny(host, " \t") && strings.IndexFunc(host, func(r rune) bool { return r < 32 || r == 127 }) < 0
+}
 func sshCommand(host string) (*exec.Cmd, error) {
-	if strings.HasPrefix(host, "-") || host == "" || strings.ContainsAny(host, " \t") || strings.IndexFunc(host, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+	if !validHost(host) {
 		return nil, fail("invalid SSH host alias")
 	}
 	return exec.Command("ssh", "-T", "-o", "ForwardAgent=no", "--", host, "/usr/local/bin/bucketport", "bridge"), nil
@@ -488,42 +533,61 @@ func bridge() error {
 	_, e = io.Copy(os.Stdout, c)
 	return e
 }
-func openSession(alias, host string) (Session, string, error) {
-	if host != "" {
-		if alias != "" && alias != "system" {
-			return nil, "", fail("--host selects the remote system service")
-		}
-		s, e := remoteSession(host)
-		return s, "system@" + host, e
+func selectedEntry(explicit entry, cfg Config, systemInstalled bool) (entry, error) {
+	if explicit != (entry{}) {
+		return explicit, explicit.validate()
 	}
-	if alias == "" {
-		c, e := loadConfig()
-		if e != nil {
-			return nil, "", e
-		}
-		alias = c.Default
-		if alias == "" {
-			if _, e = os.Stat("/etc/systemd/system/bucketport.service"); e == nil {
-				alias = "system"
-			} else if _, ok := c.Profiles["personal"]; ok {
-				alias = "personal"
-			} else if len(c.Profiles) == 1 {
-				for k := range c.Profiles {
-					alias = k
-				}
-			} else {
-				alias = "system"
-			}
-		}
+	if cfg.Default != nil {
+		return *cfg.Default, cfg.Default.validate()
 	}
-	switch alias {
-	case "system":
-		s, e := socketSession(siteSocket)
-		return s, alias, e
-	case "user-service":
-		s, e := socketSession(userSocket())
-		return s, alias, e
+	if systemInstalled {
+		return entry{Profile: "system"}, nil
 	}
-	s, e := personalBackend(alias)
-	return s, alias, e
+	return entry{}, fail("select --profile NAME or --host SSH_ALIAS; save it with bucketport config default --profile NAME or --host SSH_ALIAS")
+}
+
+func openClient(requested entry) (*Client, error) {
+	target := requested
+	if requested == (entry{}) {
+		cfg, err := loadConfig()
+		if err != nil {
+			return nil, err
+		}
+		target, err = selectedEntry(requested, cfg, linuxService && present("/etc/systemd/system/bucketport.service"))
+		if err != nil {
+			return nil, err
+		}
+	} else if err := target.validate(); err != nil {
+		return nil, err
+	}
+
+	var s Session
+	var err error
+	switch {
+	case target.Host != "":
+		s, err = remoteSession(target.Host)
+	case target.Profile == "system":
+		if !linuxService {
+			err = clientOnly()
+		} else {
+			s, err = socketSession(siteSocket)
+		}
+	case target.Profile == "user-service":
+		if !linuxService {
+			err = clientOnly()
+		} else {
+			s, err = socketSession(userSocket())
+		}
+	default:
+		s, err = personalBackend(target.Profile)
+	}
+	if err == nil {
+		var c *Client
+		c, err = client(s, target)
+		if err == nil {
+			return c, nil
+		}
+		s.Close()
+	}
+	return nil, fmt.Errorf("%s: %w", target.label(), err)
 }

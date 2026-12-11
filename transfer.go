@@ -22,10 +22,10 @@ func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/
 type Client struct {
 	s           Session
 	h           Hello
-	label, cwd  string
+	target      entry
+	cwd         string
 	pages       map[string]cachedPage
 	jobs        int
-	managed     bool
 	progress    *progress
 	activity    *activity
 	archiveRoot string
@@ -36,7 +36,7 @@ type cachedPage struct {
 	expires time.Time
 }
 
-func client(s Session, label string) (*Client, error) {
+func client(s Session, target entry) (*Client, error) {
 	a, e := s.Call(Request{Op: "hello"})
 	if e != nil {
 		return nil, e
@@ -44,7 +44,7 @@ func client(s Session, label string) (*Client, error) {
 	if a.Hello == nil || a.Hello.Version != protocol {
 		return nil, fail("incompatible control protocol")
 	}
-	return &Client{s: s, h: *a.Hello, label: label, cwd: a.Hello.Home, pages: map[string]cachedPage{}, jobs: 1}, nil
+	return &Client{s: s, h: *a.Hello, target: target, cwd: a.Hello.Home, pages: map[string]cachedPage{}, jobs: 1}, nil
 }
 func (c *Client) path(p string) (string, error) { return absolute(c.cwd, p) }
 func (c *Client) stat(p string) (Info, error) {

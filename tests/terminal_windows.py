@@ -27,8 +27,8 @@ with tempfile.TemporaryDirectory() as work:
     env = dict(os.environ, XDG_CONFIG_HOME=work, XDG_STATE_HOME=work, PROMPT="bp-parent$G")
     csv = Path(work, "test.csv")
     csv.write_text("Access Key Id,Secret Access Key\nexample,example\n")
-    subprocess.run([binary, "config", "bind", "demo", "--credentials-file", csv], env=env, check=True)
-    subprocess.run([binary, "config", "add", "lab", "--region", "cn-east-4", "--root",
+    subprocess.run([binary, "credential", "bind", "demo", "--file", csv], env=env, check=True)
+    subprocess.run([binary, "profile", "add", "lab", "--region", "cn-east-4", "--root",
                     "obs://example/work/", "--home", "alice", "--credential", "demo"], env=env, check=True)
     proc = PtyProcess.spawn([env["COMSPEC"], "/d"], env=env)
     try:

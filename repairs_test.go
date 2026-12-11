@@ -38,7 +38,7 @@ func TestEntryOptions(t *testing.T) {
 			t.Fatalf("in-shell selection accepted: %s", line)
 		}
 	}
-	for _, cmd := range []string{"purge", "config show", "service status --user", "service start --system"} {
+	for _, cmd := range []string{"purge", "profile list", "service status --user", "service start --system"} {
 		for _, flag := range completions(nil, strings.Fields(cmd), "--") {
 			if flag == "--profile" || flag == "--host" {
 				t.Fatal(cmd, flag)
@@ -54,7 +54,7 @@ func TestEntryOptions(t *testing.T) {
 func TestUTF8BeforeRemovalAndSerialization(t *testing.T) {
 	isolated(t)
 	root := t.TempDir()
-	c, err := client(testBackend(), "test")
+	c, err := client(testBackend(), entry{Profile: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestArchiveRefusesBucketIgnoringCreateOnly(t *testing.T) {
 	old := directHTTP
 	directHTTP = server.Client()
 	defer func() { directHTTP = old }()
-	c, err := client(s, "test")
+	c, err := client(s, entry{Profile: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}

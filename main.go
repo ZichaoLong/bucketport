@@ -21,9 +21,10 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  put -r ./dir dir       get -r dir ./dir       cd, ls, pwd, stat, cp, mv, rm
-  bucketport help COMMAND                 bucketport help config add
-  bucketport config | install | uninstall | purge | service | completion
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | put | get | cp | mv | rm
+  bucketport config default [--profile ALIAS | --host SSH_ALIAS]
+  bucketport help COMMAND                 bucketport help profile add
+  bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
   Cold archives: archive, restore, view, verify, retire, archive-abort
 `
 
@@ -94,167 +95,200 @@ func scope(o options) (bool, error) {
 	return o.b["system"], nil
 }
 func configCmd(a []string, o options) (any, error) {
-	if len(a) == 0 {
-		return nil, fail("config action required")
+	if len(a) < 2 {
+		return nil, fail("choose a %s action", a[0])
 	}
-	action := a[0]
-	if action == "site" && os.Geteuid() != 0 {
-		return nil, rootRequired()
-	}
-	args := a[1:]
-	switch action {
-	case "jobs":
-		if len(args) != 1 {
-			return nil, fail("usage: config jobs N")
+	key := docKey(a)
+	args := a[len(strings.Fields(key)):]
+	switch key {
+	case "config jobs":
+		if len(args) == 0 {
+			cfg, err := loadConfig()
+			return personalJobs(cfg), err
 		}
-		n, e := strconv.Atoi(args[0])
-		if e != nil || n < 1 || n > 256 {
+		if err := need(args, 1, "config jobs [N]"); err != nil {
+			return nil, err
+		}
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 || n > 256 {
 			return nil, fail("jobs must be 1..256")
 		}
 		return n, editConfig(func(c *Config) error { c.Jobs = n; return nil })
-	case "limits":
+	case "config default":
 		if len(args) != 0 {
-			return nil, fail("unexpected argument")
+			return nil, fail("usage: config default [--profile NAME | --host SSH_ALIAS]")
 		}
-		return configureLimits(o)
-	case "status":
-		cfg, e := loadConfig()
-		if e != nil {
-			return nil, e
+		e := entry{Profile: o.v["profile"], Host: o.v["host"]}
+		if e == (entry{}) {
+			cfg, err := loadConfig()
+			return cfg.Default, err
 		}
-		status, managed, e := hostStatus()
-		if e != nil {
-			return nil, e
+		if err := e.validate(); err != nil {
+			return nil, err
 		}
-		return map[string]any{"personal_jobs": personalJobs(cfg), "managed": managed, "host": status}, nil
-	case "show":
-		return loadConfig()
-	case "bind":
-		if e := need(args, 1, "config bind REF --credentials-file CSV"); e != nil {
-			return nil, e
+		return e, editConfig(func(c *Config) error {
+			if e.Profile != "" && e.Profile != "system" && e.Profile != "user-service" {
+				if _, ok := c.Profiles[e.Profile]; !ok {
+					return fail("unknown personal profile %q", e.Profile)
+				}
+			}
+			c.Default = &e
+			return nil
+		})
+	case "credential bind":
+		if err := need(args, 1, "credential bind REF --file CSV"); err != nil {
+			return nil, err
 		}
-		if !nameRE.MatchString(args[0]) || o.v["credentials-file"] == "" {
+		if !nameRE.MatchString(args[0]) || o.v["file"] == "" {
 			return nil, fail("credential alias and file required")
 		}
-		p, e := filepath.Abs(o.v["credentials-file"])
-		if e != nil {
-			return nil, e
+		p, err := filepath.Abs(o.v["file"])
+		if err != nil {
+			return nil, err
 		}
-		if _, e = readCredentials(p); e != nil {
-			return nil, e
+		if _, err = readCredentials(p); err != nil {
+			return nil, err
 		}
 		return nil, editConfig(func(c *Config) error { c.Credentials[args[0]] = p; return nil })
-	case "add", "site":
-		bucket, prefix, e := parseRoot(o.v["root"])
-		if e != nil {
-			return nil, e
+	case "profile list", "profile show":
+		cfg, err := loadConfig()
+		if err != nil {
+			return nil, err
+		}
+		if key == "profile list" && len(args) == 0 {
+			return cfg.Profiles, nil
+		}
+		if key == "profile show" && len(args) == 1 {
+			if p, ok := cfg.Profiles[args[0]]; ok {
+				return p, nil
+			}
+			return nil, fail("unknown personal profile %q", args[0])
+		}
+		return nil, fail("usage: profile list | profile show NAME")
+	case "profile add", "site configure":
+		bucket, prefix, err := parseRoot(o.v["root"])
+		if err != nil {
+			return nil, err
 		}
 		home := o.v["home"]
 		if home == "" {
 			home = currentName()
 		}
 		ref := o.v["credential"]
-		if action == "site" {
+		if key == "site configure" {
 			ref = "site"
 		}
 		p := Profile{o.v["region"], bucket, prefix, home, ref}
-		if e = p.validate(); e != nil {
-			return nil, e
+		if err = p.validate(); err != nil {
+			return nil, err
 		}
-		if action == "site" {
+		if key == "site configure" {
 			if len(args) != 0 {
-				return nil, fail("unexpected config site argument")
+				return nil, fail("unexpected site configure argument")
 			}
-			var admins []string
-			for _, v := range strings.Split(o.v["admins"], ",") {
-				if !nameRE.MatchString(v) {
-					return nil, fail("supply valid --admins login names")
-				}
-				admins = append(admins, v)
-			}
-			identity, e := readCredentials(o.v["credentials-file"])
-			if e != nil {
-				return nil, e
-			}
-			var members []string
-			if raw := o.v["members"]; raw != "" {
-				for _, n := range strings.Split(raw, ",") {
-					if !nameRE.MatchString(n) {
-						return nil, fail("invalid site member")
-					}
-					members = append(members, n)
-				}
-			}
-			lock, e := fileLock(siteConfig + ".lock")
-			if e != nil {
-				return nil, e
-			}
-			defer lock()
-			var previous Site
-			if e = readJSON(siteConfig, &previous); e != nil && !errors.Is(e, os.ErrNotExist) {
-				return nil, e
-			}
-			return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits})
+			return configureSite(p, o)
 		}
 		if len(args) != 1 || !validAlias(args[0]) {
 			return nil, fail("invalid or reserved profile alias")
 		}
 		return nil, editConfig(func(c *Config) error { c.Profiles[args[0]] = p; return nil })
-	case "remove", "default":
-		if e := need(args, 1, "config "+action+" ALIAS"); e != nil {
-			return nil, e
+	case "site limits":
+		if len(args) != 0 {
+			return nil, fail("usage: site limits [set OPTIONS]")
+		}
+		st, managed, err := hostStatus()
+		if err == nil && !managed {
+			err = fail("local system site is unavailable")
+		}
+		return st, err
+	case "site limits set":
+		if len(args) != 0 {
+			return nil, fail("unexpected site limits set argument")
+		}
+		return configureLimits(o)
+	case "profile remove":
+		if err := need(args, 1, "profile remove NAME"); err != nil {
+			return nil, err
 		}
 		return nil, editConfig(func(c *Config) error {
-			alias := args[0]
-			if _, ok := c.Profiles[alias]; !ok && (action != "default" || alias != "system" && alias != "user-service") {
-				return fail("unknown profile")
+			if _, ok := c.Profiles[args[0]]; !ok {
+				return fail("unknown personal profile %q", args[0])
 			}
-			if action == "remove" {
-				delete(c.Profiles, alias)
-				if c.Default == alias {
-					c.Default = ""
-				}
-			} else {
-				c.Default = alias
-			}
+			// Retain the saved selection. Resolving a removed default must fail
+			// rather than send the next operation to a different namespace.
+			delete(c.Profiles, args[0])
 			return nil
 		})
-	case "export", "import":
-		if e := need(args, 1, "config "+action+" FILE"); e != nil {
-			return nil, e
+	case "profile export", "profile import":
+		if err := need(args, 1, key+" FILE"); err != nil {
+			return nil, err
 		}
-		if action == "export" {
-			c, e := loadConfig()
-			if e != nil {
-				return nil, e
+		if key == "profile export" {
+			c, err := loadConfig()
+			if err != nil {
+				return nil, err
 			}
-			c.Credentials = nil
-			c.Jobs = 0
-			return nil, writeJSON(args[0], c)
+			return nil, writeJSON(args[0], Config{Profiles: c.Profiles})
 		}
-		var in Config
-		if e := readJSON(args[0], &in); e != nil {
-			return nil, e
+		var in struct {
+			Profiles map[string]Profile `json:"profiles"`
+		}
+		if err := readJSON(args[0], &in); err != nil {
+			return nil, err
+		}
+		if in.Profiles == nil {
+			return nil, fail("missing profiles in import")
 		}
 		return nil, editConfig(func(c *Config) error {
 			for name, p := range in.Profiles {
 				if !validAlias(name) {
 					return fail("invalid profile alias")
 				}
-				if e := p.validate(); e != nil {
-					return e
+				if err := p.validate(); err != nil {
+					return err
 				}
 				c.Profiles[name] = p
-			}
-			if c.Default == "" {
-				if _, ok := c.Profiles[in.Default]; ok {
-					c.Default = in.Default
-				}
 			}
 			return nil
 		})
 	}
-	return nil, fail("unknown config action")
+	return nil, fail("unknown %s action %q", a[0], a[1])
+}
+
+func configureSite(p Profile, o options) (any, error) {
+	if os.Geteuid() != 0 {
+		return nil, rootRequired()
+	}
+	var admins []string
+	for _, v := range strings.Split(o.v["admins"], ",") {
+		if !nameRE.MatchString(v) {
+			return nil, fail("supply valid --admins login names")
+		}
+		admins = append(admins, v)
+	}
+	identity, e := readCredentials(o.v["credentials-file"])
+	if e != nil {
+		return nil, e
+	}
+	var members []string
+	if raw := o.v["members"]; raw != "" {
+		for _, n := range strings.Split(raw, ",") {
+			if !nameRE.MatchString(n) {
+				return nil, fail("invalid site member")
+			}
+			members = append(members, n)
+		}
+	}
+	lock, e := fileLock(siteConfig + ".lock")
+	if e != nil {
+		return nil, e
+	}
+	defer lock()
+	var previous Site
+	if e = readJSON(siteConfig, &previous); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return nil, e
+	}
+	return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits})
 }
 func validAlias(s string) bool { return nameRE.MatchString(s) && s != "system" && s != "user-service" }
 func emit(v any, machine bool) error {
@@ -453,7 +487,7 @@ func (c *Client) shell() error {
 	for {
 		var line string
 		if interactive {
-			label := c.label
+			label := c.target.label()
 			if c.filesView != nil {
 				label += "[清单·只读]"
 			}
@@ -558,7 +592,7 @@ func run(a []string) (err error) {
 	if e = validateFlags(args, o, true); e != nil {
 		return e
 	}
-	if !linuxService && (cmd == "service" || cmd == "members" || cmd == "serve" || cmd == "bridge" || o.b["system"] || cmd == "config" && len(args) > 1 && args[1] == "site") {
+	if !linuxService && (cmd == "service" || cmd == "members" || cmd == "serve" || cmd == "bridge" || o.b["system"] || cmd == "site") {
 		return clientOnly()
 	}
 	switch cmd {
@@ -636,26 +670,25 @@ func run(a []string) (err error) {
 			return emit(nil, true)
 		}
 		return e
-	case "config":
-		v, e := configCmd(args[1:], o)
+	case "config", "profile", "credential", "site":
+		v, e := configCmd(args, o)
 		if e != nil {
 			return e
 		}
 		return emit(v, o.b["json"])
 	}
-	s, label, e := openSession(o.v["profile"], o.v["host"])
+	if shellOnly(cmd) {
+		return fail("use %s inside bucketport shell", cmd)
+	}
+	c, e := openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
 	if e != nil {
 		return e
 	}
 	defer func() {
-		if closeErr := s.Close(); err == nil {
+		if closeErr := c.s.Close(); err == nil {
 			err = closeErr
 		}
 	}()
-	c, e := client(s, label)
-	if e != nil {
-		return e
-	}
 	if cmd == "shell" {
 		return c.shell()
 	}

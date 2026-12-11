@@ -8,7 +8,7 @@
 
 ```sh
 sudo ./bucketport install --system
-sudo /usr/local/bin/bucketport config site \
+sudo /usr/local/bin/bucketport site configure \
   --region cn-east-4 \
   --root obs://example-bucket/team/bucketport/ \
   --credentials-file /root/.secrets/obs-credentials.csv \
@@ -18,11 +18,11 @@ bucketport service status --system --json
 bucketport --profile system shell
 ```
 
-`config site` 接受华为云导出的单身份 CSV，表头含 `Access Key Id` 和 `Secret Access Key`，可另有 `User Name`。将原文件权限设为 `0600`。命令从文件读取凭据，将站点配置与凭据原子写入 `/etc/bucketport/site.json`（root 所有，`0600`）。systemd 将它交给以专用 `bucketport` 系统账户运行的进程。运行 `config site` 重新全量配置或轮换凭据后，运行 `service restart --system` 使新配置生效。
+`site configure` 接受华为云导出的单身份 CSV，表头含 `Access Key Id` 和 `Secret Access Key`，可另有 `User Name`。将原文件权限设为 `0600`。命令从文件读取凭据，将站点配置与凭据原子写入 `/etc/bucketport/site.json`（root 所有，`0600`）。systemd 将它交给以专用 `bucketport` 系统账户运行的进程。运行 `site configure` 重新全量配置或轮换凭据后，运行 `service restart --system` 使新配置生效。
 
 `--admins` 是可向 `/public` 发布的 Linux 登录名列表，UID 0 也有发布权。默认接受可解析的本地 UID。站点登录名与个人逻辑家目录名最长 96 个字符，以字母、数字或下划线开头，后续还可以包含点和连字符。小范围试用可在配置命令中补充 `--members alice,bob`，此时只接受列出的成员、管理员和 UID 0。变更后重启会结束已有控制会话。已经签发的单对象 URL 仍可能在到期前使用。
 
-现有站点轮换 AK/SK 时，沿用实际区域、桶、根前缀、管理员和成员范围。`config site` 会重写这些字段，仅继承原并发策略。在使用成员名单的站点，省略 `--members` 会使站点在重启后向所有可解析的本地账户开放。
+现有站点轮换 AK/SK 时，沿用实际区域、桶、根前缀、管理员和成员范围。`site configure` 会重写这些字段，仅继承原并发策略。在使用成员名单的站点，省略 `--members` 会使站点在重启后向所有可解析的本地账户开放。
 
 ```sh
 sudo bucketport --profile system put ./dataset-v1.tar /public/datasets/v1.tar
@@ -37,14 +37,14 @@ sudo bucketport service disable --system
 ## 并发配置
 
 ```sh
-sudo bucketport config limits --jobs 4 --per-uid 8 --total 32 --control-uid 16 --control-total 128
+sudo bucketport site limits set --per-command 4 --per-user 8 --total 32 --control-uid 16 --control-total 128
 sudo bucketport service restart --system
-bucketport config status --json
+bucketport site limits --json
 ```
 
-`jobs` 是本机每条命令的上限，`per-uid` 汇总同一 Linux UID 的进程，`total` 是全机在途直传的上限。数据名额在 `/run/bucketport/limits.sock` 上按内核提供的 UID、PID 分配。多名用户排队时，空出的名额优先分给当前占用更少且尚可获准的 UID，已开始的段可以完成。连接关闭或进程退出会释放名额。设置须满足 `1 ≤ jobs ≤ per-uid ≤ total`。策略适用于在该机运行的 Bucketport 客户端，系统级网络整形或其他程序的流量由操作系统管理。
+本站本机的 `--profile system` 使用这组数据名额。`--per-command` 限制每条命令，`--per-user` 汇总同一 Linux UID 的进程，`--total` 限制所有 UID 合计占用。设置须满足 `1 ≤ per-command ≤ per-user ≤ total`，单命令上限为 256，总上限为 65536。用户显式请求超过单命令上限时会得到错误。合法请求从 `/run/bucketport/limits.sock` 按内核提供的 UID、PID 取得名额。多名用户排队时，优先分给当前占用更少且尚可获准的 UID。连接关闭或进程退出会释放名额。
 
-通过 SSH 使用本站的笔记本直接连接 OBS，笔记本上的文件并发由其本机控制。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名等控制请求，默认 16、128。不同 SSH 会话按远端 UID 汇总，单个交互会话可同时等待多份响应。这两项与数据名额独立。个人机器使用 `config jobs N` 或 `put/get --jobs N`，支持 1 至 256。`config status` 报告执行命令所在机器的策略和即时占用。
+通过 SSH 使用本站时，发起命令的客户机直接连接 OBS，在自己的机器上用 `config jobs N` 或 `put/get --jobs N` 设置文件并发。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名、分段等控制请求，默认 16、128。不同 SSH 会话按站点 UID 汇总。本站用户的个人 profile 同样使用客户机并发设置，签名使用个人绑定的 AK/SK。
 
 用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。归档布局用于已稳定的数据，覆盖同一个归档、源清理和旧代回收应避开同时写入同一归档的窗口。每个发布者使用独立的快照目录即可并行发布。存在已上传但未被当前清单引用的分片时，工具仅凭可核实的归档或退役记录清理相应版本。
 
@@ -52,7 +52,7 @@ bucketport config status --json
 
 | 虚拟目录 | OBS 中相对站点根的位置 | 授权 |
 | --- | --- | --- |
-| `/`、`/home` | 由服务合成 | 成员只能枚举公共入口和自己的家目录 |
+| `/`、`/home` | 由服务合成 | 根下可见 `home/` 和 `public/`。成员可分页列举已绑定且仍符合本站准入条件的登录名 |
 | `/home/<登录名>/` | `users/<随机标识>/` | 对应 UID 可读写 |
 | `/public/` | `public/` | 所有成员可读，管理员可写 |
 
@@ -65,6 +65,8 @@ bucketport config status --json
 ## 保存账户绑定
 
 首次连接会把 Linux UID、当时的登录名及随机家目录标识存入 `/var/lib/bucketport/members/`。笔记本连接同一 SSH 账户时取得同一个绑定。管理员在允许改名、回收 UID 或重装前，应导出映射，并将备份保存在与安装目录分离的受保护位置。
+
+`ls /home` 按绑定记录枚举并核对当前 UID、登录名和准入资格。尚未绑定的账户，以及已删除、改名或撤销资格的绑定均不出现在新列表中。目录项只包含名字和目录标记，路径授权仍由服务逐请求执行。管理员对其他成员家目录也遵循同一 UID 边界。
 
 ```sh
 sudo bucketport members export /root/backups/bucketport-members.json
@@ -90,7 +92,7 @@ sudo ./bucketport install --system
 sudo /usr/local/bin/bucketport service restart --system
 /usr/local/bin/bucketport --version
 /usr/local/bin/bucketport service status --system --json
-/usr/local/bin/bucketport config status --json
+/usr/local/bin/bucketport --profile system status --json
 /usr/local/bin/bucketport --profile system ls /public --limit 1 --json
 ```
 

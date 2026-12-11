@@ -20,7 +20,7 @@ rm "实验/最终.bin"
 exit
 ```
 
-`cd` 无参数回自己的虚拟家目录。`ls /home` 只列出自己的名字。站点成员可浏览和下载 `/public`，发布和清理公共数据由站点管理员操作。请管理员把需要共同访问的数据发布到 `/public`，其他用户即可直接下载或在 OBS 内复制到自己的家目录。普通成员对自己的可写目录负责。
+`cd` 在 shell 内切换目录，无参数回自己的虚拟家目录。共享站点的 `ls /home` 按登录名排序，列出已绑定且仍有访问资格的成员。其他成员的目录名可见，进入、列举和读写该目录均返回 `denied`。个人 profile 的 `/home` 只列出该 profile 的逻辑家目录。站点成员可浏览和下载 `/public`，发布和清理公共数据由站点管理员操作。
 
 对象名中的 `/` 形成可浏览的前缀。`put` 可以直接写入新的子路径。`ls PATH` 列出这个前缀的一级子项，单个文件的信息用 `stat PATH`。`ls --limit 100` 控制每页的条数，后续使用输出中的 `--cursor` 和同一目录继续。交互进程缓存同一页 4 秒。`ls --refresh` 强制重读。普通浏览直接查询 OBS，不维护一份要随每次写入更新的全站文件清单。
 
@@ -37,7 +37,7 @@ bucketport --host obs-site rm --recursive archived/weights
 
 每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host obs-site shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
 
-进入 `shell` 后，提示符显示本次会话的入口与当前目录。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。v0.3.1 会接受内层文件命令上的 `--host` 和 `--profile`，操作仍在提示符所示的入口执行。
+进入 `shell` 后，提示符显示本次会话的入口与当前目录，输入 `status` 可查看当前身份和并发。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。
 
 站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
 
@@ -52,14 +52,20 @@ bucketport --host obs-site rm --recursive archived/weights
 `put -r` 和 `get -r` 以文件为单位并发。终端在扫描时显示已发现的数量，扫描完成后显示总数，以及已核验、跳过和复用的进度。大文件显示哈希、等待名额、授权、传输或最终核验阶段。速度为本次命令的平均值。重试的已完成部分计入复用字节。进度写入交互终端的标准错误，`--json` 和重定向标准错误适合脚本。
 
 ```sh
-bucketport config status
-bucketport config jobs 4
+bucketport --profile system status
+bucketport config jobs 12
 bucketport --host obs-site get -r runs ./runs --jobs 6
 bucketport put --help
-bucketport help config add
+bucketport help profile add
 ```
 
-个人机器可以设置默认并发，或用单条命令的 `--jobs N` 临时调整。在安装了系统站点的机器上发起传输时，系统策略适用于站点入口、个人别名和 SSH 入口。指定较小的 `--jobs` 可以降低本次并发。管理机显示的 `host_active` 是正在持有本机传输名额的数量，单个大文件按顺序传输各段。
+| 本次入口 | 由谁签名 | 直传并发 |
+| --- | --- | --- |
+| 本机 `--profile system` | 系统站点按 Linux UID 授权 | 使用站点单命令上限，可用 `--jobs` 调低。同一 UID 和本站整体各有共享上限 |
+| 个人 `--profile NAME` 或 `user-service` | 当前用户绑定的云身份 | 使用这台客户机的 `config jobs`，`put/get --jobs N` 可临时覆盖 |
+| `--host SSH_ALIAS` | 远端站点按 SSH 登录用户的 UID 授权 | 客户机按个人并发设置与 OBS 直传。远端站点调度浏览、签名与分段等控制请求 |
+
+个人并发默认 4，可设 1–256。即使各入口使用的云身份相同，并发仍按所选入口执行。请求超过站点单命令上限会报错，合法请求遇到名额占满时会排队。单个大文件按顺序传输各段。`bucketport site limits --json` 中的 `host_active` 是正在持有本站本机数据名额的数量。
 
 ## 可选的冷数据归档
 
@@ -102,20 +108,20 @@ v0.3.1 遗留的 `.part` 在原状态记录仍在时可直接续用。若旧记�
 在自己的机器上绑定已存在的华为云访问密钥 CSV。文件只应对当前用户可读。个人模式直接使用已获授权的区域、桶和前缀，每个别名可以复用同一个凭据引用。
 
 ```sh
-bucketport config bind mykey --credentials-file ~/.secrets/credentials.csv
-bucketport config add east --region cn-east-4 --root obs://example-east/my-prefix/ --credential mykey --home research
-bucketport config add southwest --region cn-southwest-2 --root obs://example-southwest/my-prefix/ --credential mykey --home research
-bucketport config default east
+bucketport credential bind mykey --file ~/.secrets/credentials.csv
+bucketport profile add east --region cn-east-4 --root obs://example-east/my-prefix/ --credential mykey --home research
+bucketport profile add southwest --region cn-southwest-2 --root obs://example-southwest/my-prefix/ --credential mykey --home research
+bucketport config default --profile east
 bucketport --profile east shell
 bucketport --profile southwest ls
-bucketport config export ./bucketport-profiles.json
+bucketport profile export ./bucketport-profiles.json
 ```
 
 在另一台机器导入导出的 JSON，再绑定同名凭据引用。导出文件包含桶、前缀、逻辑家目录和引用名，凭据值与本地凭据文件路径只在各自机器上管理。`--home research` 固定虚拟路径为 `/home/research`，即便两台机器的系统登录名不同，也能复用命令。相同区域、桶和实际前缀指向同一份数据。个人模式的家目录直接映射到选定的前缀。
 
 ```sh
-bucketport config import ./bucketport-profiles.json
-bucketport config bind mykey --credentials-file ~/.private/obs.csv
+bucketport profile import ./bucketport-profiles.json
+bucketport credential bind mykey --file ~/.private/obs.csv
 bucketport --profile east ls /home/research
 ```
 
@@ -129,7 +135,19 @@ bucketport service restart --user --profile southwest
 bucketport service disable --user
 ```
 
-`system` 选本机的公共站点，`user-service` 选本机个人服务，`east` 等个人别名选该配置直连。`--host obs-site` 总是选择远端系统站点。显式选择优先。本地没有显式选择时，依次使用已配置默认值、已安装的系统站点、名为 `personal` 的别名、唯一的个人别名，最后尝试系统站点。指定或默认的入口连接失败会报错。个人服务已在运行时，更换其活动别名用 `restart --user --profile ALIAS`。导入配置可合并同名个人别名，原有默认配置保留。
+`--profile` 和 `--host` 每次只选一个。选择顺序是本次显式入口、当前用户在本机保存的默认入口、已安装的本机系统站点。三者均无时，命令提示选择入口。所选站点不可用、默认 profile 被删除或缺少绑定凭据时，命令报错并停止。
+
+```sh
+bucketport profile list
+bucketport profile show east
+bucketport config default --profile system
+# 在另一台客户机使用其 OpenSSH 别名作为默认入口
+bucketport config default --host obs-site
+bucketport config default
+bucketport status
+```
+
+`profile import` 合并个人定义并更新同名项，各客户机独立保存默认入口、并发和凭据文件路径。系统站点的内置密钥由服务保管，建立个人 profile 需要绑定用户自己可读的凭据文件。个人服务已在运行时，用 `service restart --user --profile ALIAS` 更换其活动 profile。
 
 ## 站点和个人空间之间复制
 

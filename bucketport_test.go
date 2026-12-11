@@ -84,22 +84,22 @@ func TestPortableConfig(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	runOK("config", "bind", "team", "--credentials-file", csv)
-	runOK("config", "add", "east", "--region", "cn-east-4", "--root", "obs://demo/base/", "--home", "stable", "--credential", "team")
-	runOK("config", "default", "east")
+	runOK("credential", "bind", "team", "--file", csv)
+	runOK("profile", "add", "east", "--region", "cn-east-4", "--root", "obs://demo/base/", "--home", "stable", "--credential", "team")
+	runOK("config", "default", "--profile", "east")
 	exp := filepath.Join(dir, "portable.json")
-	runOK("config", "export", exp)
+	runOK("profile", "export", exp)
 	raw, _ := os.ReadFile(exp)
 	if strings.Contains(string(raw), dir) || strings.Contains(string(raw), "test-secret") || strings.Contains(string(raw), "test-id") {
 		t.Fatal("portable configuration leaked a secret or machine path")
 	}
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "second-machine"))
-	runOK("config", "import", exp)
+	runOK("profile", "import", exp)
 	p, e := loadConfig()
-	if e != nil || len(p.Credentials) != 0 || p.Profiles["east"].Home != "stable" || p.Default != "east" {
+	if e != nil || len(p.Credentials) != 0 || p.Profiles["east"].Home != "stable" || p.Default != nil {
 		t.Fatal(p, e)
 	}
-	if _, _, e = openSession("east", ""); e == nil {
+	if _, e = openClient(entry{Profile: "east"}); e == nil {
 		t.Fatal("missing credential must not change profile")
 	}
 	if _, e = parseCredentials(strings.NewReader("User Name,Access Key Id,Secret Access Key\nx,a,b\nx,c,d\n")); e == nil {
@@ -196,7 +196,7 @@ func TestShellAndEndpoints(t *testing.T) {
 		t.Fatal("unterminated quote")
 	}
 	b := testBackend()
-	c, e := client(b, "test")
+	c, e := client(b, entry{Profile: "test"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -255,7 +255,7 @@ func TestMoveLostDeleteResponse(t *testing.T) {
 	src := "/home/alice/src"
 	dst := "/home/alice/dst"
 	s := &memStore{Backend: testBackend(), items: map[string]Info{src: {ETag: "etag-1", Size: 12}}, dropAfterDelete: true}
-	c, e := client(s, "test")
+	c, e := client(s, entry{Profile: "test"})
 	if e != nil {
 		t.Fatal(e)
 	}
