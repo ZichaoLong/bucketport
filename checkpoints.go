@@ -42,15 +42,25 @@ func configuredPool() (string, error) {
 	if !linuxService {
 		return "", nil
 	}
+	return checkpointRootFrom(checkpointConfig)
+}
+
+func checkpointRootFrom(config string) (string, error) {
 	var cfg struct {
 		Root string `json:"checkpoint_root"`
 	}
-	err := readJSON(checkpointConfig, &cfg)
+	err := readJSON(config, &cfg)
+	if errors.Is(err, os.ErrPermission) {
+		// Older service-only installations keep their entire configuration directory private.
+		if _, parentErr := os.Stat(filepath.Dir(config) + string(os.PathSeparator) + "."); errors.Is(parentErr, os.ErrPermission) {
+			return "", nil
+		}
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil || !filepath.IsAbs(cfg.Root) || cfg.Root != filepath.Clean(cfg.Root) || cfg.Root == "/" {
-		return "", fail("invalid %s", checkpointConfig)
+		return "", fail("invalid %s", config)
 	}
 	if err = checkPool(cfg.Root); err != nil {
 		return "", err
