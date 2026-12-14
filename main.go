@@ -25,7 +25,8 @@ const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
-  Training datasets: dataset create|show|samples|save-order|repack|prefetch|verify\n  Cold archives: archive, restore, view, verify, retire, archive-abort
+  Training datasets: dataset create|show|samples|save-order|repack|prefetch|verify
+  Cold archives: archive, restore, view, verify, retire, archive-abort
 `
 
 type options struct {

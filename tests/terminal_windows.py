@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as work:
         for end in ("exit\r", "quit\r", "\x04"):
             proc.write(f'"{binary}" --profile lab shell\r')
             welcome = vt.sub("", until(proc, "lab:/home/alice>"))
-            for hint in ("du ", "pack dir dir.tar", "link dir.tar"):
+            for hint in ("du ", "tar dir dir.tar", "link dir.tar"):
                 assert hint in welcome, hint
             proc.write("help du\r")
             assert "du --max-depth 1 ." in vt.sub("", until(proc, "lab:/home/alice>"))

@@ -115,16 +115,31 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if op == "restore" || op == "verify" || op == "retire" {
 		return c.archiveCommand(args, o)
 	}
-	if (op == "ls" || op == "cd" || op == "get" && len(args) == 3) && (len(args) > 1 || op == "ls") && !o.b["shards"] {
+	if op == "get" && len(args) == 3 && !o.b["recursive"] {
+		result, err := c.execute(args, o)
+		if !isCode(err, "not_found") && !isCode(err, "path") {
+			return result, err
+		}
+		p, e := c.path(args[1])
+		if e != nil {
+			return nil, e
+		}
+		if value, ok, e := c.datasetMemberCommand(args, o, p); ok || e != nil {
+			return value, e
+		}
+		return result, err
+	}
+	browse := (op == "ls" && len(args) <= 2) || (op == "cd" && len(args) == 2) || (op == "get" && len(args) == 3)
+	if browse && !o.b["shards"] {
 		p := c.cwd
 		var e error
 		if len(args) > 1 {
 			p, e = c.path(args[1])
+			if e != nil {
+				return nil, e
+			}
 		}
-		if e != nil {
-			return nil, e
-		}
-		if p != "/" && p != "/home" && p != c.h.Home && p != "/public" {
+		if p != "/" && p != "/public" && p != "/home" && p != c.h.Home {
 			if result, ok, err := c.datasetMemberCommand(args, o, p); ok || err != nil {
 				return result, err
 			}

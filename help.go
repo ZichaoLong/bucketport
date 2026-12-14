@@ -17,7 +17,7 @@ var commands = map[string]commandDoc{
 	"dataset create":     {"dataset create LOCAL_DIR|TAR|obs:PATH DEST", "从目录或 tar、tar.zst 构建只读训练布局。", "layout shard-mib dry-run abort", "dataset create ./images training/v1 --layout layout.json"},
 	"dataset show":       {"dataset show ROOT", "查看布局、内容版本、文件和样本数。", "", "dataset show training/v1"},
 	"dataset samples":    {"dataset samples ROOT [--order ORDER]", "输出含版本头的 JSONL 采样清单。", "order", "dataset samples training/v1"},
-	"dataset save-order": {"dataset save-order ROOT DEST [--from FILE]", "仅发布采样记录，可使用记录了实际帧号的 JSONL。", "from", "dataset save-order training/v1 orders/epoch1 --from epoch.jsonl"},
+	"dataset save-order": {"dataset save-order ROOT DEST [--from FILE] [--seed SEED]", "仅发布采样记录，可使用记录了实际帧号的 JSONL。", "from seed", "dataset save-order training/v1 orders/epoch1 --from epoch.jsonl"},
 	"dataset repack":     {"dataset repack ROOT DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "layout order shard-mib dry-run", "dataset repack training/v1 training/v2 --order orders/epoch1 --dry-run"},
 	"dataset prefetch":   {"dataset prefetch ROOT PATH...", "把相对文件路径交给本机只读挂载预取。", "path wait", "dataset prefetch /public/training/v1 scene/frame.jpg"},
 	"dataset verify":     {"dataset verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "dataset verify training/v1"},
@@ -83,7 +83,7 @@ func init() {
 	}
 }
 
-const valueFlags = "max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from cache-mib prefetch-jobs socket"
+const valueFlags = "max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -99,10 +99,11 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
+	"seed":   "按种子在全数据集重排采样清单，仅排序元数据",
 	"layout": "本地布局规则 JSON", "order": "远端采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
 	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
 	"abort":     "取消这次打包并回收未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
-	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看归档实际分片", "shard-mib": "每个 tar 分片的目标 MiB",
+	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看归档实际分片", "shard-mib": "每个分片的目标大小（MiB）",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的归档代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",
 	"region": "OBS 区域", "root": "OBS 桶和授权前缀", "credential": "凭据引用", "credentials-file": "本机 AK/SK CSV", "home": "个人空间的稳定目录名",

@@ -239,22 +239,26 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		return nil, e
 	}
 	w := dsSampleWriter{c: c, root: target}
-	if file := o.v["from"]; file != "" {
-		f, e := os.Open(file)
-		if e != nil {
-			return nil, e
+	read := func(emit func(dsSample) error) error {
+		file := o.v["from"]
+		if file == "" {
+			return readSamplePages(c, readRoot, source.Pages, source.Count, emit)
+		}
+		f, err := os.Open(file)
+		if err != nil {
+			return err
 		}
 		defer f.Close()
 		input := bufio.NewReader(f)
-		header, e := input.ReadSlice('\n')
-		if e != nil || len(header) > 4096 {
-			return nil, fail("order header required")
+		header, err := input.ReadSlice('\n')
+		if err != nil {
+			return fail("order header required")
 		}
 		var h dsOrder
-		if json.Unmarshal([]byte(header), &h) != nil || h.Format != orderFormat || h.Version != d.m.Version {
-			return nil, fail("order header needs this dataset version")
+		if json.Unmarshal(header, &h) != nil || h.Format != orderFormat || h.Version != d.m.Version {
+			return fail("order header needs this dataset version")
 		}
-		e = readSampleLines(input, func(s dsSample) error {
+		return readSampleLines(input, func(s dsSample) error {
 			for _, p := range s.Paths {
 				f, e := d.lookup(p)
 				if e != nil {
@@ -264,12 +268,15 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 					return fail("sample path is a directory: %s", p)
 				}
 			}
-			return w.add(s)
+			return emit(s)
 		})
-		if e != nil {
-			return nil, e
-		}
-	} else if e = readSamplePages(c, readRoot, source.Pages, source.Count, w.add); e != nil {
+	}
+	if seed, randomize := o.v["seed"]; randomize {
+		e = c.shuffleDatasetOrder(seed, read, w.add)
+	} else {
+		e = read(w.add)
+	}
+	if e != nil {
 		return nil, e
 	}
 	if e = w.flush(); e != nil {

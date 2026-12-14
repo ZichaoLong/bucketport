@@ -227,6 +227,9 @@ func (c *Client) datasetMemberCommand(a []string, o options, p string) (any, boo
 				return write(dst, name, v)
 			})
 		}
+		if !f.Dir {
+			return receipt{Path: local, Size: f.Bytes, SHA: f.Hash, Route: "dataset-to-client"}, true, e
+		}
 		return map[string]string{"path": p, "local": local}, true, e
 	}
 	return nil, false, nil

@@ -137,11 +137,11 @@ sudo ./bucketport purge --system
 
 ## OBS 打包任务
 
-`pack` 的清单、分段校验记录和任务回执在成员自己的 OBS 家目录 `.bucketport-packs/` 下，系统盘和用户配额盘都无需暂存数据。处理公共数据时，普通成员将成品写入自己有写权限的位置。打包需要同桶范围内的 HEAD、LIST、条件 GET、PUT、分段初始化、列举、上传、合并、中止和私有工作对象清理权限。创建任务会通过独立临时键验证桶能强制拒绝覆盖 PUT 和分段合并。配置不支持时在上传成品前报错。
+`tar` 的清单、分段校验记录和任务回执在成员自己的 OBS 家目录 `.bucketport-packs/` 下，系统盘和用户配额盘都无需暂存数据。处理公共数据时，普通成员将成品写入自己有写权限的位置。打包需要同桶范围内的 HEAD、LIST、条件 GET、PUT、分段初始化、列举、上传、合并、中止和私有工作对象清理权限。创建任务会通过独立临时键验证桶能强制拒绝覆盖 PUT 和分段合并。配置不支持时在上传成品前报错。
 
 每条命令按 tar 总长选择 8 至 64 MiB 的分段，小于一段的成品按实际长度分配。源文件按最多 8 MiB 的区间直接读入该缓冲，重试复用同一内存。运行时、网络连接、每页最多 128 项的清单以及最多 10,000 条分段记录也占内存。多个打包进程分别分配缓冲。单条命令顺序传输数据，扫描时可以并发查询对象身份。本机系统入口的 HTTPS 请求仍占站点名额，通过 SSH 入口运行时，打包进程在客户机分配内存并直连 OBS。源和成品同时占 OBS 容量，成品占用持续到其所有者删除。需要一致数据集时，请与数据提供方协调写入窗口。
 
-退役或回收空间前，先让任务完成，或用 `pack 源目录 成品.tar --abort` 取消。完成或取消会删除该代的分页清单和分段收据。每次任务保留两个小记录以区分并发世代和核对重试。对极端中断（例如 OBS 已创建上传 ID，进程在取得或登记 ID 前退出），桶端的“清理未完成分段上传”生命周期规则可兜底，设置的天数也决定长期停顿任务还能否续传。
+退役或回收空间前，先让任务完成，或用 `tar 源目录 成品.tar --abort` 取消。完成或取消会删除该代的分页清单和分段收据。每次任务保留两个小记录以区分并发世代和核对重试。对极端中断（例如 OBS 已创建上传 ID，进程在取得或登记 ID 前退出），桶端的“清理未完成分段上传”生命周期规则可兜底，设置的天数也决定长期停顿任务还能否续传。
 
 ## Linux 客户端的持久断点
 
@@ -159,6 +159,8 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 ## 站点只读挂载
 
 安装 Linux 系统版并启动 bucketport.service 后，可使用发行包的 deploy/bucketport-mount.service。将该文件安装到 /etc/systemd/system/，执行 systemctl daemon-reload 和 systemctl enable --now bucketport-mount。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
+
+Linux 站点可在 /etc/bucketport/client.json 指定 `"dataset_scratch":"/tmp"`，与已有 checkpoint_root 共存。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
 
 FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system dataset prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
 

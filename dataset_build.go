@@ -670,7 +670,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		return nil, e
 	}
-	scratch, e := os.MkdirTemp("", "bucketport-index-")
+	scratch, e := c.datasetTemp("bucketport-index-")
 	if e != nil {
 		return nil, e
 	}

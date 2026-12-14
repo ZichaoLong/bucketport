@@ -1,6 +1,6 @@
 # 训练数据集
 
-共享站点提供只读目录。可以在自己的 OBS 空间制作数据集。站点管理员可向 /public 发布，成员可读取公共目录和自己的目录。Linux 挂载也使用这个身份边界，读取、映射和预取都无需在用户目录落盘。
+共享站点将 OBS 挂载成 Linux 只读目录。可以在自己的 OBS 空间制作数据集。站点管理员可向 /public 发布，成员可读取公共目录和自己的目录。Linux 挂载也使用这个身份边界，读取、映射和预取都无需在用户目录落盘。
 
 ## 读取的三个层次
 
@@ -12,7 +12,7 @@
 
 第一层直接将根指向 `/mnt/bucketport/public/…` 或 `/mnt/bucketport/home/登录名/…`。也可运行 `bucketport ls training/v1/scene`、`bucketport get training/v1/scene/01.jpg ./01.jpg`。普通 OBS 对象也可从挂载点打开。
 
-选用 Python 辅助函数时，将发行包的 `python/` 放到 PYTHONPATH。以下代码在本地盘、NFS 和 Bucketport 上使用同一份相对路径。预取默认在站点登记后立即返回。普通文件系统直接返回 0。队列满或服务不可用时调用者可继续正常读取。
+选用 Python 辅助函数时，将发行包的 `python/` 放到 PYTHONPATH。以下代码在本地盘、NFS 和 Bucketport 上使用同一份相对路径。预取默认在站点登记后立即返回。普通文件系统直接返回 0。预取队列已满或服务不可用时，Python 接口会抛出 OSError。只把预取作为优化的程序可捕获该错误，继续按路径读取。
 
 ```python
 from pathlib import Path
@@ -33,6 +33,7 @@ for sample in samples(root, manifest="epoch.jsonl", seed=7, epoch=2, window=32):
 bucketport dataset create ./images training/v1 --layout layout.json --dry-run
 bucketport dataset create ./images training/v1 --layout layout.json
 bucketport dataset show training/v1
+bucketport dataset save-order training/v1 orders/seed-7 --seed 7
 bucketport dataset samples training/v1 > epoch.jsonl
 bucketport dataset save-order training/v1 orders/experiment --from epoch.jsonl
 bucketport dataset samples training/v1 --order orders/experiment > replay.jsonl
@@ -46,13 +47,15 @@ bucketport dataset verify training/v1
 {"rules":[{"match":"^([^/]+)/(color|depth|pose)/([^/.]+)\\.[^/]+$","group":"${1}/${3}","sample":"${1}/${3}"}]}
 ```
 
-保存清单只写元数据，绑定源内容版本。公开数据的读者可以把清单或新布局发布到自己的目录。原始清单记录 id、paths，非空样本可见首个分片号 shard（从 1 起）。自定义 loader 可以通过 `record_order(filename, data_version)` 写入实际采用的 id、scene、frame_ids 和 paths。使用 window=1 会逐条回放，window 大于 1 时在连续窗口内按 seed 和 epoch 重排。对本地盘或 NFS，携带同一份 JSONL。对挂载也可省略 manifest，或传入远端 order。应用负责按记录中的实际帧号解码。
+物理布局决定哪些文件相邻。采样清单决定读取顺序，用户也可以按任意顺序打开文件。全局随机访问分散在很多分片时，冷读仍可能受 OBS 请求延迟限制。
+
+保存清单只写元数据，绑定源内容版本。加 --seed 7 会对整个样本流做可复现的随机排列，在索引暂存目录临时排序样本描述。相同输入和种子可复现同一排列，重复样本仍逐条保留。公开数据的读者可以把清单或新布局发布到自己的目录。原始清单记录 id、paths，非空样本可见首个分片号 shard（从 1 起）。自定义 loader 可以通过 `record_order(filename, data_version)` 写入实际采用的 id、scene、frame_ids 和 paths。使用 window=1 会逐条回放，window 大于 1 时在连续窗口内按 seed 和 epoch 重排。对本地盘或 NFS，携带同一份 JSONL。对挂载也可省略 manifest，或传入远端 order。应用负责按记录中的实际帧号解码。
 
 repack 将清单中优先出现的成员排到前面，保留其余所有文件，写出完整的新布局。去掉 --dry-run 执行。改采样顺序通常只需 save-order。内容版本涵盖每个文件的路径、长度、摘要与目录，物理索引摘要单独记录。
 
 ## 构建、校验和运维
 
-create 可以从本地目录、tar、tar.zst 或 `obs:虚拟路径.tar.zst` 流入数据。普通文件和空目录均保留。元数据排序使用 TMPDIR 的私有临时数据库。目录输入直接按排序读取，流式 tar 输入需在个人 OBS 暂存约一份解包大小，成功后清理。放弃 tar 构建时，从同一客户端以相同输入、目标和分片大小执行 dataset create 并加 --abort，可回收私有暂存。--dry-run 会给出文件数、解包字节、目标和暂存开销。分片默认 128 MiB，可用 --shard-mib 调整，大文件支持跨片。对普通 OBS 目录，可用 `bucketport tar 远端目录 导出名.tar` 生成通用 tar。
+create 可以从本地目录、tar、tar.zst 或 `obs:虚拟路径.tar.zst` 流入数据。普通文件和空目录均保留。元数据排序使用私有临时数据库。可通过 BUCKETPORT_DATASET_TMPDIR 显式指定目录，本机 system 入口优先采用站点的 dataset_scratch，其余情况使用操作系统临时目录。成功或返回错误时自动清理。目录输入直接按排序读取，流式 tar 输入需在个人 OBS 暂存约一份解包大小，成功后清理。放弃 tar 构建时，从同一客户端以相同输入、目标和分片大小执行 dataset create 并加 --abort，可回收私有暂存。--dry-run 会给出文件数、解包字节、目标和暂存开销。分片默认 128 MiB，可用 --shard-mib 调整，大文件支持跨片。对普通 OBS 目录，可用 `bucketport tar 远端目录 导出名.tar` 生成通用 tar。
 
 以新的版本目录作为目标。数据、索引、样本页先写入，描述文件最后按禁止覆盖条件创建。中断后重复同一命令会重扫输入并复用已有相同分片。verify 校验逻辑版本、索引和每个分片的云端身份，加 --checksum-data 可完整回读。删除布局前先停用使用它的作业，再用 rm -r 指定该版本的目录。
 

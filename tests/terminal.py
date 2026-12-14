@@ -39,12 +39,12 @@ with tempfile.TemporaryDirectory() as work:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"lab:/home/alice> ")
-                for hint in ("du [目录]", "pack dir dir.tar", "link dir.tar", "put -r ./dir dir", "get -r dir ./dir"):
+                for hint in ("du [目录]", "tar dir dir.tar", "link dir.tar", "put -r ./dir dir", "get -r dir ./dir"):
                     assert hint.encode() in welcome, hint
                 os.write(master, b"help du\r")
                 assert b"du --max-depth 1 ." in until(master, b"lab:/home/alice> ")
-                os.write(master, b"help pack\r")
-                assert b"exports/example.tar" in until(master, b"lab:/home/alice> ")
+                os.write(master, b"help tar\r")
+                assert b"exports/images.tar" in until(master, b"lab:/home/alice> ")
                 os.write(master, b"help link\r")
                 assert b"link /public/datasets/sample.tar" in until(master, b"lab:/home/alice> ")
                 os.write(master, b"help put\r")

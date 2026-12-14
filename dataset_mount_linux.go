@@ -21,7 +21,12 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
+type mountDescriptor struct {
+	manifest dsManifest
+	expires  time.Time
+}
 type dsMount struct {
+	descriptors   map[string]mountDescriptor
 	prefetchSlots chan struct{}
 	cache         *dsCache
 	pages         *dsPageCache
@@ -69,6 +74,40 @@ func (m *dsMount) client(id owner) (*Client, error) {
 	c.delegate = &id
 	return &c, nil
 }
+func (m *dsMount) dataset(c *Client, root string) (*dsRead, error) {
+	if !mountAllowed(c, root) {
+		return nil, fault("denied", "access denied")
+	}
+	scope := c.h.Realm
+	if within(root, "/public") {
+		scope = "site-public"
+	}
+	key := scope + "\x00" + root
+	m.mu.Lock()
+	cached, ok := m.descriptors[key]
+	m.mu.Unlock()
+	if ok && time.Now().Before(cached.expires) {
+		return &dsRead{root: root, m: cached.manifest, client: c, scope: scope, cache: m.cache, pages: m.pages}, nil
+	}
+	d, e := openDataset(c, root, m.cache, m.pages)
+	if e != nil {
+		return nil, e
+	}
+	// File reads only need the root of the member index. Large sampling catalogs
+	// are streamed by dataset samples and never occupy the descriptor cache.
+	d.m.SamplePages = nil
+	m.mu.Lock()
+	if len(m.descriptors) >= 256 {
+		for k := range m.descriptors {
+			delete(m.descriptors, k)
+			break
+		}
+	}
+	m.descriptors[key] = mountDescriptor{d.m, time.Now().Add(10 * time.Second)}
+	m.mu.Unlock()
+	return d, nil
+}
+
 func privatePath(p string) bool { return strings.HasPrefix(p, "/home/") }
 func mountAllowed(c *Client, p string) bool {
 	return p == "/" || p == "/home" || within(p, "/public") || within(p, c.h.Home)
@@ -216,7 +255,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		if !isCode(e, "not_found") {
 			return nil, mountErr(e)
 		}
-		d, e := openDataset(c, p, n.m.cache, n.m.pages)
+		d, e := n.m.dataset(c, p)
 		if e == nil {
 			v.dir = true
 			v.manifest = &d.m
@@ -236,6 +275,12 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		v.dir = true
 	}
 	v.attr(&out.Attr)
+	if prev := n.GetChild(name); prev != nil {
+		old := prev.Operations().(*mountNode)
+		if old.uid == v.uid && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || v.raw.same(old.raw)))) {
+			return prev, 0
+		}
+	}
 	return n.NewInode(ctx, v, fs.StableAttr{Mode: v.mode() & syscall.S_IFMT}), 0
 }
 func (n *mountNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
@@ -415,7 +460,7 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 	done := make(chan error, 1)
 	work := func() {
 		defer func() { m.mu.Lock(); m.hints[id.uid]--; m.mu.Unlock() }()
-		d, e := openDataset(c, h.Root, m.cache, m.pages)
+		d, e := m.dataset(c, h.Root)
 		if e == nil {
 			var files []dsFile
 			var requested int64
@@ -526,7 +571,7 @@ func runDatasetMount(args []string, o options) error {
 	if len(ents) > 0 {
 		return fail("mount point must be empty")
 	}
-	m := &dsMount{prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
+	m := &dsMount{descriptors: map[string]mountDescriptor{}, prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
 	if _, err := m.client(owner{}); err != nil {
 		return fail("station mount reader: %w", err)
 	}

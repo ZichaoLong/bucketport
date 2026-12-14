@@ -12,6 +12,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 | 并发、文件传输和云内复制 | `command.go`、`limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`tree.go` | 本机系统入口使用站点数据名额，个人和 SSH 入口使用客户机并发。站点另行调度控制请求。递归传输按文件并发，单个大文件顺序分段。跨入口复制还要核对物理位置和云身份 |
 | OBS 目录容量 | `du.go`、`cloud.go`、`session.go` | 服务端逐页统计，客户机合并并排序。检查对象与标记的大小、虚拟根的权限、分组和控制消息内容。用 `go test -run DirectoryUsage ./...` 运行专项用例 |
 | OBS 目录打包和浏览器链接 | `pack.go`、`pack_tar.go`、`cloud.go`、`session.go` | 私有分页清单固定输入，分段回执与 OBS 列表核对后跳过正文。合并确认用对象上的任务 ID。浏览器签名独立于普通传输票据。对应测试见 `pack_test.go`、`pack_live_test.go` 和 `link_test.go` |
+| 训练数据布局、挂载和采样 | `dataset_build.go`、`dataset_index.go`、`dataset_mount_linux.go`、`dataset_cache.go`、`dataset_order.go`、`dataset_shuffle.go`、`python/bucketport_dataset.py` | 核对逻辑版本与布局摘要、只读挂载和预取的 UID 授权、全局排序临时空间，以及本地盘、NFS 与挂载回放的一致性。[训练数据集](DATASETS.md) |
 | 归档、恢复和本机配额 | `archive.go`、`publication.go`、`restore.go`、`views.go`、`localfs.go`、`quota_linux.go`、`platform_*.go` | 发布清单、源清理和旧代回收分别持有状态。目录视图、按路径 Range 恢复、整片校验和目标盘预演应使用同一份清单定义 |
 
 程序版本和控制协议号在 `config.go`，归档索引和发布记录版本分别在 `archive.go` 和 `publication.go`。首次连接系统站点会持久化 UID、登录名和随机前缀的绑定。空家目录可立即浏览，首个对象写入时才在 OBS 中出现实际键。重建站点时，同一区域、桶和前缀还需配合原绑定才能找回原目录。[成员备份与恢复](ADMIN.md#保存账户绑定)

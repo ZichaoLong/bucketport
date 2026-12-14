@@ -45,27 +45,55 @@ func configuredPool() (string, error) {
 	return checkpointRootFrom(checkpointConfig)
 }
 
-func checkpointRootFrom(config string) (string, error) {
-	var cfg struct {
-		Root string `json:"checkpoint_root"`
-	}
+type localClientSettings struct {
+	Root           string `json:"checkpoint_root"`
+	DatasetScratch string `json:"dataset_scratch"`
+}
+
+func clientSettingsFrom(config string) (localClientSettings, error) {
+	var cfg localClientSettings
 	err := readJSON(config, &cfg)
 	if errors.Is(err, os.ErrPermission) {
-		// Older service-only installations keep their entire configuration directory private.
 		if _, parentErr := os.Stat(filepath.Dir(config) + string(os.PathSeparator) + "."); errors.Is(parentErr, os.ErrPermission) {
-			return "", nil
+			return cfg, nil
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return cfg, nil
 	}
-	if err != nil || !filepath.IsAbs(cfg.Root) || cfg.Root != filepath.Clean(cfg.Root) || cfg.Root == "/" {
-		return "", fail("invalid %s", config)
+	if err != nil {
+		return cfg, fail("invalid %s: %v", config, err)
+	}
+	for _, dir := range []string{cfg.Root, cfg.DatasetScratch} {
+		if dir != "" && (!filepath.IsAbs(dir) || dir != filepath.Clean(dir) || dir == "/") {
+			return cfg, fail("invalid directory in %s", config)
+		}
+	}
+	return cfg, nil
+}
+func checkpointRootFrom(config string) (string, error) {
+	cfg, err := clientSettingsFrom(config)
+	if err != nil || cfg.Root == "" {
+		return "", err
 	}
 	if err = checkPool(cfg.Root); err != nil {
 		return "", err
 	}
 	return cfg.Root, nil
+}
+func (c *Client) datasetTemp(prefix string) (string, error) {
+	base := os.Getenv("BUCKETPORT_DATASET_TMPDIR")
+	if base == "" && linuxService && c.target.Profile == "system" {
+		cfg, e := clientSettingsFrom(checkpointConfig)
+		if e != nil {
+			return "", e
+		}
+		base = cfg.DatasetScratch
+	}
+	if base != "" && !filepath.IsAbs(base) {
+		return "", fail("dataset scratch must be an absolute directory")
+	}
+	return os.MkdirTemp(base, prefix)
 }
 
 // Only known journal files and the bounded lock set belong to Bucketport.
