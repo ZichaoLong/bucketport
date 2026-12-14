@@ -21,7 +21,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
-| `pack REMOTE_DIR REMOTE.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
+| `tar REMOTE_DIR REMOTE.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
 | `link REMOTE` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
 | `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
@@ -73,3 +73,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 两个发布者竞争同一个下一修订时，一个成功，另一方得到 `conflict`。已发起提交但结果不确定时，`archive-abort` 可以用仅创建的取消记录占住该修订，保留前一代的可见内容。工具在候选代内重放一次签名的仅创建 PUT 以确认桶会拒绝覆盖。桶接受重放时返回 `unsupported`，保留原归档和本地源。
 
 控制协议仍为 v2，v0.4.0 客户端在请求中声明 `archive_v3` 能力。升级后的站点向旧客户端的归档操作返回 `upgrade_required`。旧 v2 成品归档可直接读取和按新版方式发布后续版本。个人直连共享同一个前缀时，也请在所有使用归档的机器上升级客户端。
+
+## 数据集接口
+
+物理对象消费者使用 object stat 和 object checksum，成功回执和错误码沿用 stat、checksum。训练布局的 ls、get、dataset 子命令、版本与采样 JSONL 见[训练数据集](DATASETS.md)。

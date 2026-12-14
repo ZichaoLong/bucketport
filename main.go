@@ -21,11 +21,11 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | pack | link | checksum | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | tar | link | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
-  Cold archives: archive, restore, view, verify, retire, archive-abort
+  Training datasets: dataset create|show|samples|save-order|repack|prefetch|verify\n  Cold archives: archive, restore, view, verify, retire, archive-abort
 `
 
 type options struct {
@@ -43,7 +43,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort "
+	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -292,6 +292,9 @@ func configureSite(p Profile, o options) (any, error) {
 }
 func validAlias(s string) bool { return nameRE.MatchString(s) && s != "system" && s != "user-service" }
 func emit(v any, machine bool) error {
+	if _, ok := v.(streamedOutput); ok {
+		return nil
+	}
 	if !machine {
 		switch r := v.(type) {
 		case nil:
@@ -383,7 +386,7 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	switch op {
 	case "du":
 		return c.du(a, o)
-	case "pack":
+	case "pack", "tar":
 		if err := need(a, 2, "pack REMOTE_DIR REMOTE.tar [--abort]"); err != nil {
 			return nil, err
 		}
@@ -679,6 +682,8 @@ func run(a []string) (err error) {
 		return clientOnly()
 	}
 	switch cmd {
+	case "mount":
+		return runDatasetMount(args[1:], o)
 	case "completion":
 		if len(args) != 2 {
 			return fail("usage: bucketport completion bash|zsh|powershell")

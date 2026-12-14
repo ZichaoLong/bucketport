@@ -20,17 +20,19 @@ const block int64 = 8 << 20
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
-	checkpoints string
-	s           Session
-	h           Hello
-	target      entry
-	cwd         string
-	pages       map[string]cachedPage
-	jobs        int
-	progress    *progress
-	activity    *activity
-	archiveRoot string
-	filesView   *manifest
+	immutableDataset string
+	delegate         *owner
+	checkpoints      string
+	s                Session
+	h                Hello
+	target           entry
+	cwd              string
+	pages            map[string]cachedPage
+	jobs             int
+	progress         *progress
+	activity         *activity
+	archiveRoot      string
+	filesView        *manifest
 }
 type cachedPage struct {
 	p       Page
@@ -370,6 +372,9 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 	etag := strings.Trim(res.Header.Get("ETag"), "\"")
 	if etag != i.ETag || (i.Size > 0 && (res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, to, i.Size))) {
 		return fail("OBS returned a different range or identity")
+	}
+	if objectVersion(i.Version) != "" && objectVersion(res.Header.Get("x-obs-version-id")) != objectVersion(i.Version) {
+		return fault("conflict", "GET returned a different object version")
 	}
 	if actual != nil {
 		version := res.Header.Get("x-obs-version-id")

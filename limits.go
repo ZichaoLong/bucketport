@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const limitSocket = "/run/bucketport/limits.sock"
+var limitSocket = runtimePath("limits.sock")
 
 type Limits struct {
 	Jobs         int `json:"jobs"`

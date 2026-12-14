@@ -59,13 +59,13 @@ bucketport --host obs-site link /public/datasets/example.tar
 在服务器的 `bucketport shell` 中，下面两条命令将公共数据集放进自己的 OBS 目录，然后为只有浏览器的机器生成下载链接。
 
 ```text
-pack /public/datasets/example exports/example.tar
+tar /public/datasets/example exports/example.tar
 link exports/example.tar
 ```
 
 目标与源目录属于同一个站点或个人别名。选一个在源目录外、自己有写权限的文件名。成品是单个未压缩的 POSIX tar，成员从源目录的下一层开始，保留原始相对路径、文件内容、OBS 修改时间和空目录标记。下载后可用 `tar -tf example.tar` 浏览，用 `tar -xf example.tar` 解包。源目录中的对象保留。分享结束后用 `rm exports/example.tar` 回收这份副本。
 
-打包进程只使用内存和 OBS 空间。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site pack ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system pack /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east pack data exports/data.tar`。
+打包进程只使用内存和 OBS 空间。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site tar ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system tar /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east tar data exports/data.tar`。
 
 每条 `pack` 复用一块上传缓冲，源文件按最多 8 MiB 的区间直接读进这块内存。分段通常为 8 MiB，随成品大小按需增加，上限为 64 MiB。例如 200 GiB 的 tar 使用 24 MiB 分段。进程总内存还包括 Go 运行时、网络连接、分页清单和分段收据。Linux ARM64 上打包 256 MiB 单文件时，实测打包进程峰值约 50 MiB。[实测记录](ACCEPTANCE.md#v080-目录容量与打包内存)
 

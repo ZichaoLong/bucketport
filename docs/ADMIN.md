@@ -154,3 +154,12 @@ sudo ./bucketport purge --system
 ## 并发写入与删除
 
 OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、修改时间复查身份，复制后核对目标，再删除源。遇到有真实版本 ID 的源会定址删除该版本。启用版本控制的桶可能因而重新显出更早的版本。外部应用需要同时写同一对象名时，请给不同代的数据使用不同对象名，特别是在运行 `mv`、`rm` 及源清理期间。在本次华东桶实测中，带不匹配 `If-Match` 的 DELETE 仍返回 204 并删除了测试对象。无版本对象最后一次检查与 DELETE 之间的并发覆盖无法得到原子保护。
+
+
+## 站点只读挂载
+
+安装 Linux 系统版并启动 bucketport.service 后，可使用发行包的 deploy/bucketport-mount.service。将该文件安装到 /etc/systemd/system/，执行 systemctl daemon-reload 和 systemctl enable --now bucketport-mount。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
+
+FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system dataset prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
+
+卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再移除该 unit 和专用 drop-in、daemon-reload。可独立保留控制服务，或用原版二进制 install --system 回退程序并重启控制服务。回退前后的 OBS 数据均保留。

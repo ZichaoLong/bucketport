@@ -68,6 +68,7 @@ type Session interface {
 	Close() error
 }
 type Backend struct {
+	mountReadOnly    bool
 	cloud            *Cloud
 	name, homePrefix string
 	admin, site      bool
@@ -166,6 +167,9 @@ func (b *Backend) homesPage(r Request) (*Page, error) {
 }
 
 func (b *Backend) Call(r Request) (a Answer, e error) {
+	if b.mountReadOnly && !slices.Contains([]string{"hello", "stat", "ls", "get"}, r.Op) {
+		return a, fault("denied", "read-only mount")
+	}
 	if r.V != 0 && r.V != protocol {
 		return a, fail("unsupported protocol version")
 	}

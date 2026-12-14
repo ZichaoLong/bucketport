@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -70,6 +71,17 @@ func servePermit(c *net.UnixConn, l Limits, p, control *fairPool) {
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if _, e = io.ReadFull(c, op[:]); e != nil {
 		return
+	}
+	if op[0] == '@' {
+		if id.uid != 0 {
+			return
+		}
+		var data [8]byte
+		if _, e = io.ReadFull(c, data[:]); e != nil {
+			return
+		}
+		id = owner{binary.BigEndian.Uint32(data[:4]), int32(binary.BigEndian.Uint32(data[4:]))}
+		op[0] = '+'
 	}
 	c.SetReadDeadline(time.Time{})
 	switch op[0] {

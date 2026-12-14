@@ -174,17 +174,14 @@ func serve(system bool, profile string) error {
 			return err
 		}
 		defer admission.Close()
+		mountReader, err := startMountReader(runtimePath("mount-read.sock"), registry, c, control)
+		if err != nil {
+			return err
+		}
+		defer mountReader.Close()
 	}
-	if notify := os.Getenv("NOTIFY_SOCKET"); notify != "" {
-		n, er := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: notify, Net: "unixgram"})
-		if er != nil {
-			return er
-		}
-		_, er = n.Write([]byte("READY=1"))
-		n.Close()
-		if er != nil {
-			return er
-		}
+	if e = notifyReady(); e != nil {
+		return e
 	}
 	for {
 		conn, er := l.AcceptUnix()
@@ -210,4 +207,19 @@ func serve(system bool, profile string) error {
 			serveControl(conn, b, control, id)
 		}()
 	}
+}
+
+func notifyReady() error {
+	if notify := os.Getenv("NOTIFY_SOCKET"); notify != "" {
+		n, er := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: notify, Net: "unixgram"})
+		if er != nil {
+			return er
+		}
+		_, er = n.Write([]byte("READY=1"))
+		n.Close()
+		if er != nil {
+			return er
+		}
+	}
+	return nil
 }

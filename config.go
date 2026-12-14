@@ -18,10 +18,20 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
-const siteSocket = "/run/bucketport/control.sock"
+
+func runtimePath(name string) string {
+	base := os.Getenv("BUCKETPORT_RUNTIME_DIR")
+	if base == "" {
+		base = "/run/bucketport"
+	}
+	return filepath.Join(base, name)
+}
+
+var siteSocket = runtimePath("control.sock")
+
 const siteState = "/var/lib/bucketport"
 const exeSystem = "/usr/local/bin/bucketport"
 

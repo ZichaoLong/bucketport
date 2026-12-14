@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"golang.org/x/term"
 	"io"
@@ -205,7 +206,13 @@ func (c *Client) permit() (context.Context, func(), error) {
 	if e != nil {
 		return ctx, nil, e
 	}
-	if _, e = conn.Write([]byte{'+'}); e == nil {
+	request := []byte{'+'}
+	if c.delegate != nil {
+		request = []byte{'@'}
+		request = binary.BigEndian.AppendUint32(request, c.delegate.uid)
+		request = binary.BigEndian.AppendUint32(request, uint32(c.delegate.pid))
+	}
+	if _, e = conn.Write(request); e == nil {
 		var b [1]byte
 		_, e = io.ReadFull(conn, b[:])
 		if e == nil && b[0] != '+' {

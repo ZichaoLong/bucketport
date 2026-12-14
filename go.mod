@@ -3,7 +3,10 @@ module bucketport
 go 1.26.0
 
 require (
+	github.com/hanwen/go-fuse/v2 v2.12.1
 	github.com/huaweicloud/huaweicloud-sdk-go-obs v3.26.6+incompatible
+	github.com/klauspost/compress v1.20.0
+	go.etcd.io/bbolt v1.4.3
 	golang.org/x/crypto v0.61.0
 )
 

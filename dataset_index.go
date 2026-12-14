@@ -1,0 +1,422 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+func hiddenDatasetPath(p string) bool {
+	for _, part := range strings.Split(p, "/") {
+		if part == datasetMarker || part == datasetObjects || part == orderMarker || part == ".bucketport-work" {
+			return true
+		}
+	}
+	return false
+}
+
+const datasetMarker = ".bucketport-dataset.json"
+const datasetObjects = ".bucketport-data"
+const datasetFormat = "bucketport-dataset-1"
+const datasetPageRows = 768
+const datasetBranch = 128
+const datasetPageMax = 8 << 20
+
+type dsObject struct {
+	Hash    string `json:"sha256"`
+	ETag    string `json:"etag"`
+	Version string `json:"version,omitempty"`
+	Bytes   int64  `json:"bytes"`
+}
+
+func (o dsObject) info() Info {
+	return Info{SHA: o.Hash, ETag: o.ETag, Version: o.Version, Size: o.Bytes}
+}
+func (o dsObject) valid() bool {
+	return validDigest(o.Hash, 32) && etagRE.MatchString(o.ETag) && o.Bytes >= 0
+}
+
+type dsExtent struct {
+	Object dsObject `json:"object"`
+	At     int64    `json:"at,omitempty"`
+	Bytes  int64    `json:"bytes"`
+}
+type dsFile struct {
+	Path    string     `json:"path"`
+	Dir     bool       `json:"directory,omitempty"`
+	Bytes   int64      `json:"bytes,omitempty"`
+	Hash    string     `json:"sha256,omitempty"`
+	Sample  string     `json:"sample,omitempty"`
+	Extents []dsExtent `json:"extents,omitempty"`
+}
+
+func (f dsFile) validate() error {
+	if !safeRelative(f.Path) || len(f.Path) > 4096 || f.Bytes < 0 || (f.Sample != "" && !safeRelative(f.Sample)) {
+		return fail("invalid dataset member")
+	}
+	if f.Dir {
+		if f.Bytes != 0 || len(f.Extents) != 0 {
+			return fail("invalid directory entry")
+		}
+		return nil
+	}
+	var n int64
+	for _, x := range f.Extents {
+		if !x.Object.valid() || x.Bytes <= 0 || x.At < 0 || x.Bytes > x.Object.Bytes || x.At > x.Object.Bytes-x.Bytes || x.Bytes > f.Bytes-n {
+			return fail("invalid dataset extent for %q", f.Path)
+		}
+		n += x.Bytes
+	}
+	if n != f.Bytes || !validDigest(f.Hash, 32) {
+		return fail("invalid size or digest for %q", f.Path)
+	}
+	return nil
+}
+func dsKey(p string) string {
+	parent := path.Dir(p)
+	if parent == "." {
+		parent = ""
+	}
+	return parent + "\x00" + path.Base(p)
+}
+
+type dsEdge struct {
+	First  string   `json:"first"`
+	Object dsObject `json:"object"`
+}
+type dsPage struct {
+	Rows     []dsFile `json:"files,omitempty"`
+	Children []dsEdge `json:"children,omitempty"`
+}
+type dsManifest struct {
+	Format      string     `json:"format"`
+	Version     string     `json:"data_version"`
+	Root        dsObject   `json:"index"`
+	Files       int64      `json:"files"`
+	Dirs        int64      `json:"directories"`
+	Bytes       int64      `json:"bytes"`
+	Shards      int        `json:"shards"`
+	Samples     int64      `json:"samples"`
+	SamplePages []dsObject `json:"sample_pages"`
+	ShardMiB    int        `json:"shard_mib"`
+}
+
+func dsBlobPath(root, kind, hash string) string { return path.Join(root, datasetObjects, kind, hash) }
+func dsHash(data []byte) string                 { x := sha256.Sum256(data); return hex.EncodeToString(x[:]) }
+
+// Identical immutable writes can be adopted after an interrupted or concurrent build.
+func (c *Client) dsPut(key string, data []byte) (dsObject, error) {
+	return c.dsPutHash(key, data, dsHash(data))
+}
+func (c *Client) dsPutHash(key string, data []byte, hash string) (dsObject, error) {
+	obj := dsObject{Hash: hash, Bytes: int64(len(data))}
+	id, e := c.stat(key)
+	if isCode(e, "not_found") {
+		if c.immutableDataset != "" && within(key, c.immutableDataset) {
+			return obj, fault("conflict", "published dataset differs; choose a fresh destination")
+		}
+		_, putErr := c.send(Request{Op: "put", Path: key, SHA: hash, MD5: md5String(data)}, bytes.NewReader(data), int64(len(data)))
+		id, e = c.stat(key)
+		if e != nil && putErr != nil {
+			return obj, putErr
+		}
+	}
+	if e != nil {
+		return obj, e
+	}
+	if !verified(id, hash, obj.Bytes) {
+		return obj, fault("conflict", "different content already published at "+key)
+	}
+	obj.ETag = id.ETag
+	obj.Version = id.Version
+	return obj, nil
+}
+func (c *Client) dsPutBlob(root, kind string, data []byte) (dsObject, error) {
+	hash := dsHash(data)
+	return c.dsPutHash(dsBlobPath(root, kind, hash), data, hash)
+}
+
+type dsRead struct {
+	reorder bool
+	demand  bool
+	root    string
+	m       dsManifest
+	client  *Client
+	cache   *dsCache
+	pages   *dsPageCache
+	scope   string
+}
+
+func dsBytes(c *Client, key string, i Info, limit int64) ([]byte, error) {
+	if i.Size < 0 || i.Size > limit {
+		return nil, fail("dataset metadata exceeds limit")
+	}
+	var b bytes.Buffer
+	b.Grow(int(i.Size))
+	if e := c.readObject(key, i, &b); e != nil {
+		return nil, e
+	}
+	if !validDigest(i.SHA, 32) || dsHash(b.Bytes()) != i.SHA {
+		return nil, fail("dataset metadata digest mismatch")
+	}
+	return b.Bytes(), nil
+}
+func openDataset(c *Client, root string, cache *dsCache, pages *dsPageCache) (*dsRead, error) {
+	key := path.Join(root, datasetMarker)
+	i, e := c.stat(key)
+	if e != nil {
+		return nil, e
+	}
+	data, e := dsBytes(c, key, i, 16<<20)
+	if e != nil {
+		return nil, e
+	}
+	var m dsManifest
+	if e = json.Unmarshal(data, &m); e != nil {
+		return nil, e
+	}
+	if m.Format != datasetFormat || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Shards < 0 {
+		return nil, fail("invalid dataset descriptor at %s", root)
+	}
+	scope := c.h.Realm
+	if c.h.Site && strings.HasPrefix(root, "/public/") {
+		scope = "site-public"
+	}
+	return &dsRead{root: root, m: m, client: c, cache: cache, pages: pages, scope: scope}, nil
+}
+
+type dsPageItem struct {
+	page   *dsPage
+	weight int
+	used   time.Time
+}
+type dsPageCache struct {
+	mu           sync.Mutex
+	items        map[string]dsPageItem
+	bytes, limit int
+}
+
+func newPageCache(limit int) *dsPageCache {
+	return &dsPageCache{items: map[string]dsPageItem{}, limit: limit}
+}
+func (d *dsRead) page(o dsObject) (*dsPage, error) {
+	if !o.valid() || o.Bytes > datasetPageMax {
+		return nil, fail("invalid index page")
+	}
+	key := dsBlobPath(d.root, "pages", o.Hash)
+	cacheKey := d.scope + "\x00" + key
+	pc := d.pages
+	if pc != nil {
+		pc.mu.Lock()
+		item, ok := pc.items[cacheKey]
+		if ok {
+			item.used = time.Now()
+			pc.items[cacheKey] = item
+		}
+		pc.mu.Unlock()
+		if ok {
+			return item.page, nil
+		}
+	}
+	data, e := dsBytes(d.client, key, o.info(), datasetPageMax)
+	if e != nil {
+		return nil, e
+	}
+	var p dsPage
+	if e = json.Unmarshal(data, &p); e != nil {
+		return nil, e
+	}
+	if len(p.Rows) > datasetPageRows || len(p.Children) > datasetBranch || len(p.Rows) > 0 && len(p.Children) > 0 {
+		return nil, fail("invalid index page structure")
+	}
+	prev := ""
+	for _, f := range p.Rows {
+		k := dsKey(f.Path)
+		if k <= prev {
+			return nil, fail("unsorted index entries")
+		}
+		prev = k
+		if e = f.validate(); e != nil {
+			return nil, e
+		}
+	}
+	prev = ""
+	for _, edge := range p.Children {
+		if edge.First <= prev || !edge.Object.valid() {
+			return nil, fail("invalid index branch")
+		}
+		prev = edge.First
+	}
+	if pc != nil {
+		pc.mu.Lock()
+		// Account conservatively for decoded Go objects and allocator overhead.
+		weight := len(data)*4 + 1024
+		if _, ok := pc.items[cacheKey]; !ok && weight <= pc.limit {
+			for pc.bytes+weight > pc.limit {
+				var old string
+				var t time.Time
+				for k, v := range pc.items {
+					if old == "" || v.used.Before(t) {
+						old, t = k, v.used
+					}
+				}
+				pc.bytes -= pc.items[old].weight
+				delete(pc.items, old)
+			}
+			pc.items[cacheKey] = dsPageItem{&p, weight, time.Now()}
+			pc.bytes += weight
+		}
+		pc.mu.Unlock()
+	}
+	return &p, nil
+}
+
+// Walk a half-open range. Child separators let lookup and readdir skip unrelated leaves.
+func (d *dsRead) walk(low, high string, visit func(dsFile) error) error {
+	var descend func(dsObject, int) error
+	descend = func(obj dsObject, level int) error {
+		if level > 12 {
+			return fail("dataset index too deep")
+		}
+		p, e := d.page(obj)
+		if e != nil {
+			return e
+		}
+		for j, edge := range p.Children {
+			if high != "" && edge.First >= high {
+				break
+			}
+			if j+1 < len(p.Children) && p.Children[j+1].First <= low {
+				continue
+			}
+			if e := descend(edge.Object, level+1); e != nil {
+				return e
+			}
+		}
+		first := sort.Search(len(p.Rows), func(i int) bool { return dsKey(p.Rows[i].Path) >= low })
+		for _, f := range p.Rows[first:] {
+			if high != "" && dsKey(f.Path) >= high {
+				break
+			}
+			if e := visit(f); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	return descend(d.m.Root, 0)
+}
+func (d *dsRead) lookup(rel string) (dsFile, error) {
+	if rel == "" || rel == "." {
+		return dsFile{Dir: true}, nil
+	}
+	var out dsFile
+	k := dsKey(rel)
+	err := d.walk(k, k+"\x00", func(f dsFile) error { out = f; return io.EOF })
+	if err != nil && !errors.Is(err, io.EOF) {
+		return out, err
+	}
+	if out.Path != rel {
+		return out, fault("not_found", "no such dataset member")
+	}
+	return out, nil
+}
+func (d *dsRead) directory(rel string, visit func(dsFile) error) error {
+	if rel == "." {
+		rel = ""
+	}
+	return d.walk(rel+"\x00", rel+"\x01", visit)
+}
+func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
+	key := dsBlobPath(d.root, "shards", x.Object.Hash)
+	loader := func(start, end int64) ([]byte, error) {
+		data := make([]byte, end-start)
+		if len(data) > 0 {
+			if e := d.client.readBlockInto(key, x.Object.info(), start, data, nil); e != nil {
+				return nil, e
+			}
+		}
+		return data, nil
+	}
+	lo, hi := x.At+off, x.At+off+n
+	scope := d.scope + "\x00" + key
+	if d.reorder && n < block {
+		start := lo / (2 << 20) * (2 << 20)
+		end := min((hi+(2<<20)-1)/(2<<20)*(2<<20), x.Object.Bytes)
+		buf, e := d.cache.read(scope, start, end, loader)
+		if e != nil {
+			return nil, e
+		}
+		return buf[lo-start : hi-start], nil
+	}
+	return d.cache.read(scope, lo, hi, loader)
+}
+func (d *dsRead) readAt(f dsFile, out []byte, off int64) (int, error) {
+	if off < 0 || off > f.Bytes {
+		return 0, io.EOF
+	}
+	want := min(int64(len(out)), f.Bytes-off)
+	done := 0
+	for _, x := range f.Extents {
+		if off >= x.Bytes {
+			off -= x.Bytes
+			continue
+		}
+		for off < x.Bytes && int64(done) < want {
+			n := min(x.Bytes-off, want-int64(done), int64(block))
+			var data []byte
+			var e error
+			if d.demand && x.Bytes <= 1<<20 && n >= 32<<10 && n < x.Bytes {
+				data, e = d.span(x, 0, x.Bytes)
+				if e == nil {
+					data = data[off : off+n]
+				}
+			} else {
+				data, e = d.span(x, off, n)
+			}
+			if e != nil {
+				return done, e
+			}
+			done += copy(out[done:], data)
+			off += n
+		}
+		off = 0
+		if int64(done) == want {
+			break
+		}
+	}
+	if done < len(out) {
+		return done, io.EOF
+	}
+	return done, nil
+}
+func (d *dsRead) copyFile(f dsFile, w io.Writer) error {
+	h := sha256.New()
+	out := io.MultiWriter(w, h)
+	for _, x := range f.Extents {
+		for pos := int64(0); pos < x.Bytes; {
+			n := min(int64(block), x.Bytes-pos)
+			b, e := d.span(x, pos, n)
+			if e != nil {
+				return e
+			}
+			if _, e = out.Write(b); e != nil {
+				return e
+			}
+			pos += n
+		}
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != f.Hash {
+		return fail("member digest changed: %s", f.Path)
+	}
+	return nil
+}

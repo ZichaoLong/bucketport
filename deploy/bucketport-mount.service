@@ -1,0 +1,22 @@
+[Unit]
+Description=Read-only Bucketport dataset filesystem
+Requires=bucketport.service
+After=bucketport.service network.target
+PartOf=bucketport.service
+
+[Service]
+Type=notify
+NoNewPrivileges=yes
+Environment=GOMEMLIMIT=1450MiB
+RuntimeDirectory=bucketport-mount
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/bin/install -d -m 0755 /mnt/bucketport
+ExecStart=/usr/local/bin/bucketport mount /mnt/bucketport --cache-mib 1024 --prefetch-jobs 4
+ExecStopPost=-/usr/bin/umount -t fuse.bucketport /mnt/bucketport
+MemoryAccounting=yes
+MemoryMax=2G
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

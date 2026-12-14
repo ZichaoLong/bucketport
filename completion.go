@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "status pwd ls du stat checksum get link pack put cp mv rm archive restore verify retire abort-put archive-abort"
+const fileCommands = "status pwd ls du stat checksum get link pack tar dataset object put cp mv rm archive restore verify retire abort-put archive-abort"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site"
 
@@ -183,6 +183,14 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 		return nil
 	}
 	var out []string
+	var ds *dsRead
+	var rel string
+	if c.filesView == nil && base != "/" && base != "/home" && base != "/public" && base != c.h.Home {
+		ds, rel, err = c.findDataset(base)
+		if err != nil {
+			return nil
+		}
+	}
 	cursor := ""
 	for {
 		var page Page
@@ -193,6 +201,8 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 				return nil
 			}
 			page, err = memberPage(c.filesView, rel)
+		} else if ds != nil {
+			page, err = ds.ls(rel, cursor, 500)
 		} else {
 			page, err = c.list(base, cursor, 500, false)
 		}
@@ -295,7 +305,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for v := range cfg.Credentials {
 			items = append(items, v)
 		}
-	case value == "credentials-file" || value == "file":
+	case value == "layout" || value == "from" || value == "credentials-file" || value == "file":
 		local = true
 		items = localEntries(word, false)
 	case value == "max-depth" && cmd == "du":
@@ -346,11 +356,19 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 	case len(pos) == 1 && cmd == "view" && c != nil:
 		choices = "files shards"
-	case cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
+	case cmd == "dataset" || cmd == "object" || cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
 		parent := strings.Join(pos, " ") + " "
 		for key := range commands {
 			if child, ok := strings.CutPrefix(key, parent); ok && !strings.Contains(child, " ") {
 				choices += " " + child
+			}
+		}
+		if cmd == "dataset" && len(pos) >= 2 {
+			if sub == "create" && len(pos) == 2 {
+				local = true
+				items = localEntries(word, false)
+			} else if c != nil {
+				items = c.remoteEntries(word, true)
 			}
 		}
 		if cmd == "profile" && len(pos) == 2 && (sub == "export" || sub == "import") {
@@ -382,7 +400,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			} else if c != nil && len(pos) == 1 {
 				items = c.remoteEntries(word, cmd == "restore" || recursive)
 			}
-		case "pack":
+		case "pack", "tar":
 			if c != nil && (len(pos) == 1 || len(pos) == 2) {
 				items = c.remoteEntries(word, len(pos) == 1)
 			}

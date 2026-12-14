@@ -17,6 +17,11 @@ for module in net sys term text; do
     install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/Go-x-$module.txt"
 done
 
+for module in github.com/hanwen/go-fuse/v2 github.com/klauspost/compress go.etcd.io/bbolt; do
+    source_dir=$(go list -m -f '{{.Dir}}' "$module")
+    install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/${module//\//-}.txt"
+done
+
 packages=()
 for platform in linux darwin windows; do
     for arch in amd64 arm64; do
@@ -29,6 +34,9 @@ for platform in linux darwin windows; do
             -ldflags='-s -w -buildid=' -o "$dir/$bin" .
         install -m 0644 README.md "$dir/"
         install -m 0644 docs/*.md "$dir/docs/"
+        mkdir -p "$dir/python"
+        install -m 0644 python/bucketport_dataset.py "$dir/python/"
+        if [[ $platform == linux ]]; then cp -R deploy "$dir/"; fi
         cp -R "$scratch/licenses" "$dir/"
         if [[ $platform == windows ]]; then
             package="$name.zip"

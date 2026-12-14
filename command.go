@@ -61,6 +61,20 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		return nil, e
 	}
 	op := args[0]
+	if op == "tar" {
+		args = slices.Clone(args)
+		args[0] = "pack"
+		op = "pack"
+	}
+	if op == "dataset" {
+		return c.datasetCommand(args[1:], o)
+	}
+	if op == "object" {
+		if len(args) != 3 {
+			return nil, fail("use object stat|checksum KEY")
+		}
+		return c.execute(args[1:], o)
+	}
 	if needsCheckpoint(args, o) {
 		release, err := c.useCheckpoints()
 		if err != nil {
@@ -100,6 +114,21 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	if op == "restore" || op == "verify" || op == "retire" {
 		return c.archiveCommand(args, o)
+	}
+	if (op == "ls" || op == "cd" || op == "get" && len(args) == 3) && (len(args) > 1 || op == "ls") && !o.b["shards"] {
+		p := c.cwd
+		var e error
+		if len(args) > 1 {
+			p, e = c.path(args[1])
+		}
+		if e != nil {
+			return nil, e
+		}
+		if p != "/" && p != "/home" && p != c.h.Home && p != "/public" {
+			if result, ok, err := c.datasetMemberCommand(args, o, p); ok || err != nil {
+				return result, err
+			}
+		}
 	}
 	if op == "ls" && len(args) <= 2 {
 		p := c.cwd
