@@ -15,11 +15,11 @@ var commands = map[string]commandDoc{
 	"object checksum":    {"object checksum KEY", "按预期身份流式回读实际对象。", "etag version-id", "object checksum inputs/data.bin"},
 	"dataset":            {"dataset ACTION", "制作、浏览和预取训练数据。", "", "help dataset create"},
 	"dataset create":     {"dataset create LOCAL_DIR|TAR|obs:PATH DEST", "从目录或 tar、tar.zst 构建只读训练布局。", "layout shard-mib dry-run abort", "dataset create ./images training/v1 --layout layout.json"},
-	"dataset show":       {"dataset show ROOT", "查看布局、内容版本、文件和样本数。", "", "dataset show training/v1"},
+	"dataset show":       {"dataset show ROOT", "查看布局、内容版本和本机训练挂载路径。", "", "dataset show training/v1"},
 	"dataset samples":    {"dataset samples ROOT [--order ORDER]", "输出含版本头的 JSONL 采样清单。", "order", "dataset samples training/v1"},
 	"dataset save-order": {"dataset save-order ROOT DEST [--from FILE] [--seed SEED]", "仅发布采样记录，可使用记录了实际帧号的 JSONL。", "from seed", "dataset save-order training/v1 orders/epoch1 --from epoch.jsonl"},
 	"dataset repack":     {"dataset repack ROOT DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "layout order shard-mib dry-run", "dataset repack training/v1 training/v2 --order orders/epoch1 --dry-run"},
-	"dataset prefetch":   {"dataset prefetch ROOT PATH...", "把相对文件路径交给本机只读挂载预取。", "path wait", "dataset prefetch /public/training/v1 scene/frame.jpg"},
+	"dataset prefetch":   {"dataset prefetch ROOT PATH...", "按相对路径或清单预取文件到本机共享缓存。", "path files-from wait", "dataset prefetch /public/training/v1 scene/frame.jpg"},
 	"dataset verify":     {"dataset verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "dataset verify training/v1"},
 	"tar":                {"tar REMOTE_DIR REMOTE.tar", "将普通 OBS 目录打成可下载的标准 tar。", "abort", "tar images exports/images.tar"},
 	"mount":              {"mount DIRECTORY", "启动 Linux 站点只读 FUSE 挂载。", "cache-mib prefetch-jobs socket", "mount /mnt/bucketport --cache-mib 4096"},
@@ -83,7 +83,7 @@ func init() {
 	}
 }
 
-const valueFlags = "max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from seed cache-mib prefetch-jobs socket"
+const valueFlags = "max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -99,8 +99,8 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
-	"seed":   "按种子在全数据集重排采样清单，仅排序元数据",
-	"layout": "本地布局规则 JSON", "order": "远端采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
+	"seed":       "按种子在全数据集重排采样清单，仅排序元数据",
+	"files-from": "每行一个相对路径的本地 UTF-8 文件", "layout": "本地布局规则 JSON", "order": "远端采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
 	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
 	"abort":     "取消这次打包并回收未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看归档实际分片", "shard-mib": "每个分片的目标大小（MiB）",

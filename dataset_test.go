@@ -43,10 +43,34 @@ func TestDatasetCacheAndSparsePlanner(t *testing.T) {
 		t.Fatal(s)
 	}
 	o := dsObject{Hash: strings.Repeat("a", 64), Bytes: 1 << 25}
-	files := []dsFile{{Extents: []dsExtent{{o, 4, 50}, {o, 60, 50}, {o, 1 << 23, 128}}}}
-	r := planDatasetReads(files, 1024)
+	file := dsFile{Bytes: 228, Extents: []dsExtent{{o, 4, 50}, {o, 60, 50}, {o, 1 << 23, 128}}}
+	r := mergeReadPlan(appendMemberRange(nil, "/layout", file, 0, file.Bytes), 1024)
 	if len(r) != 2 || r[0].start != 4 || r[0].end != 110 || r[1].start != 1<<23 {
 		t.Fatal(r)
+	}
+}
+func TestMemberRangeAcrossShards(t *testing.T) {
+	a, b := dsObject{Hash: strings.Repeat("a", 64)}, dsObject{Hash: strings.Repeat("b", 64)}
+	f := dsFile{Bytes: 64, Extents: []dsExtent{{a, 140, 20}, {b, 500, 44}}}
+	got := appendMemberRange(nil, "/dataset", f, 15, 12)
+	if len(got) != 2 || got[0].start != 155 || got[0].end != 160 || got[1].start != 500 || got[1].end != 507 {
+		t.Fatal(got)
+	}
+	cache := newDatasetCache(1024)
+	load := func(lo, hi int64) ([]byte, error) {
+		p := make([]byte, hi-lo)
+		for i := range p {
+			p[i] = byte(lo + int64(i))
+		}
+		return p, nil
+	}
+	data, err := cache.readWindow("v1", 27, 30, 20, 50, load)
+	if err != nil || !bytes.Equal(data, []byte{27, 28, 29}) {
+		t.Fatal(data, err)
+	}
+	data, err = cache.readWindow("v1", 30, 32, 28, 128, load)
+	if err != nil || !bytes.Equal(data, []byte{30, 31}) || cache.stats().Requests != 1 {
+		t.Fatal(data, err, cache.stats())
 	}
 }
 func TestLiveDatasetPublication(t *testing.T) {

@@ -29,16 +29,21 @@ def _virtual(root):
     return None
 
 
-def prefetch(root, relative_paths, *, wait=False):
-    """Submit hints and return the accepted count. Ordinary filesystems need no hints."""
+def prefetch(root, relative_paths=(), *, ranges=(), wait=False):
+    """Hint whole paths or (relative_path, byte_offset, byte_length) tuples."""
     target = _virtual(root)
     if target is None:
         return 0
     paths = list(map(os.fspath, relative_paths))
-    if not paths:
+    byte_ranges = []
+    for path, offset, length in ranges:
+        if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
+            raise ValueError("expected a nonnegative byte offset and a positive length")
+        byte_ranges.append(dict(path=os.fspath(path), offset=offset, length=length))
+    if not paths and not byte_ranges:
         return 0
     address = os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
-    message = json.dumps(dict(root=target, paths=paths, wait=wait)).encode()
+    message = json.dumps(dict(root=target, paths=paths, ranges=byte_ranges, wait=wait)).encode()
     with socket.socket(socket.AF_UNIX) as conn:
         conn.connect(address)
         conn.sendall(message + b"\n")
@@ -46,6 +51,8 @@ def prefetch(root, relative_paths, *, wait=False):
             reply = json.load(stream)
     if reply.get("error"):
         raise OSError(reply["error"])
+    if reply.get("accepted") != len(paths) + len(byte_ranges):
+        raise OSError("the mount did not accept all prefetch hints")
     return reply["accepted"]
 
 

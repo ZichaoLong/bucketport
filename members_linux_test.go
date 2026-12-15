@@ -47,7 +47,11 @@ func TestSiteHomeDirectory(t *testing.T) {
 			if err != nil || len(a.Page.Entries) != 1 || !a.Page.Entries[0].Dir {
 				t.Fatal(a, err)
 			}
-			homes = append(homes, a.Page.Entries[0].Key)
+			entry := a.Page.Entries[0]
+			if entry.UID == nil || names[*entry.UID] != entry.Key {
+				t.Fatal("incorrect home owner", entry)
+			}
+			homes = append(homes, entry.Key)
 			if a.Page.Next == "" {
 				break
 			}
@@ -83,5 +87,23 @@ func TestSiteHomeDirectory(t *testing.T) {
 		if err != nil || !slices.Equal(files, []string{b.home() + "/own-file"}) {
 			t.Fatal("recursive traversal of /home", files, err)
 		}
+	}
+}
+
+func TestSequentialReadWindowResetsOnSeek(t *testing.T) {
+	var stream sequentialReads
+	const step = int64(128 << 10)
+	const length = 32 << 20
+	a, b, next := stream.windows(0, step, length)
+	if a != 0 || b != step || next != b {
+		t.Fatal(a, b, next)
+	}
+	a, b, _ = stream.windows(step, 2*step, length)
+	if a != step || b <= 2*step {
+		t.Fatal(a, b)
+	}
+	a, b, next = stream.windows(15<<20, (15<<20)+64, length)
+	if a != 15<<20 || b != a+64 || next != b {
+		t.Fatal(a, b, next)
 	}
 }

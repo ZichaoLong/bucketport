@@ -162,6 +162,6 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 
 Linux 站点可在 /etc/bucketport/client.json 指定 `"dataset_scratch":"/tmp"`，与已有 checkpoint_root 共存。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
 
-FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system dataset prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
+挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system dataset prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
 
 卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再移除该 unit 和专用 drop-in、daemon-reload。可独立保留控制服务，或用原版二进制 install --system 回退程序并重启控制服务。回退前后的 OBS 数据均保留。

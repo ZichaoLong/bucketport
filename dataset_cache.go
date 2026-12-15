@@ -51,13 +51,19 @@ func (c *dsCache) forget(b *dsBlock) {
 	}
 }
 func (c *dsCache) read(key string, lo, hi int64, load func(int64, int64) ([]byte, error)) ([]byte, error) {
+	return c.readWindow(key, lo, hi, lo, hi, load)
+}
+
+// A prefetched or in-flight block only has to cover the caller's requested bytes.
+// The wider window is downloaded only on a miss.
+func (c *dsCache) readWindow(key string, needLo, needHi, lo, hi int64, load func(int64, int64) ([]byte, error)) ([]byte, error) {
 	if c == nil || hi == lo {
-		return load(lo, hi)
+		return load(needLo, needHi)
 	}
 	c.mu.Lock()
 	for {
 		for b := range c.objects[key] {
-			if b.lo <= lo && b.hi >= hi {
+			if b.lo <= needLo && b.hi >= needHi {
 				if b.item != nil {
 					c.lru.MoveToFront(b.item)
 					c.Hits++
@@ -69,7 +75,7 @@ func (c *dsCache) read(key string, lo, hi int64, load func(int64, int64) ([]byte
 				if b.err != nil {
 					return nil, b.err
 				}
-				return b.data[lo-b.lo : hi-b.lo], nil
+				return b.data[needLo-b.lo : needHi-b.lo], nil
 			}
 		}
 		if c.loading == 0 || c.loading+(hi-lo) <= c.flightLimit {
@@ -115,7 +121,10 @@ func (c *dsCache) read(key string, lo, hi int64, load func(int64, int64) ([]byte
 	close(b.ready)
 	c.cond.Broadcast()
 	c.mu.Unlock()
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return data[needLo-lo : needHi-lo], nil
 }
 func (c *dsCache) mergeGap() int64 {
 	if c == nil {
@@ -131,27 +140,43 @@ func (c *dsCache) mergeGap() int64 {
 }
 
 type dsPlanned struct {
+	key              string
 	object           dsObject
 	start, end, used int64
 }
 
-func planDatasetReads(files []dsFile, gap int64) []dsPlanned {
-	var spans []dsPlanned
-	for _, f := range files {
-		for _, x := range f.Extents {
-			for at, end := x.At, x.At+x.Bytes; at < end; {
-				stop := min(at+8<<20, end)
-				spans = append(spans, dsPlanned{x.Object, at, stop, stop - at})
-				at = stop
-			}
-		}
+func appendReadRange(spans []dsPlanned, key string, object dsObject, at, length int64) []dsPlanned {
+	for length > 0 {
+		size := min(length, 8<<20)
+		spans = append(spans, dsPlanned{key: key, object: object, start: at, end: at + size, used: size})
+		length -= size
+		at += size
 	}
+	return spans
+}
+func appendMemberRange(spans []dsPlanned, root string, file dsFile, offset, length int64) []dsPlanned {
+	for _, extent := range file.Extents {
+		if length == 0 {
+			break
+		}
+		if offset >= extent.Bytes {
+			offset -= extent.Bytes
+			continue
+		}
+		size := min(length, extent.Bytes-offset)
+		spans = appendReadRange(spans, dsBlobPath(root, "shards", extent.Object.Hash), extent.Object, extent.At+offset, size)
+		length -= size
+		offset = 0
+	}
+	return spans
+}
+func mergeReadPlan(spans []dsPlanned, gap int64) []dsPlanned {
 	sort.Slice(spans, func(i, j int) bool {
 		a, b := spans[i], spans[j]
-		if a.object.Hash == b.object.Hash {
+		if a.key == b.key {
 			return a.start < b.start
 		}
-		return a.object.Hash < b.object.Hash
+		return a.key < b.key
 	})
 	out := spans[:0]
 	for _, s := range spans {
@@ -159,7 +184,7 @@ func planDatasetReads(files []dsFile, gap int64) []dsPlanned {
 			last := &out[len(out)-1]
 			newEnd := max(last.end, s.end)
 			newBytes := last.used + max(0, s.end-max(s.start, last.end))
-			if last.object == s.object && s.start-last.end <= gap && newEnd-last.start <= 16<<20 && newEnd-last.start <= max(4096, newBytes*2) {
+			if last.key == s.key && last.object == s.object && s.start-last.end <= gap && newEnd-last.start <= 16<<20 && newEnd-last.start <= max(4096, newBytes*2) {
 				last.end = newEnd
 				last.used = newBytes
 				continue

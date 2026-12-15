@@ -198,7 +198,7 @@ func loadDatasetOrder(c *Client, file string, visit func(int, dsSample) error) (
 	e = readSamplePages(c, root, o.Pages, o.Count, func(s dsSample) error { i++; return visit(i, s) })
 	return o.Version, e
 }
-func datasetReport(root string, m dsManifest) any {
+func datasetReport(root string, m dsManifest) map[string]any {
 	return map[string]any{"path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
 }
 func (c *Client) datasetSamples(src string, dest string, o options) (any, error) {

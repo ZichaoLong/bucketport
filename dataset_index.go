@@ -336,29 +336,29 @@ func (d *dsRead) directory(rel string, visit func(dsFile) error) error {
 	}
 	return d.walk(rel+"\x00", rel+"\x01", visit)
 }
-func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
-	key := dsBlobPath(d.root, "shards", x.Object.Hash)
-	loader := func(start, end int64) ([]byte, error) {
-		data := make([]byte, end-start)
+
+// Keep hints, demand reads and sequential lookahead in the same versioned cache.
+func storedRange(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, start, end int64) ([]byte, error) {
+	id := scope + "\x00" + key + "\x00" + obj.ETag + "\x00" + obj.Version
+	return cache.readWindow(id, lo, hi, start, end, func(a, b int64) ([]byte, error) {
+		data := make([]byte, b-a)
 		if len(data) > 0 {
-			if e := d.client.readBlockInto(key, x.Object.info(), start, data, nil); e != nil {
-				return nil, e
+			if err := c.readBlockInto(key, obj, a, data, nil); err != nil {
+				return nil, err
 			}
 		}
 		return data, nil
-	}
+	})
+}
+func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
+	key := dsBlobPath(d.root, "shards", x.Object.Hash)
 	lo, hi := x.At+off, x.At+off+n
-	scope := d.scope + "\x00" + key
 	if d.reorder && n < block {
 		start := lo / (2 << 20) * (2 << 20)
 		end := min((hi+(2<<20)-1)/(2<<20)*(2<<20), x.Object.Bytes)
-		buf, e := d.cache.read(scope, start, end, loader)
-		if e != nil {
-			return nil, e
-		}
-		return buf[lo-start : hi-start], nil
+		return storedRange(d.client, d.cache, d.scope, key, x.Object.info(), lo, hi, start, end)
 	}
-	return d.cache.read(scope, lo, hi, loader)
+	return storedRange(d.client, d.cache, d.scope, key, x.Object.info(), lo, hi, lo, hi)
 }
 func (d *dsRead) readAt(f dsFile, out []byte, off int64) (int, error) {
 	if off < 0 || off > f.Bytes {

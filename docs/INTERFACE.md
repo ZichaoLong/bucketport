@@ -77,3 +77,6 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 ## 数据集接口
 
 物理对象消费者使用 object stat 和 object checksum，成功回执和错误码沿用 stat、checksum。训练布局的 ls、get、dataset 子命令、版本与采样 JSONL 见[训练数据集](DATASETS.md)。
+
+
+Linux 系统入口的 `dataset show ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 `mount_path`。共享站点的 `ls /home --json` 在成员目录项给出 `uid`。预取接受成员文件、普通对象以及 Python 接口的字节范围。并发请求复用同一授权范围、对象身份及字节的缓存。[训练数据集](DATASETS.md)

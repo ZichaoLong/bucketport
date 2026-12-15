@@ -45,7 +45,7 @@ func (m siteMembers) admits(uid uint32, name string) bool {
 	return uid == 0 || len(m.allowed) == 0 || slices.Contains(m.admins, name) || slices.Contains(m.allowed, name)
 }
 
-func (m siteMembers) names() ([]string, error) {
+func (m siteMembers) homes() ([]Info, error) {
 	unlock, err := fileLock(filepath.Join(m.dir, "registry.lock"))
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func (m siteMembers) names() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var homes []Info
 	for key, b := range records {
 		n, _ := strconv.ParseUint(key, 10, 32) // readBindings validated the UID.
 		uid := uint32(n)
@@ -63,11 +63,11 @@ func (m siteMembers) names() ([]string, error) {
 			continue
 		}
 		if name, err := m.lookup(uid); err == nil && name == b.Name {
-			names = append(names, name)
+			homes = append(homes, Info{Key: name, Dir: true, UID: &uid})
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names), nil
+	slices.SortFunc(homes, func(a, b Info) int { return strings.Compare(a.Key, b.Key) })
+	return homes, nil
 }
 
 func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
@@ -96,7 +96,7 @@ func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
 	if b.Name != name || !validDigest(b.ID, 16) {
 		return nil, fail("account binding changed; administrator must rebind")
 	}
-	return &Backend{cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberNames: m.names}, nil
+	return &Backend{cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberHomes: m.homes}, nil
 }
 func serve(system bool, profile string) error {
 	socket := userSocket()

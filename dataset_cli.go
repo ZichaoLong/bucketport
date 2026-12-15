@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+type datasetSummary map[string]any
 
 func (c *Client) datasetCommand(a []string, o options) (any, error) {
 	if len(a) == 0 {
@@ -38,7 +41,13 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		if a[0] == "verify" {
 			return d.verify(o.b["checksum-data"])
 		}
-		return datasetReport(p, d.m), nil
+		summary := datasetReport(p, d.m)
+		if c.target.Profile == "system" && c.target.Host == "" {
+			if status, err := mountRequest(p, nil, false); err == nil && visibleDatasetMount(status.Mountpoint) {
+				summary["mount_path"] = filepath.Join(status.Mountpoint, filepath.FromSlash(p))
+			}
+		}
+		return datasetSummary(summary), nil
 	case "samples", "save-order":
 		if a[0] == "samples" && len(a) == 2 {
 			return c.datasetSamples(a[1], "", o)
@@ -59,6 +68,30 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			return nil, e
 		}
 		paths := append(append([]string{}, a[2:]...), o.paths...)
+		if file, ok := o.v["files-from"]; ok {
+			input, err := os.Open(file)
+			if err != nil {
+				return nil, err
+			}
+			defer input.Close()
+			scanner := bufio.NewScanner(input)
+			for scanner.Scan() {
+				name := scanner.Text()
+				if !safeRelative(name) {
+					return nil, fail("expected one relative file path per line")
+				}
+				paths = append(paths, name)
+				if len(paths) > 4096 {
+					return nil, fail("prefetch accepts up to 4096 paths")
+				}
+			}
+			if err := scanner.Err(); err != nil {
+				return nil, err
+			}
+			if len(paths) == 0 {
+				return nil, fail("empty prefetch file list")
+			}
+		}
 		return mountRequest(root, paths, o.b["wait"])
 	}
 	return nil, fail("unknown dataset action %q", a[0])

@@ -221,15 +221,16 @@ func (c *Cloud) downloadLink(key string) (*downloadLink, error) {
 }
 
 type Info struct {
-	PackID   string `json:"pack_id,omitempty"`
-	Archive  bool   `json:"archive,omitempty"`
-	Key      string `json:"name,omitempty"`
-	Dir      bool   `json:"directory,omitempty"`
-	Size     int64  `json:"size"`
-	ETag     string `json:"etag,omitempty"`
-	Version  string `json:"version,omitempty"`
-	SHA      string `json:"sha256,omitempty"`
-	Modified string `json:"modified,omitempty"`
+	UID      *uint32 `json:"uid,omitempty"`
+	PackID   string  `json:"pack_id,omitempty"`
+	Archive  bool    `json:"archive,omitempty"`
+	Key      string  `json:"name,omitempty"`
+	Dir      bool    `json:"directory,omitempty"`
+	Size     int64   `json:"size"`
+	ETag     string  `json:"etag,omitempty"`
+	Version  string  `json:"version,omitempty"`
+	SHA      string  `json:"sha256,omitempty"`
+	Modified string  `json:"modified,omitempty"`
 }
 
 func (a Info) same(b Info) bool {

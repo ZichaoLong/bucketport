@@ -72,7 +72,7 @@ type Backend struct {
 	cloud            *Cloud
 	name, homePrefix string
 	admin, site      bool
-	memberNames      func() ([]string, error)
+	memberHomes      func() ([]Info, error)
 }
 
 func (b *Backend) Close() error { return nil }
@@ -128,10 +128,10 @@ func (b *Backend) resolve(p string, write, dir bool) (string, error) {
 	return key, nil
 }
 func (b *Backend) homesPage(r Request) (*Page, error) {
-	names := []string{b.name}
-	if b.site && b.memberNames != nil {
+	homes := []Info{{Key: b.name, Dir: true}}
+	if b.site && b.memberHomes != nil {
 		var err error
-		names, err = b.memberNames()
+		homes, err = b.memberHomes()
 		if err != nil {
 			return nil, fail("cannot list station members")
 		}
@@ -142,7 +142,7 @@ func (b *Backend) homesPage(r Request) (*Page, error) {
 		if err != nil || !nameRE.Match(raw) {
 			return nil, fail("invalid home cursor")
 		}
-		index, found := slices.BinarySearch(names, string(raw))
+		index, found := slices.BinarySearchFunc(homes, string(raw), func(entry Info, name string) int { return strings.Compare(entry.Key, name) })
 		start = index
 		if found {
 			start++
@@ -155,13 +155,11 @@ func (b *Backend) homesPage(r Request) (*Page, error) {
 	if limit < 1 || limit > 1000 {
 		return nil, fail("limit must be 1..1000")
 	}
-	stop := min(len(names), start+limit)
+	stop := min(len(homes), start+limit)
 	p := &Page{Entries: make([]Info, 0, stop-start)}
-	for _, name := range names[start:stop] {
-		p.Entries = append(p.Entries, Info{Key: name, Dir: true})
-	}
-	if stop < len(names) {
-		p.Next = base64.RawURLEncoding.EncodeToString([]byte(names[stop-1]))
+	p.Entries = append(p.Entries, homes[start:stop]...)
+	if stop < len(homes) {
+		p.Next = base64.RawURLEncoding.EncodeToString([]byte(homes[stop-1].Key))
 	}
 	return p, nil
 }

@@ -303,6 +303,14 @@ func emit(v any, machine bool) error {
 		case string:
 			fmt.Println(r)
 			return nil
+		case datasetSummary:
+			if mount, ok := r["mount_path"]; ok {
+				fmt.Fprintln(os.Stdout, "训练目录", mount)
+			}
+			fmt.Fprintln(os.Stdout, "站点路径", r["path"])
+			fmt.Fprintf(os.Stdout, "可读取文件 %v 个 · 目录 %v 个 · 样本 %v 个 · %v 字节\n", r["files"], r["directories"], r["samples"], r["bytes"])
+			fmt.Fprintf(os.Stdout, "底层数据分片 %v 个 · 目标 %v MiB\n内容版本 %v\n布局摘要 %v\n", r["shards"], r["shard_mib"], r["data_version"], r["layout_sha256"])
+			return nil
 		case duReport:
 			return r.print(os.Stdout)
 		case packReceipt:

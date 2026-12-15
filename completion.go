@@ -305,7 +305,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for v := range cfg.Credentials {
 			items = append(items, v)
 		}
-	case value == "layout" || value == "from" || value == "credentials-file" || value == "file":
+	case value == "files-from" || value == "layout" || value == "from" || value == "credentials-file" || value == "file":
 		local = true
 		items = localEntries(word, false)
 	case value == "max-depth" && cmd == "du":
