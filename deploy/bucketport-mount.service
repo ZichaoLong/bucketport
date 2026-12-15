@@ -1,5 +1,5 @@
 [Unit]
-Description=Read-only Bucketport dataset filesystem
+Description=Read-only Bucketport OBS and bundle filesystem
 Requires=bucketport.service
 After=bucketport.service network.target
 PartOf=bucketport.service

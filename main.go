@@ -25,8 +25,12 @@ const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
-  Training datasets: dataset create|show|samples|save-order|repack|prefetch|verify
-  Cold archives: archive, restore, view, verify, retire, archive-abort
+  local:./file   客户端路径       obs:/public   当前 OBS 空间
+  pwd ls cd stat du cat less head tail     浏览文件
+  put get cp mv mkdir rmdir rm tar link    传输与管理
+  bundle create|info|verify|samples|save-order|repack|abort|retire
+  prefetch    提前读取文件到站点共享缓存
+  bucketport help bundle create
 `
 
 type options struct {
@@ -53,6 +57,9 @@ func parse(args []string) (options, []string, error) {
 		}
 		if s == "-r" {
 			s = "--recursive"
+		}
+		if s == "-n" {
+			s = "--lines"
 		}
 		if s == "-h" {
 			s = "--help"
@@ -291,7 +298,9 @@ func configureSite(p Profile, o options) (any, error) {
 	}
 	return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits})
 }
-func validAlias(s string) bool { return nameRE.MatchString(s) && s != "system" && s != "user-service" }
+func validAlias(s string) bool {
+	return nameRE.MatchString(s) && s != "system" && s != "user-service" && s != "obs" && s != "local"
+}
 func emit(v any, machine bool) error {
 	if _, ok := v.(streamedOutput); ok {
 		return nil
@@ -303,9 +312,14 @@ func emit(v any, machine bool) error {
 		case string:
 			fmt.Println(r)
 			return nil
+		case positions:
+			fmt.Printf("local  %s\nobs    %s\n", r.Local, r.OBS)
+			return nil
 		case datasetSummary:
+			fmt.Println("类型      bundle · 只读")
+			fmt.Println("发布版本", r["generation"])
 			if mount, ok := r["mount_path"]; ok {
-				fmt.Fprintln(os.Stdout, "训练目录", mount)
+				fmt.Fprintln(os.Stdout, "挂载目录", mount)
 			}
 			fmt.Fprintln(os.Stdout, "站点路径", r["path"])
 			fmt.Fprintf(os.Stdout, "可读取文件 %v 个 · 目录 %v 个 · 样本 %v 个 · %v 字节\n", r["files"], r["directories"], r["samples"], r["bytes"])
@@ -324,15 +338,6 @@ func emit(v any, machine bool) error {
 			fmt.Fprintf(os.Stderr, "请在 %d 分钟内开始下载（截至 %s）。持有链接的人均可读取此文件。\n", (r.ExpiresIn+59)/60, r.ExpiresAt.Local().Format(time.RFC3339))
 			_, err := fmt.Fprintln(os.Stdout, r.URL)
 			return err
-		case shardView:
-			fmt.Printf("分片视图  当前版本 %s  清单 %s\n", r.Generation, r.Manifest)
-			for _, row := range r.Shards {
-				fmt.Printf("%12d B  %-12s  %s\n", row.Bytes, row.Status, row.Object)
-			}
-			if r.Next != "" {
-				fmt.Println("--cursor", r.Next)
-			}
-			return nil
 		case Page:
 			for _, i := range r.Entries {
 				suffix := ""
@@ -343,7 +348,14 @@ func emit(v any, machine bool) error {
 				if badChars(name) {
 					name = strconv.Quote(name)
 				}
-				fmt.Printf("%12d  %s%s\n", i.Size, name, suffix)
+				if i.Bundle != "" && i.Dir {
+					suffix += "  [bundle]"
+				}
+				size := readableSize(i.Size)
+				if i.Dir && i.Bundle == "" {
+					size = ""
+				}
+				fmt.Printf("%12s  %s%s\n", size, name, suffix)
 			}
 			if r.Next != "" {
 				fmt.Println("--cursor", r.Next)
@@ -385,8 +397,8 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	}
 	op, a := args[0], args[1:]
 
-	if o.b["remove-source"] && op != "put" && op != "archive" {
-		return nil, fail("--remove-source applies to put and archive")
+	if o.b["remove-source"] && op != "put" {
+		return nil, fail("--remove-source applies to put and bundle create")
 	}
 	if o.b["recursive"] && op != "get" && op != "put" && op != "cp" && op != "mv" && op != "rm" {
 		return nil, fail("command does not support --recursive")
@@ -396,7 +408,7 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	case "du":
 		return c.du(a, o)
 	case "pack", "tar":
-		if err := need(a, 2, "pack REMOTE_DIR REMOTE.tar [--abort]"); err != nil {
+		if err := need(a, 2, "tar OBS_DIR OBS.tar [--abort]"); err != nil {
 			return nil, err
 		}
 		return c.pack(a[0], a[1], o.b["abort"])
@@ -471,7 +483,7 @@ func (c *Client) execute(args []string, o options) (any, error) {
 		case "rm":
 			return c.remove(p, o.b["recursive"])
 		}
-	case "get", "put", "abort-put", "archive-abort", "cp", "mv", "archive", "restore":
+	case "get", "put", "abort-put", "cp", "mv":
 		if e := need(a, 2, op+" SOURCE DESTINATION"); e != nil {
 			return nil, e
 		}
@@ -479,14 +491,14 @@ func (c *Client) execute(args []string, o options) (any, error) {
 			return c.copyCommand(op, a[0], a[1], ow, o.b["recursive"])
 		}
 		local, remote := a[0], a[1]
-		if op == "get" || op == "restore" {
+		if op == "get" {
 			local, remote = a[1], a[0]
 		}
 		p, e := c.path(remote)
 		if e != nil {
 			return nil, e
 		}
-		if op == "put" || op == "archive" || op == "abort-put" || op == "archive-abort" {
+		if op == "put" || op == "abort-put" {
 			if _, e = c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
 				return nil, e
 			}
@@ -515,17 +527,9 @@ func (c *Client) execute(args []string, o options) (any, error) {
 				return c.putTree(local, p, ow, o.b["remove-source"])
 			}
 			return c.put(local, p, ow, o.b["remove-source"])
-		case "archive-abort":
-			return nil, c.abortArchive(local, p)
 		case "abort-put":
 			return nil, c.abortPut(local, p)
-		case "archive":
-			if protectedShard(p) {
-				return nil, fail("choose an archive root outside the reserved shard directory")
-			}
-			return c.archive(local, p, o)
-		case "restore":
-			return c.restore(p, local, o)
+
 		}
 	}
 	return nil, fail("unknown command %q", op)
@@ -553,11 +557,15 @@ func (c *Client) shell() error {
 	for {
 		var line string
 		if interactive {
-			label := c.target.label()
-			if c.filesView != nil {
-				label += "[清单·只读]"
+			label := "obs:" + c.cwd
+			if c.bundleRoot != "" {
+				if c.shardView {
+					label += " [bundle · 分片 · 只读]"
+				} else {
+					label += " [bundle · 只读]"
+				}
 			}
-			editor.SetPrompt(fmt.Sprintf("%s:%s> ", label, c.cwd))
+			editor.SetPrompt(label + "> ")
 			if w, h, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 && h > 0 {
 				editor.SetSize(w, h)
 			}
@@ -660,7 +668,17 @@ func run(a []string) (err error) {
 		return managedCheckpointWorker(a[1])
 	}
 	if len(a) > 1 && (a[0] == "__complete" || a[0] == "__complete-bash") && strings.HasPrefix(a[1], "@") {
-		items, local := completeResult(nil, a[2:], a[1][1:])
+		var remote *Client
+		// External shells opt in to remote lookups with an explicit obs: prefix.
+		if strings.HasPrefix(a[1], "@obs:") {
+			if o, pos, e := parse(a[2:]); e == nil && pathAt(pos) != noPath {
+				remote, _ = openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
+				if remote != nil {
+					defer remote.s.Close()
+				}
+			}
+		}
+		items, local := completeResult(remote, a[2:], a[1][1:])
 		if a[0] == "__complete-bash" {
 			if local {
 				fmt.Println("local")

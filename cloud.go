@@ -221,6 +221,7 @@ func (c *Cloud) downloadLink(key string) (*downloadLink, error) {
 }
 
 type Info struct {
+	Bundle   string  `json:"bundle,omitempty"`
 	UID      *uint32 `json:"uid,omitempty"`
 	PackID   string  `json:"pack_id,omitempty"`
 	Archive  bool    `json:"archive,omitempty"`

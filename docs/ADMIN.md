@@ -46,7 +46,7 @@ bucketport site limits --json
 
 通过 SSH 使用本站时，发起命令的客户机直接连接 OBS，在自己的机器上用 `config jobs N` 或 `put/get --jobs N` 设置文件并发。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名、分段等控制请求，默认 16、128。不同 SSH 会话按站点 UID 汇总。本站用户的个人 profile 同样使用客户机并发设置，签名使用个人绑定的 AK/SK。
 
-用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。归档布局用于已稳定的数据，覆盖同一个归档、源清理和旧代回收应避开同时写入同一归档的窗口。每个发布者使用独立的快照目录即可并行发布。存在已上传但未被当前清单引用的分片时，工具仅凭可核实的归档或退役记录清理相应版本。
+用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。为并行发布者选用不同的目标路径，清理与发布错开。
 
 ## 身份、目录和云权限
 
@@ -102,7 +102,7 @@ sudo /usr/local/bin/bucketport service restart --system
 
 v0.4.0 安装器在替换程序、unit 或补全前，会将已安装与拟安装的哈希一起写入安装收据。中断后，用同一个发行包重试，安装器会核对磁盘上的文件并完成安装。遇到第三种哈希会保留文件并报出路径。升级前若 v0.3.1 本身已经处在收据失配状态，需要先用原收据和可信旧包核对、恢复对应文件。
 
-先升级站点，再升级使用归档的客户端。新客户端能读取旧 v2 归档，写入新修订后应使用 v0.4.0 或后续支持该格式的版本访问。回退前核对已发布归档的格式、站点绑定备份和原发布包。[修复记录](MAINTENANCE.md#v040-修复与接续)
+v1 升级前用原工具完成或取消旧格式的在途任务，旧分片归档用原工具恢复后再创建 bundle。已有带内容摘要的训练布局可就地读取，先做 `bundle verify`。升级控制端、挂载、客户机和随包 Python 辅助模块，更新引用为 `bucketport_bundle`。切换前确认挂载无读者，切换后检查使用独立挂载命名空间的进程。回退时仅恢复原程序、配置、辅助模块和 unit，保留数据与 UID 绑定。旧程序不能识别新发布的代，不要让旧客户端写入新布局。
 
 ### 移除安装
 
@@ -127,9 +127,9 @@ sudo ./bucketport purge --system
 | 范围 | 程序与 unit | `purge` 额外处理 |
 | --- | --- | --- |
 | 系统 | `/usr/local/bin/bucketport`、`/etc/systemd/system/bucketport.service` | 站点配置含导入凭据副本、绑定、安装收据、工具自己创建的服务账户。systemd 释放运行目录 |
-| 个人 | `~/.local/bin/bucketport`、`~/.config/systemd/user/bucketport.service` | 个人配置、所选服务别名、工具的本地传输与归档记录、已记录且文件身份匹配的未完成下载、套接字和安装收据 |
+| 个人 | `~/.local/bin/bucketport`、`~/.config/systemd/user/bucketport.service` | 个人配置、所选服务别名、工具的本地传输与 bundle 记录、已记录且文件身份匹配的未完成下载、套接字和安装收据 |
 
-个人状态目录默认为 `~/.local/state/bucketport`，收据在 `~/.local/share/bucketport/installer`。支持相应的 XDG 目录设置。系统安装收据在 `/var/lib/bucketport-installer`。安装器使用收据与哈希辨认自己管理的程序、unit 和账户。`purge` 只清除指定范围的本机资源。用户正常下载的文件、外部凭据源、导出的备份、OBS 对象、云端未完成分段及系统 journal 各有独立的生命周期。清除系统范围不代替每个用户的个人清除。需要回收未完成上传占用的云空间时，应在本机检查点和凭据仍可用时先运行 `abort-put` 或 `archive-abort`。
+个人状态目录默认为 `~/.local/state/bucketport`，收据在 `~/.local/share/bucketport/installer`。支持相应的 XDG 目录设置。系统安装收据在 `/var/lib/bucketport-installer`。安装器使用收据与哈希辨认自己管理的程序、unit 和账户。`purge` 只清除指定范围的本机资源。用户正常下载的文件、外部凭据源、导出的备份、OBS 对象、云端未完成分段及系统 journal 各有独立的生命周期。清除系统范围不代替每个用户的个人清除。需要回收未完成上传占用的云空间时，应在本机检查点和凭据仍可用时先运行 `abort-put` 或 `bundle abort`。
 
 ## OBS 目录容量
 
@@ -160,8 +160,8 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 
 安装 Linux 系统版并启动 bucketport.service 后，可使用发行包的 deploy/bucketport-mount.service。将该文件安装到 /etc/systemd/system/，执行 systemctl daemon-reload 和 systemctl enable --now bucketport-mount。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
 
-Linux 站点可在 /etc/bucketport/client.json 指定 `"dataset_scratch":"/tmp"`，与已有 checkpoint_root 共存。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
+Linux 站点可在 /etc/bucketport/client.json 指定 `"bundle_scratch":"/tmp"`，与已有 checkpoint_root 共存。设置环境变量 BUCKETPORT_BUNDLE_TMPDIR 可覆盖这一选择。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
 
-挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system dataset prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
+挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
 
 卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再移除该 unit 和专用 drop-in、daemon-reload。可独立保留控制服务，或用原版二进制 install --system 回退程序并重启控制服务。回退前后的 OBS 数据均保留。

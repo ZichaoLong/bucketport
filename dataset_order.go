@@ -199,7 +199,7 @@ func loadDatasetOrder(c *Client, file string, visit func(int, dsSample) error) (
 	return o.Version, e
 }
 func datasetReport(root string, m dsManifest) map[string]any {
-	return map[string]any{"path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
+	return map[string]any{"type": "bundle", "generation": m.id(), "revision": m.Revision, "path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
 }
 func (c *Client) datasetSamples(src string, dest string, o options) (any, error) {
 	root, e := c.path(src)
@@ -211,7 +211,7 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		return nil, e
 	}
 	source := dsOrder{Format: orderFormat, Source: root, Version: d.m.Version, Pages: d.m.SamplePages, Count: d.m.Samples}
-	readRoot := root
+	readRoot := d.m.storage(root)
 	if order := o.v["order"]; order != "" {
 		readRoot, source, e = openOrder(c, order)
 		if e != nil {
@@ -235,7 +235,7 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 	if hiddenDatasetPath(target) || within(root, target) || within(target, root) {
 		return nil, fail("source and order destination overlap")
 	}
-	if _, e = c.s.Call(Request{Op: "allow-write", Path: target}); e != nil {
+	if e = c.writable(target); e != nil {
 		return nil, e
 	}
 	w := dsSampleWriter{c: c, root: target}
@@ -256,7 +256,7 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		}
 		var h dsOrder
 		if json.Unmarshal(header, &h) != nil || h.Format != orderFormat || h.Version != d.m.Version {
-			return fail("order header needs this dataset version")
+			return fail("order header needs this bundle version")
 		}
 		return readSampleLines(input, func(s dsSample) error {
 			for _, p := range s.Paths {

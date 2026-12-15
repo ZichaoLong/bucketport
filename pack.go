@@ -58,7 +58,7 @@ func (c *Client) packRecord(key string, out any) (bool, error) {
 	if !validDigest(i.SHA, 32) {
 		return false, fail("invalid pack record identity at %s", key)
 	}
-	return true, c.archiveJSON(key, i, 2<<20, out)
+	return true, c.recordJSON(key, i, 2<<20, out)
 }
 func (c *Client) putPackRecord(key string, value any) error {
 	body, err := json.Marshal(value)
@@ -195,7 +195,7 @@ func (c *Client) pack(source, target string, abort bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(probe.Entries) == 0 && !probe.MarkerObject && probe.Next == "" && src != c.h.Home && src != "/public" {
+	if c.tarSource == nil && len(probe.Entries) == 0 && !probe.MarkerObject && probe.Next == "" && src != c.h.Home && src != "/public" {
 		return nil, fault("not_found", "源目录不存在或指定了单个文件: "+src)
 	}
 

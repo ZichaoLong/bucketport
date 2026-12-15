@@ -1,0 +1,279 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Each writer owns an independent immutable tree. Only the small descriptor
+// competes for the next sequence. Readers keep using their pinned tree.
+func (m dsManifest) storage(root string) string {
+	if m.Generation == "" {
+		return root
+	} // first-generation content-addressed layout
+	return path.Join(root, datasetObjects, "generations", m.Generation)
+}
+func (m dsManifest) id() string {
+	if m.Generation == "" {
+		return m.Root.Hash
+	}
+	return m.Generation
+}
+func revisionDir(root string) string { return path.Join(root, datasetObjects, "revisions") }
+
+const lastRevision = 999999999999999999
+
+func publicationKey(root string, n int64) string {
+	if n == 0 {
+		return path.Join(root, datasetMarker)
+	}
+	return path.Join(revisionDir(root), fmt.Sprintf("%018d", lastRevision-n))
+}
+func readPublication(c *Client, root string, n int64) (dsManifest, error) {
+	var m dsManifest
+	k := publicationKey(root, n)
+	i, e := c.stat(k)
+	if e != nil {
+		return m, e
+	}
+	data, e := dsBytes(c, k, i, 16<<20)
+	if e != nil {
+		return m, e
+	}
+	if e = json.Unmarshal(data, &m); e != nil {
+		return m, e
+	}
+	if m.Format != datasetFormat || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
+		return m, fail("invalid bundle descriptor at %s", root)
+	}
+	return m, nil
+}
+func latestPublication(c *Client, root string) (dsManifest, error) {
+	m, e := readPublication(c, root, 0)
+	if e != nil {
+		return m, e
+	}
+	a, e := c.s.Call(Request{Op: "ls", Path: revisionDir(root), Limit: 1})
+	if e != nil {
+		return m, e
+	}
+	pg := a.Page
+	if pg == nil {
+		return m, fail("missing bundle revision list")
+	}
+	if len(pg.Entries) == 0 {
+		return m, nil
+	}
+	seq, e := strconv.ParseInt(pg.Entries[0].Key, 10, 64)
+	if e != nil || seq < 0 || seq >= lastRevision {
+		return m, fail("invalid bundle revision")
+	}
+	return readPublication(c, root, lastRevision-seq)
+}
+
+type buildJournal struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+}
+
+func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(bool) error, error) {
+	noop := func(bool) error { return nil }
+	var j buildJournal
+	release, err := c.useCheckpoints()
+	if err != nil {
+		return j, noop, err
+	}
+	journal := c.state("bundle-builds", root, source, o.v["shard-mib"])
+	unlock, err := checkpointLock(journal)
+	if err != nil {
+		release()
+		return j, noop, err
+	}
+	done := false
+	finish := func(discard bool) error {
+		if done {
+			return nil
+		}
+		done = true
+		defer release()
+		defer unlock()
+		if discard {
+			return os.Remove(journal)
+		}
+		return nil
+	}
+	err = readJSON(journal, &j)
+	if errors.Is(err, os.ErrNotExist) {
+		if o.b["abort"] {
+			return j, finish, fault("not_found", "当前客户端没有对应的构建断点")
+		}
+		m, e := latestPublication(c, root)
+		if e == nil {
+			if !o.b["overwrite"] {
+				return j, finish, fault("exists", "bundle 已存在。新版本请加 --overwrite 或使用新路径")
+			}
+			j.Revision = m.Revision + 1
+		} else if !isCode(e, "not_found") {
+			return j, finish, e
+		} else {
+			pg, err := c.list(root, "", 3, true)
+			if err != nil {
+				return j, finish, err
+			}
+			for _, i := range pg.Entries {
+				if i.Key != datasetObjects || !i.Dir {
+					return j, finish, fail("目标目录非空，请选择新路径")
+				}
+			}
+			if _, err = c.stat(root); err == nil {
+				return j, finish, fail("目标已存在普通文件")
+			} else if !isCode(err, "not_found") {
+				return j, finish, err
+			}
+		}
+		j.ID = hexID()
+		err = writeJSON(journal, j)
+	}
+	if err == nil && (!validDigest(j.ID, 16) || j.Revision < 0 || j.Revision >= lastRevision) {
+		err = fail("invalid bundle journal")
+	}
+	return j, finish, err
+}
+
+func (c *Client) retireBundle(name string, o options) (any, error) {
+	root, e := c.path(name)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = c.s.Call(Request{Op: "allow-write", Path: root}); e != nil {
+		return nil, e
+	}
+	m, e := latestPublication(c, root)
+	if e != nil {
+		return nil, e
+	}
+	id := o.v["generation"]
+	if id == "" || id == m.id() {
+		return nil, fail("请用 --generation 指定已经停用的旧版本，当前版本不能回收")
+	}
+	for n := int64(0); n < m.Revision; n++ {
+		old, err := readPublication(c, root, n)
+		if err != nil {
+			return nil, err
+		}
+		if old.id() != id {
+			continue
+		}
+		roots := []string{old.storage(root)}
+		if old.Generation == "" {
+			roots = nil
+			for _, kind := range []string{"pages", "samples", "shards", "probes"} {
+				roots = append(roots, path.Join(root, datasetObjects, kind))
+			}
+		}
+		count := 0
+		for _, p := range roots {
+			if !strings.HasPrefix(p, path.Join(root, datasetObjects)+"/") {
+				return nil, fail("invalid generation")
+			}
+			keys, err := c.walk(p)
+			if err != nil {
+				return nil, err
+			}
+			count += len(keys)
+			if !o.b["dry-run"] {
+				if _, err = c.remove(p, true); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return map[string]any{"generation": id, "objects": count, "dry_run": o.b["dry-run"]}, nil
+	}
+	return nil, fault("not_found", "未找到该 bundle 的旧版本")
+}
+
+// Cleanup walks only the fixed inventory, never files that appeared later.
+// Each deletion reopens the original regular file under an anchored directory.
+func (d *dsRead) cleanSource(src string) error {
+	if _, e := d.verify(false); e != nil {
+		return e
+	}
+	root, e := os.OpenRoot(src)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	n := 0
+	return d.walk("", "", func(f dsFile) error {
+		if f.Dir {
+			return nil
+		}
+		if n%1024 == 0 {
+			current, e := latestPublication(d.client, d.root)
+
+			if e != nil {
+				return e
+			}
+			if current.id() != d.m.id() {
+				return fail("bundle 版本已变化，已停止清理")
+			}
+		}
+		n++
+		file, e := openRegularAt(root, f.Path, os.O_RDONLY)
+		if errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		defer file.Close()
+		st, e := file.Stat()
+		if e != nil {
+			return e
+		}
+		before, e := fileIdentity(file, st)
+		if e != nil {
+			return e
+		}
+		if f.SourceID == "" || f.SourceID != digestID(fmt.Sprint(before)) {
+			return fail("源文件身份已变化，保留 %s", f.Path)
+		}
+		digest, _, size, e := checksum(file)
+		if e != nil {
+			return e
+		}
+		if digest != f.Hash || size != f.Bytes {
+			return fail("本地文件发生变化，已保留 %s", f.Path)
+		}
+		if e = file.Close(); e != nil {
+			return e
+		}
+		after, e := pathIdentity(filepath.Join(root.Name(), filepath.FromSlash(f.Path)))
+		if e != nil {
+			return e
+		}
+		if after != before {
+			return fail("本地文件身份发生变化，已保留 %s", f.Path)
+		}
+		return root.Remove(f.Path)
+	})
+}
+func (c *Client) completeBuild(root, src string, m dsManifest, o options, finish func(bool) error) (any, error) {
+	clear(c.pages)
+	if o.b["remove-source"] {
+		d := dsRead{root: root, m: m, client: c, pages: newPageCache(32 << 20)}
+		if e := d.cleanSource(src); e != nil {
+			return nil, e
+		}
+	}
+	return datasetReport(root, m), finish(true)
+}
+func bundleReadOnly(root string) error {
+	return fault("read_only", "obs:"+root+" 是 bundle，内部文件只读。请在外部创建副本，或使用 bundle create 发布新版本。")
+}

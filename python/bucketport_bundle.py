@@ -67,14 +67,14 @@ def _records(root, manifest, order):
     target = _virtual(root)
     if target is None:
         raise ValueError("supply the exported JSONL manifest for a local or NFS directory")
-    args = ["bucketport", "--profile", "system", "dataset", "samples", target]
+    args = ["bucketport", "--profile", "system", "bundle", "samples", "obs:" + target]
     if order is not None:
         args += ["--order", order]
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
         try:
             yield proc.stdout
             if proc.wait():
-                raise OSError("dataset samples failed")
+                raise OSError("bundle samples failed")
         finally:
             proc.stdout.close()
             if proc.poll() is None:

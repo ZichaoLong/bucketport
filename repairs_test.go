@@ -79,7 +79,7 @@ func TestUTF8BeforeRemovalAndSerialization(t *testing.T) {
 		if _, err := (&wire{}).Call(Request{Op: "stat", Path: name}); !isCode(err, "path") {
 			t.Fatal(err)
 		}
-		if err := (manifest{Version: archiveVersion, Generation: hexID(), Directories: []string{name}}).validate(); err == nil {
+		if err := (dsFile{Path: name, Dir: true}).validate(); err == nil {
 			t.Fatal("bad inventory")
 		}
 		if runtime.GOOS != "windows" {
@@ -98,9 +98,6 @@ func TestUTF8BeforeRemovalAndSerialization(t *testing.T) {
 	if entries, _ := os.ReadDir(root); len(entries) > 1 {
 		if _, err := c.putTree(root, "/home/alice/tree", true, true); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 			t.Fatal(err)
-		}
-		if _, _, err := inventory(root, 1<<20); err == nil {
-			t.Fatal("archived ambiguous names")
 		}
 		if b, err := os.ReadFile(good); err != nil || string(b) != "safe" {
 			t.Fatal("source removed", err)
@@ -201,7 +198,7 @@ func (s *probeFixture) Call(r Request) (Answer, error) {
 	}
 	return s.Backend.Call(r)
 }
-func TestArchiveRefusesBucketIgnoringCreateOnly(t *testing.T) {
+func TestBundleRefusesBucketIgnoringCreateOnly(t *testing.T) {
 	// This fixture always accepts a second PUT, including the signed condition.
 	s := &probeFixture{Backend: testBackend()}
 	requests := 0
@@ -222,7 +219,7 @@ func TestArchiveRefusesBucketIgnoringCreateOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = c.requireCreateOnly("/home/alice/test", hexID()); !isCode(err, "unsupported") || requests != 2 || s.info != nil {
+	if err = c.probeCreateOnly("/home/alice/test", hexID()); !isCode(err, "unsupported") || requests != 2 || s.info != nil {
 		t.Fatal(err, requests)
 	}
 }

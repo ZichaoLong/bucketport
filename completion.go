@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "status pwd ls du stat checksum get link pack tar dataset object put cp mv rm archive restore verify retire abort-put archive-abort"
+const fileCommands = "status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail abort-put"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site"
 
@@ -132,7 +132,7 @@ func (c *Client) tabComplete(t *term.Terminal) func(string, int, rune) (string, 
 			}
 		}
 		value := quoteWord(v)
-		if len(matches) == 1 && !strings.HasSuffix(v, "/") && !strings.HasSuffix(v, string(filepath.Separator)) && (end == len(line) || line[end] != ' ' && line[end] != '\t') {
+		if len(matches) == 1 && !strings.HasSuffix(v, ":") && !strings.HasSuffix(v, "/") && !strings.HasSuffix(v, string(filepath.Separator)) && (end == len(line) || line[end] != ' ' && line[end] != '\t') {
 			value += " "
 		}
 		return line[:start] + value + line[end:], start + len(value), true
@@ -185,7 +185,7 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 	var out []string
 	var ds *dsRead
 	var rel string
-	if c.filesView == nil && base != "/" && base != "/home" && base != "/public" && base != c.h.Home {
+	if base != "/" && base != "/home" && base != "/public" && base != c.h.Home {
 		ds, rel, err = c.findDataset(base)
 		if err != nil {
 			return nil
@@ -195,13 +195,7 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 	for {
 		var page Page
 		var err error
-		if c.filesView != nil {
-			rel, ok := c.memberRelative(base)
-			if !ok {
-				return nil
-			}
-			page, err = memberPage(c.filesView, rel)
-		} else if ds != nil {
+		if ds != nil {
 			page, err = ds.ls(rel, cursor, 500)
 		} else {
 			page, err = c.list(base, cursor, 500, false)
@@ -210,7 +204,7 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 			return nil
 		}
 		for _, v := range page.Entries {
-			if !strings.HasPrefix(v.Key, leaf) || !safeName(v.Key) || onlyDirs && !v.Dir {
+			if hiddenDatasetPath(v.Key) || v.Key == packSpace || !strings.HasPrefix(v.Key, leaf) || !safeName(v.Key) || onlyDirs && !v.Dir {
 				continue
 			}
 			value := dir + v.Key
@@ -305,7 +299,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for v := range cfg.Credentials {
 			items = append(items, v)
 		}
-	case value == "files-from" || value == "layout" || value == "from" || value == "credentials-file" || value == "file":
+	case inputPaths[value] != noPath:
+		items, local = pathMatches(c, inputPaths[value], word, false)
+	case value == "credentials-file" || value == "file":
 		local = true
 		items = localEntries(word, false)
 	case value == "max-depth" && cmd == "du":
@@ -356,19 +352,18 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 	case len(pos) == 1 && cmd == "view" && c != nil:
 		choices = "files shards"
-	case cmd == "dataset" || cmd == "object" || cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
+	case pathAt(pos) != noPath:
+		onlyDirs := cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && (cmd == "put" || cmd == "get")
+		role := pathAt(pos)
+		if role == copyPath && len(pos) == 2 && strings.HasPrefix(pos[1], "local:") {
+			role = targetPath
+		}
+		items, local = pathMatches(c, role, word, onlyDirs)
+	case cmd == "bundle" || cmd == "object" || cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
 		parent := strings.Join(pos, " ") + " "
 		for key := range commands {
 			if child, ok := strings.CutPrefix(key, parent); ok && !strings.Contains(child, " ") {
 				choices += " " + child
-			}
-		}
-		if cmd == "dataset" && len(pos) >= 2 {
-			if sub == "create" && len(pos) == 2 {
-				local = true
-				items = localEntries(word, false)
-			} else if c != nil {
-				items = c.remoteEntries(word, true)
 			}
 		}
 		if cmd == "profile" && len(pos) == 2 && (sub == "export" || sub == "import") {
@@ -384,35 +379,58 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case cmd == "members" && len(pos) == 2 && (sub == "export" || sub == "import"):
 		local = true
 		items = localEntries(word, false)
-	default:
-		switch cmd {
-		case "put", "archive", "abort-put", "archive-abort":
-			if len(pos) == 1 {
-				local = true
-				items = localEntries(word, cmd == "archive" || cmd == "archive-abort" || cmd == "put" && recursive)
-			} else if c != nil && len(pos) == 2 {
-				items = c.remoteEntries(word, cmd == "archive" || cmd == "archive-abort" || recursive)
-			}
-		case "get", "restore":
-			if len(pos) == 2 {
-				local = true
-				items = localEntries(word, cmd == "restore" || recursive)
-			} else if c != nil && len(pos) == 1 {
-				items = c.remoteEntries(word, cmd == "restore" || recursive)
-			}
-		case "pack", "tar":
-			if c != nil && (len(pos) == 1 || len(pos) == 2) {
-				items = c.remoteEntries(word, len(pos) == 1)
-			}
-		case "cd", "ls", "du", "stat", "checksum", "link", "rm", "cp", "mv", "verify", "retire":
-			if c != nil && (len(pos) == 1 || len(pos) == 2 && (cmd == "cp" || cmd == "mv")) {
-				items = c.remoteEntries(word, cmd == "cd" || cmd == "du")
-			}
-		}
 	}
 	items = sortedMatches(append(items, strings.Fields(choices)...), word)
 	for i := range items {
 		items[i] = prefix + items[i]
 	}
 	return items, local
+}
+
+func pathAt(pos []string) pathRole {
+	key := docKey(pos)
+	i := len(pos) - len(strings.Fields(key))
+	if i >= 0 && i < len(pathsFor[key]) {
+		return pathsFor[key][i]
+	}
+	return noPath
+}
+func pathMatches(c *Client, role pathRole, word string, dirs bool) ([]string, bool) {
+	prefix, p := location(word)
+	var choices []string
+	if prefix == "" {
+		if role == sourcePath || role == copyPath || role == browsePath && word != "" {
+			choices = append(choices, "local:")
+		}
+		if role == sourcePath || role == targetPath || role == copyPath || role == browsePath && word != "" {
+			choices = append(choices, "obs:")
+		}
+		if role == sourcePath || role == targetPath {
+			return choices, false
+		}
+	}
+	if prefix == "local" && (role == remotePath || role == targetPath) || prefix == "obs" && role == localPath {
+		return nil, false
+	}
+	local := prefix == "local" || role == localPath
+	var matches []string
+	if local {
+		if c != nil && c.localDir != "" && !filepath.IsAbs(p) {
+			dir, leaf := filepath.Split(p)
+			for _, m := range localEntries(filepath.Join(c.localDir, dir)+string(filepath.Separator)+leaf, dirs) {
+				matches = append(matches, dir+strings.TrimPrefix(m, filepath.Join(c.localDir, dir)+string(filepath.Separator)))
+			}
+		} else {
+			matches = localEntries(p, dirs)
+		}
+	} else if c != nil {
+		matches = c.remoteEntries(p, dirs)
+	}
+	for _, m := range matches {
+		if prefix != "" {
+			m = prefix + ":" + m
+		}
+		choices = append(choices, m)
+	}
+	return choices, local
 }

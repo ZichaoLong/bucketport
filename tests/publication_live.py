@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check racing archive publishers through two SSH sessions on an authorized test site."""
+"""Check racing bundle publishers through two SSH sessions on an authorized test site."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -33,11 +33,11 @@ def main():
             gate.mkdir()
             sources = [work / (name + str(n)) for n in range(2)]
             for src in sources:
-                src.mkdir()
+                src.mkdir(exist_ok=True)
                 (src / "data").write_text(src.name)
             def publish(src):
                 flags = ["--overwrite"] if overwrite else []
-                return run("archive", src, key, *flags, "--remove-source", expect=None,
+                return run("bundle", "create", "local:"+str(src), "obs:"+key, *flags, "--remove-source", expect=None,
                            BUCKETPORT_TEST_PUBLISH_GATE=str(gate))
             with ThreadPoolExecutor(2) as pool:
                 results = list(pool.map(publish, sources))
@@ -45,47 +45,47 @@ def main():
             winner = next(i for i, r in enumerate(results) if r[0] == 0)
             loser = 1 - winner
             assert results[loser][1]["error"]["code"] == "conflict", results
-            assert not sources[winner].exists()
+            assert not (sources[winner]/"data").exists()
             assert (sources[loser] / "data").read_text() == sources[loser].name
             flags = ["--overwrite"] if overwrite else []
-            assert run("archive", sources[loser], key, *flags, "--remove-source", expect=1)[1]["error"]["code"] == "conflict"
-            run("archive-abort", sources[loser], key)
+            assert run("bundle", "create", "local:"+str(sources[loser]), "obs:"+key, *flags, "--remove-source", expect=1)[1]["error"]["code"] == "conflict"
+            run("bundle", "abort", "local:"+str(sources[loser]), "obs:"+key)
             assert (sources[loser] / "data").read_text() == sources[loser].name
             dest = work / (name + "-out")
-            run("restore", key, dest)
+            run("get", "-r", key, dest)
             assert (dest / "data").read_text() == sources[winner].name
             return results[winner][1]["generation"]
 
         try:
-            key = root + "/archive"
+            key = root + "/bundle"
             first = race(key, "first", False)
             second = race(key, "replace", True)
             assert first != second
-            run("retire", key, "--generation", first)
-            rows = run("ls", key)[1]["shards"]
-            assert len(rows) == 1 and rows[0]["generation"] == second
+            run("bundle", "retire", key, "--generation", first)
+            rows = run("ls", key,"--shards")[1]["entries"]
+            assert len(rows) == 1 and run("bundle","info",key)[1]["generation"] == second
             src = work / "retry"
-            src.mkdir()
+            src.mkdir(exist_ok=True)
             (src / "payload").write_text("recover me")
-            run("archive", src, key, "--overwrite", "--remove-source", expect=1,
+            run("bundle", "create", "local:"+str(src), "obs:"+key, "--overwrite", "--remove-source", expect=1,
                 BUCKETPORT_TEST_PUBLICATION_FAILURE="after-put")
-            gen = run("ls", key)[1]["generation"]
+            gen = run("bundle","info",key)[1]["generation"]
             assert gen != second and (src / "payload").exists()
-            result = run("archive", src, key, "--overwrite", "--remove-source")[1]
-            assert result["generation"] == gen and not src.exists()
+            result = run("bundle", "create", "local:"+str(src), "obs:"+key, "--overwrite", "--remove-source")[1]
+            assert result["generation"] == gen and not any(src.iterdir())
             for existing in (False, True):
                 dst = key if existing else root + "/cancel"
-                src.mkdir()
+                src.mkdir(exist_ok=True)
                 (src / "data").write_text("retain")
-                run("archive", src, dst, "--overwrite", expect=1, BUCKETPORT_TEST_PUBLICATION_FAILURE="before-put")
-                run("archive-abort", src, dst)
+                run("bundle", "create", "local:"+str(src), "obs:"+dst, "--overwrite", expect=1, BUCKETPORT_TEST_PUBLICATION_FAILURE="before-put")
+                run("bundle", "abort", "local:"+str(src), "obs:"+dst)
                 assert (src / "data").read_text() == "retain"
                 if existing:
-                    assert run("ls", key)[1]["generation"] == gen
+                    assert run("bundle","info",key)[1]["generation"] == gen
                 else:
-                    run("restore", dst, "--list", expect=1)
-                run("archive", src, dst, "--overwrite", "--remove-source")
-                assert not src.exists()
+                    run("bundle","info",dst,expect=1)
+                run("bundle", "create", "local:"+str(src), "obs:"+dst, "--overwrite", "--remove-source")
+                assert not any(src.iterdir())
             print(json.dumps({"first_race": True, "overwrite_race": True, "loser_retained": True,
                               "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))
         finally:

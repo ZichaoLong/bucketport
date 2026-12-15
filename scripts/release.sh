@@ -35,7 +35,7 @@ for platform in linux darwin windows; do
         install -m 0644 README.md "$dir/"
         install -m 0644 docs/*.md "$dir/docs/"
         mkdir -p "$dir/python"
-        install -m 0644 python/bucketport_dataset.py "$dir/python/"
+        install -m 0644 python/bucketport_bundle.py "$dir/python/"
         if [[ $platform == linux ]]; then cp -R deploy "$dir/"; fi
         cp -R "$scratch/licenses" "$dir/"
         if [[ $platform == windows ]]; then

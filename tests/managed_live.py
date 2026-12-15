@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure ordinary transfers and exercise indexed archives in a fresh, writable test prefix."""
+"""Measure ordinary transfers and exercise bundles in a fresh, writable test prefix."""
 import argparse
 import hashlib
 import json
@@ -51,7 +51,7 @@ def main():
             (small / f"{i:04}.bin").write_bytes(os.urandom(4096))
         timings = {}
         try:
-            own = run("pwd")
+            own = run("pwd")["obs"]
             members = []
             cursor = []
             while True:
@@ -99,37 +99,34 @@ def main():
             (src / "bulk").write_bytes(os.urandom(2 * 1024**2))
             (src / "empty").mkdir()
             cold = target + "/cold"
-            first = run("archive", src, cold, "--shard-mib", "1")
-            listing = run("ls", cold, "--refresh", "--limit", "1")
-            assert listing["view"] == "shards" and len(listing["shards"]) == 1
-            rest = run("ls", cold, "--limit", "1", "--cursor", listing["next"])
-            assert rest["shards"][0]["shard"] == 2
-            assert run("verify", cold, "--shard", "1")["verified_shards"] == 1
-            selected = work / "selected"
-            plan = run("restore", cold, selected, "--path", "sub", "--dry-run")
-            assert plan["obs_payload_bytes"] == 8 and plan["files"] == 1 and not selected.exists()
-            out = run("restore", cold, selected, "--path", "sub")
-            assert out["obs_payload_bytes"] == 8 and (selected / "sub/selected").read_bytes() == b"selected"
-            assert not (selected / "bulk").exists()
+            create=["bundle","create","local:"+str(src),"obs:"+cold,"--shard-mib","1"]
+            first=run(*create)
+            listing=run("ls",cold,"--shards","--limit","1")
+            assert len(listing["entries"])==1
+            rest=run("ls",cold,"--shards","--cursor",listing["next"])
+            assert rest["entries"]
+            assert run("bundle","verify",cold,"--checksum-data")["verified_files"]==2
+            selected=work/"selected"
+            plan=run("get","-r",cold+"/sub",selected,"--dry-run")
+            assert plan["bytes"]==8 and plan["files"]==1 and not selected.exists()
+            run("get","-r",cold+"/sub",selected)
+            assert (selected/"selected").read_bytes()==b"selected"
             logical = shell(f"cd {cold}\nview files\ncd sub\nls --json\nview shards\nexit\n")
             assert any('"selected"' in line for line in logical)
             (src / "sub/selected").write_bytes(b"new")
-            second = run("archive", src, cold, "--overwrite", "--shard-mib", "1", "--remove-source")
-            assert first["generation"] != second["generation"] and not src.exists()
-            old = first["generation"]
-            objects = run("retire", cold, "--generation", old, "--dry-run")["objects"]
-            assert sum(p.endswith(".tar") for p in objects) == 2
-            assert objects[-1].endswith("/inventory.json")
-            assert run("retire", cold, "--generation", old)["objects"] == objects
-            assert all(v["status"] == "current" for v in run("ls", cold)["shards"])
-            full = work / "restored"
-            run("restore", cold, full)
-            assert (full / "sub/selected").read_bytes() == b"new" and (full / "empty").is_dir()
+            second=run(*create,"--overwrite","--remove-source")
+            assert first["generation"]!=second["generation"] and not (src/"bulk").exists()
+            retire=["bundle","retire",cold,"--generation",first["generation"]]
+            count=run(*retire,"--dry-run")["objects"]
+            assert count>=2 and run(*retire)["objects"]==count
+            full=work/"restored"
+            run("get","-r",cold,full)
+            assert (full/"sub/selected").read_bytes()==b"new" and (full/"empty").is_dir()
             print(json.dumps({"files": args.small_files, "bytes_per_small_file": 4096,
                               "seconds": {k:v for k,v in timings.items() if not k.startswith("stat")},
                               "stat_median_ms": timings["stat_median_ms"],
                               "stat_p95_ms": timings["stat_p95_ms"],
-                              "selected_payload_bytes": 8, "shards": 2, "mixed_tree_verified": True,
+                              "selected_payload_bytes": 8, "shards": first["shards"], "mixed_tree_verified": True,
                               "permissions_verified": True, "retirement_verified": True}), flush=True)
         finally:
             run("rm", "-r", target)

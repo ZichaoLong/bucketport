@@ -182,7 +182,7 @@ func (p *dsPacker) extents(spans []buildSpan) ([]dsExtent, error) {
 	var out []dsExtent
 	for _, v := range spans {
 		if v.N < 0 || v.N >= len(p.objects) {
-			return nil, fail("unsealed dataset shard")
+			return nil, fail("unsealed bundle shard")
 		}
 		out = append(out, dsExtent{p.objects[v.N], v.At, v.Size})
 	}
@@ -235,7 +235,7 @@ func (b *dsBuild) commit() error {
 func (b *dsBuild) insert(in dsInput, implicit bool) error {
 	f := &in.File
 	if !safeRelative(f.Path) || len(f.Path) > 4096 {
-		return fail("invalid dataset source path %q", f.Path)
+		return fail("invalid bundle source path %q", f.Path)
 	}
 	if b.tx == nil {
 		if e := b.start(); e != nil {
@@ -341,7 +341,8 @@ func (b *dsBuild) scanDir(src string) error {
 		if e != nil {
 			return e
 		}
-		return b.insert(dsInput{File: dsFile{Path: name, Bytes: st.Size()}, Mark: &mark}, false)
+		mode := uint32(st.Mode().Perm())
+		return b.insert(dsInput{File: dsFile{Path: name, Bytes: st.Size(), Mode: &mode, SourceID: digestID(fmt.Sprint(mark))}, Mark: &mark}, false)
 	})
 }
 func (b *dsBuild) scanTar(input io.Reader, compressed, dry bool) error {
@@ -366,7 +367,8 @@ func (b *dsBuild) scanTar(input io.Reader, compressed, dry bool) error {
 		if (name == "" || name == ".") && h.Typeflag == tar.TypeDir {
 			continue
 		}
-		f := dsInput{File: dsFile{Path: name, Bytes: h.Size}}
+		mode := uint32(h.Mode) & 0777
+		f := dsInput{File: dsFile{Path: name, Bytes: h.Size, Mode: &mode}}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			f.File.Dir = true
@@ -547,7 +549,7 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 			return dsObject{}, e
 		}
 		if len(data) > datasetPageMax {
-			return dsObject{}, fail("dataset index record exceeds page capacity")
+			return dsObject{}, fail("bundle index record exceeds page capacity")
 		}
 		return b.c.dsPutBlob(b.root, "pages", data)
 	}
@@ -633,35 +635,79 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	if hiddenDatasetPath(root) || root == "/" || root == "/public" || root == c.h.Home || strings.Contains(root, "/"+datasetObjects+"/") {
-		return nil, fail("choose a new dataset directory")
+		return nil, fail("choose a new bundle directory")
 	}
 	if _, e = c.s.Call(Request{Op: "allow-write", Path: root}); e != nil {
 		return nil, e
 	}
-	if o.b["abort"] {
-		if o.b["dry-run"] {
-			return nil, fail("choose abort or dry-run")
+	if parent, _, err := c.findDataset(path.Dir(root)); err != nil {
+		return nil, err
+	} else if parent != nil {
+		return nil, bundleReadOnly(parent.root)
+	}
+	if o.b["remove-source"] {
+		st, err := os.Lstat(src)
+		if repack || strings.HasPrefix(src, "obs:") || err != nil || !st.IsDir() {
+			return nil, fail("--remove-source 仅适用于本地普通目录")
 		}
-		space, finish, err := c.dsWork(src, root, o)
-		if isCode(err, "not_found") {
-			return map[string]bool{"staging_removed": false}, nil
+	}
+	if repack {
+		src, e = c.path(src)
+		if e != nil {
+			return nil, e
 		}
+	} else if strings.HasPrefix(src, "obs:") {
+		absolute, err := c.path(strings.TrimPrefix(src, "obs:"))
 		if err != nil {
 			return nil, err
 		}
+		src = "obs:" + absolute
+	}
+	var j buildJournal
+	var finish func(bool) error
+	if !o.b["dry-run"] {
+		journalSource := src
+		if repack {
+			journalSource = "obs:" + src
+		}
+		j, finish, e = c.beginBuild(root, journalSource, o)
 		defer finish(false)
-		if _, err = c.remove(space, true); err != nil {
+		if e != nil {
+			return nil, e
+		}
+		published, err := readPublication(c, root, j.Revision)
+		if err != nil && !isCode(err, "not_found") {
 			return nil, err
 		}
-		return map[string]bool{"staging_removed": true}, finish(true)
+		if o.b["abort"] {
+			if err == nil && published.Generation == j.ID {
+				return nil, fail("该版本已经发布，保留其数据")
+			}
+			if _, err = c.remove((dsManifest{Generation: j.ID}).storage(root), true); err != nil {
+				return nil, err
+			}
+			space, done, err := c.dsWork(src, root, o)
+			if err == nil {
+				defer done(false)
+				if _, err = c.remove(space, true); err != nil {
+					return nil, err
+				}
+				if err = done(true); err != nil {
+					return nil, err
+				}
+			} else if !isCode(err, "not_found") {
+				return nil, err
+			}
+			return map[string]bool{"aborted": true}, finish(true)
+		}
+		if err == nil {
+			if published.Generation != j.ID {
+				return nil, fault("conflict", "已有其他用户发布了此版本，保留本地源。请用 bundle abort 清理未发布的构建。")
+			}
+			return c.completeBuild(root, src, published, o, finish)
+		}
 	}
-	if _, err := c.stat(path.Join(root, datasetMarker)); err == nil {
-		copy := *c
-		copy.immutableDataset = root
-		c = &copy
-	} else if !isCode(err, "not_found") {
-		return nil, err
-	}
+	storage := (dsManifest{Generation: j.ID}).storage(root)
 	layout, e := readLayout(o.v["layout"])
 	if e != nil {
 		return nil, e
@@ -680,7 +726,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	defer db.Close()
-	b := dsBuild{c: c, db: db, layout: layout, root: root, packed: dsPacker{c: c, root: root, target: shardMiB << 20}}
+	b := dsBuild{c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
 	defer func() {
 		b.packed.drain()
 		if b.staging != nil {
@@ -754,7 +800,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		}
 	default:
 		st, statErr := os.Stat(src)
-		if statErr == nil && st.IsDir() {
+		if !strings.HasPrefix(src, "obs:") && statErr == nil && st.IsDir() {
 			e = b.scanDir(src)
 		} else {
 			var reader io.ReadCloser
@@ -812,13 +858,14 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	}
 	if dry {
 		temp := int64(0)
+		stats := db.Stats()
 		if !repack && b.local == nil {
 			temp = b.bytes
 		}
-		return map[string]any{"files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
+		return map[string]any{"files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
 	}
 	probe := hexID()
-	if e = c.probeCreateOnly(path.Join(root, datasetObjects, "probes", probe), probe); e != nil {
+	if e = c.probeCreateOnly(path.Join(storage, datasetObjects, "probes", probe), probe); e != nil {
 		return nil, e
 	}
 	if e = b.makeData(); e != nil {
@@ -831,11 +878,13 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if expected != "" && expected != m.Version {
 		return nil, fail("source contents differ from the sampling order")
 	}
+	m.Generation = j.ID
+	m.Revision = j.Revision
 	body, e := json.Marshal(m)
 	if e != nil {
 		return nil, e
 	}
-	if _, e = c.dsPut(path.Join(root, datasetMarker), body); e != nil {
+	if _, e = c.dsPut(publicationKey(root, j.Revision), body); e != nil {
 		return nil, e
 	}
 	if cleanup != nil {
@@ -843,7 +892,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			return m, e
 		}
 	}
-	return datasetReport(root, m), nil
+	return c.completeBuild(root, src, m, o, finish)
 }
 
 // A retry reuses immutable staged chunks. The private locked journal owns its temporary prefix.
@@ -872,7 +921,7 @@ func (c *Client) dsWork(src, root string, o options) (string, func(bool) error, 
 	if e != nil || !validDigest(id, 16) {
 		unlock()
 		release()
-		return "", nil, fail("invalid dataset build journal")
+		return "", nil, fail("invalid bundle build journal")
 	}
 	var once bool
 	done := func(success bool) error {

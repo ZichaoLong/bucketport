@@ -38,24 +38,24 @@ with tempfile.TemporaryDirectory() as work:
         try:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
-                welcome = until(master, b"lab:/home/alice> ")
-                for hint in ("du [目录]", "tar dir dir.tar", "link dir.tar", "put -r ./dir dir", "get -r dir ./dir"):
+                welcome = until(master, b"obs:/home/alice> ")
+                for hint in ("local", "obs", "[bundle]", "put 本地路径", "get OBS路径"):
                     assert hint.encode() in welcome, hint
                 os.write(master, b"help du\r")
-                assert b"du --max-depth 1 ." in until(master, b"lab:/home/alice> ")
+                assert b"du --max-depth 1 ." in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help tar\r")
-                assert b"exports/images.tar" in until(master, b"lab:/home/alice> ")
+                assert b"exports/images.tar" in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help link\r")
-                assert b"link /public/datasets/sample.tar" in until(master, b"lab:/home/alice> ")
+                assert b"link /public/datasets/sample.tar" in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help put\r")
-                detail = until(master, b"lab:/home/alice> ")
+                detail = until(master, b"obs:/home/alice> ")
                 assert b"  put -r ./runs runs" in detail and b"bucketport put" not in detail
                 os.write(master, b"pw\t\r")
                 until(master, b"/home/alice\r\n")
                 os.write(master, b"cd /ho\t\r")
-                until(master, b"lab:/home> ")
+                until(master, b"obs:/home> ")
                 os.write(master, b"cd al\t\r")
-                until(master, b"lab:/home/alice> ")
+                until(master, b"obs:/home/alice> ")
                 os.write(master, end)
                 assert child.wait(timeout=8) == 0
                 tail = until(master, b"\r\n")
@@ -70,14 +70,14 @@ with tempfile.TemporaryDirectory() as work:
             os.close(slave)
             os.close(master)
     piped = subprocess.run(command, env=env, input=b"pwd --json\nquit\n", capture_output=True, check=True)
-    assert piped.stdout == b'"/home/alice"\n' and not piped.stderr, piped
+    assert __import__("json").loads(piped.stdout)["obs"] == "/home/alice" and not piped.stderr, piped
     for raw in (b"pwd --host unrelated --json\n", b"pwd --profile other --json\n", b"pwd \xff\n"):
         refused = subprocess.run(command, env=env, input=raw, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout, raw
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
-            until(master, b"lab:/home/alice> ")
+            until(master, b"obs:/home/alice> ")
             os.write(master, b"pwd \xff\r")
             until(master, b"UTF-8")
             assert child.wait(timeout=8) != 0
@@ -106,7 +106,7 @@ for line in sys.stdin:
     if pid == 0:
         os.execve(binary, [binary, "--host", "fixture", "shell"], dict(env, PATH=work+os.pathsep+env["PATH"]))
     try:
-        prompt = b"fixture:/home/alice> "
+        prompt = b"obs:/home/alice> "
         until(master, prompt)
         os.write(master, b"du\r")
         until(master, "正在统计 OBS 目录".encode())

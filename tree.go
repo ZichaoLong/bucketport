@@ -209,6 +209,9 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 	var rels []string
 	var files []treeFile
 	e = c.walkEntries(p, func(k string, i Info) error {
+		if hiddenDatasetPath(k) {
+			return fail("目录中含 bundle，请单独操作该 bundle 根目录")
+		}
 		rel := strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
 		rels = append(rels, rel)
 		if rel != "" && !i.Dir {
@@ -281,10 +284,22 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 				}
 				return nil
 			}
+			if hiddenDatasetPath(d.Name()) {
+				return fail("受保护的 bundle 路径 %q", d.Name())
+			}
 			if !safeName(d.Name()) {
 				return fail("unsupported OBS name %q; names must be valid UTF-8", f)
 			}
 			if d.IsDir() {
+				if yield != nil {
+					sub, err := filepath.Rel(local, f)
+					if err != nil {
+						return err
+					}
+					if err = c.writable(path.Join(p, filepath.ToSlash(sub))); err != nil {
+						return err
+					}
+				}
 				return nil
 			}
 			if !d.Type().IsRegular() {
@@ -311,6 +326,9 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 		}
 	}
 	n, e := c.transferTree(walk, func(worker *Client, f treeFile) (bool, error) {
+		if er := worker.checkLeaf(f.key); er != nil {
+			return false, er
+		}
 		if er := worker.ordinaryObject(f.key); er != nil {
 			return false, er
 		}
@@ -571,6 +589,9 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 			}
 			// Check the entire tree before moving its first object.
 			for _, key := range files {
+				if hiddenDatasetPath(key) {
+					return nil, fail("目录内含有 bundle，请单独操作该 bundle 根目录")
+				}
 				if e = src.ordinaryObject(key); e != nil {
 					return nil, e
 				}
@@ -598,10 +619,18 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 	for i := start; i < len(files); i++ {
 		key := files[i]
 		dest := dp + strings.TrimPrefix(key, sp)
+		if recursive {
+			if e = dst.writable(strings.TrimSuffix(dest, "/")); e != nil {
+				return nil, e
+			}
+		}
 		if e = dst.ordinaryObject(dest); e != nil {
 			return nil, e
 		}
 		if op == "mv" {
+			if hiddenDatasetPath(key) {
+				return nil, fail("目录内含有 bundle，请单独操作该 bundle 根目录")
+			}
 			if e = src.ordinaryObject(key); e != nil {
 				return nil, e
 			}

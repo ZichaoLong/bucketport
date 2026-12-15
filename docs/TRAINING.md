@@ -4,15 +4,17 @@
 
 ## 先选训练路径
 
-每个数据版本的说明建议先写推荐训练路径、文件格式和可用的读取器，再列整套取回方式。已有布局可以在本机运行 `bucketport dataset show 站点路径` 查看 Linux 训练目录、可读取文件数和底层数据分片数。
+每个数据版本的说明建议先写推荐训练路径、文件格式和可用的读取器，再列整套取回方式。已有布局可以在本机运行 `bucketport bundle info 站点路径` 查看 Linux 训练目录、可读取文件数和底层数据分片数。
 
 | 数据格式 | 用户按什么路径训练 |
 | --- | --- |
 | 普通 Parquet 或 WebDataset tar | 将文件路径传给 PyArrow、Hugging Face 或 WebDataset 等对应的读取器。挂载直接呈现原文件。 |
-| 许多图像、深度和标注小文件 | 制作者可用 `dataset create` 将同帧文件放到相邻位置。训练代码继续按原目录和文件名打开它们。 |
+| 许多图像、深度和标注小文件 | 制作者可用 `bundle create` 将同帧文件放到相邻位置。训练代码继续按原目录和文件名打开它们。 |
 | 整套下载包 | 下载说明给出压缩包和校验方法。需要本地展开目录的读者按说明解包。 |
 
 发布者先确定读取器会打开哪些文件，再决定是否制作 Bucketport 分片布局。分片影响相邻读取的成本，采样顺序由训练代码决定。语料可让现有读取器顺读多个分片，在已组成的文档之间打乱顺序。多帧视觉可把已选中的帧文件一起预取，保留原来的视角组合。
+
+分片不限制读取顺序。预取可以合并邻近区间，仍需为远处分散的范围分别发起请求。只有读取占比高时，整片读取才能减少请求并控制额外流量。现有按文件读取的 loader 可直接使用挂载路径。按片训练时，可按采样清单中的 shard 分组，先打乱组序再在组内打乱。一个文件可能跨片，一个样本也可能引用多片，shard 仅提示局部性。训练程序自行权衡随机性、样本重复和吞吐。
 
 ## 读取的三个层次
 
@@ -28,7 +30,7 @@
 
 ```python
 from pathlib import Path
-from bucketport_dataset import prefetch, samples
+from bucketport_bundle import prefetch, samples
 
 root = Path(data_root)
 for sample in samples(root, manifest="epoch.jsonl", seed=7, epoch=2, window=32):
@@ -45,20 +47,20 @@ for sample in samples(root, manifest="epoch.jsonl", seed=7, epoch=2, window=32):
 prefetch(root, ranges=[("train/part-01.parquet", offset, length)])
 ```
 
-手动预热一组文件可运行 `bucketport dataset prefetch 站点目录 --files-from paths.txt --wait`。清单为 UTF-8，每行一个相对该目录的文件路径。一次可提示最多 4,096 项，字节量受站点缓存预算约束。
+手动预热一组文件可运行 `bucketport prefetch 站点目录 --files-from paths.txt --wait`。清单为 UTF-8，每行一个相对该目录的文件路径。一次可提示最多 4,096 项，字节量受站点缓存预算约束。
 
 ## 制作布局与采样清单
 
 ```sh
-bucketport dataset create ./images training/v1 --layout layout.json --dry-run
-bucketport dataset create ./images training/v1 --layout layout.json
-bucketport dataset show training/v1
-bucketport dataset save-order training/v1 orders/seed-7 --seed 7
-bucketport dataset samples training/v1 > epoch.jsonl
-bucketport dataset save-order training/v1 orders/experiment --from epoch.jsonl
-bucketport dataset samples training/v1 --order orders/experiment > replay.jsonl
-bucketport dataset repack training/v1 training/v2 --order orders/experiment --dry-run
-bucketport dataset verify training/v1
+bucketport bundle create local:./images obs:training/v1 --layout local:./layout.json --dry-run
+bucketport bundle create local:./images obs:training/v1 --layout local:./layout.json
+bucketport bundle info training/v1
+bucketport bundle save-order training/v1 orders/seed-7 --seed 7
+bucketport bundle samples training/v1 > epoch.jsonl
+bucketport bundle save-order training/v1 orders/experiment --from local:./epoch.jsonl
+bucketport bundle samples training/v1 --order orders/experiment > replay.jsonl
+bucketport bundle repack obs:training/v1 obs:training/v2 --order obs:orders/experiment --dry-run
+bucketport bundle verify training/v1
 ```
 
 布局指定哪些文件放在一起，以及哪些文件组成一个默认样本。按顺序采用首个匹配的正则规则。group 决定物理排序，sample 给出样本标识，未匹配文件使用自己的相对路径。例如以下规则把场景内同帧的颜色、深度和位姿放在一起。
@@ -73,10 +75,6 @@ bucketport dataset verify training/v1
 
 repack 将清单中优先出现的成员排到前面，保留其余所有文件，写出完整的新布局。去掉 --dry-run 执行。改采样顺序通常只需 save-order。内容版本涵盖每个文件的路径、长度、摘要与目录，物理索引摘要单独记录。
 
-## 构建、校验和运维
+## 构建与运维
 
-create 可以从本地目录、tar、tar.zst 或 `obs:虚拟路径.tar.zst` 流入数据。普通文件和空目录均保留。元数据排序使用私有临时数据库。可通过 BUCKETPORT_DATASET_TMPDIR 显式指定目录，本机 system 入口优先采用站点的 dataset_scratch，其余情况使用操作系统临时目录。成功或返回错误时自动清理。目录输入直接按排序读取，流式 tar 输入需在个人 OBS 暂存约一份解包大小，成功后清理。放弃 tar 构建时，从同一客户端以相同输入、目标和分片大小执行 dataset create 并加 --abort，可回收私有暂存。--dry-run 会给出文件数、解包字节、目标和暂存开销。分片默认 128 MiB，可用 --shard-mib 调整，大文件支持跨片。对普通 OBS 目录，可用 `bucketport tar 远端目录 导出名.tar` 生成通用 tar。
-
-以新的版本目录作为目标。数据、索引、样本页先写入，描述文件最后按禁止覆盖条件创建。中断后重复同一命令会重扫输入并复用已有相同分片。verify 校验逻辑版本、索引和每个分片的云端身份，加 --checksum-data 可完整回读。删除布局前先停用使用它的作业，再用 rm -r 指定该版本的目录。
-
-挂载安装、内存范围和回退见 [管理员手册](ADMIN.md)。
+从目录、tar 或 tar.zst 创建，暂存开销、回读校验、旧代与失败构建的清理见 [bundle 操作](BUNDLE.md)。挂载安装、内存范围和回退见 [管理员手册](ADMIN.md)。

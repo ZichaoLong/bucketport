@@ -15,21 +15,19 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 | 命令 | 成功输出 |
 | --- | --- |
-| `version`、`pwd`、shell 内的 `cd` | JSON 字符串 |
-| `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。仍有下一页时含 `next` 字符串 |
-| `du [REMOTE_DIR] [--max-depth 0或1]` | `path` 为虚拟绝对路径，`bytes`、`objects` 为总字节数、对象数。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
+| `version`、`pwd` | 版本字符串 / 含 local 和 obs 的对象 |
+| `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。bundle 目录含 bundle 路径。仍有下一页时含 `next` 字符串 |
+| `du [OBS_DIR] [--max-depth 0或1]` | `path` 为虚拟绝对路径，`bytes`、`objects` 为总字节数、对象数。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
-| `put LOCAL REMOTE`、`get REMOTE LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
-| `tar REMOTE_DIR REMOTE.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
-| `link REMOTE` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
+| `put LOCAL OBS`、`get OBS LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `tar OBS_DIR OBS.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
+| `link OBS` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
-| `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
-| `archive LOCAL REMOTE` | `manifest`、`generation`、`files`、`shards`，源清理成功时另有 `local_cleanup` |
-| `ls ARCHIVE` | `view: "shards"`、`generation`、`manifest_status`、`shards`，可有 `next`。行内含实际对象名、代号、大小和状态 |
-| `restore REMOTE LOCAL` | `files`、`path`、`quota_checked`、`obs_payload_bytes` |
-| `restore --list` / `restore --dry-run` | 清单中的目录汇总及成员 / 选中路径、文件数、字节与 inode 估算。`obs_payload_bytes` 只统计要读取的分片正文，清单和 HTTPS 封装另计 |
-| `verify ARCHIVE [--shard N]` / `retire ARCHIVE --generation ID [--dry-run]` | 核验的分片数及代号 / 对象名、字节、代号及预演标识 |
+| 普通 OBS 对象间的 `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
+| `bundle create`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
+| `bundle verify` | verified_files、verified_directories、verified_bytes、verified_unique_shards、checked_payload_sha256、data_version |
+| `get -r` 指定 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
 | `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
 | `config default [--profile NAME 或 --host SSH_ALIAS]` | 保存或读取当前客户机的选择，例如 `{"host":"obs-site"}`。未设置时，查询返回 `null` |
 | `config jobs [N]` | 客户机个人和 SSH 入口的并发整数，范围 1–256，默认 4 |
@@ -68,15 +66,10 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 支持打包的服务在 `hello` 中返回 `pack: true`。`pack-list` 按原始键序分页返回授权前缀内的相对路径，`start` 接受随机 `pack_id`，`pack-finish` 在 OBS 端禁止覆盖。对象身份上的 `pack_id` 用于提交响应丢失后的归属核对。传输请求仍经原有数据票据和调度。
 
-归档的文件索引仍采用 v2，每个成员保存 `name`、`offset`、`size`、`shard` 和 `sha256`。v0.4.0 引入 v3 发布记录。`archive` 回执的 `manifest` 指向这次发布的独立清单。查询当前版本使用 `ls ARCHIVE`，恢复使用 `restore ARCHIVE`。首次记录位于归档根的 `manifest.json`，此后的记录位于保留目录 `.bucketport-archives/revisions/`。每条发布记录指定代号和清单哈希。已发布代的分片、清单及退役收据可用 `retire` 回收，修订记录保留到整档删除。
+## 逻辑路径与物理对象
 
-两个发布者竞争同一个下一修订时，一个成功，另一方得到 `conflict`。已发起提交但结果不确定时，`archive-abort` 可以用仅创建的取消记录占住该修订，保留前一代的可见内容。工具在候选代内重放一次签名的仅创建 PUT 以确认桶会拒绝覆盖。桶接受重放时返回 `unsupported`，保留原归档和本地源。
+`obs:` 指定当前连接的虚拟路径，`local:` 指客户机路径。JSON 回执使用解析后的路径。命令位置、补全和方向由 paths.go 统一定义。shell 及非交互命令共享参数规则。cat、less、head、tail 输出文件内容。bundle samples 输出带版本头的 JSONL。
 
-控制协议仍为 v2，v0.4.0 客户端在请求中声明 `archive_v3` 能力。升级后的站点向旧客户端的归档操作返回 `upgrade_required`。旧 v2 成品归档可直接读取和按新版方式发布后续版本。个人直连共享同一个前缀时，也请在所有使用归档的机器上升级客户端。
+物理对象消费者使用 `object stat obs:PATH`、`object checksum obs:PATH`，成功回执和错误码沿用 stat、checksum。它们只查询实际键。普通 stat、checksum、ls、get 可解析逻辑文件。需要 OMS 或下载链接时，先把成员复制为普通对象，或用 tar 导出。
 
-## 数据集接口
-
-物理对象消费者使用 object stat 和 object checksum，成功回执和错误码沿用 stat、checksum。训练布局的 ls、get、dataset 子命令、版本与采样 JSONL 见[训练数据集](DATASETS.md)。
-
-
-Linux 系统入口的 `dataset show ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 `mount_path`。共享站点的 `ls /home --json` 在成员目录项给出 `uid`。预取接受成员文件、普通对象以及 Python 接口的字节范围。并发请求复用同一授权范围、对象身份及字节的缓存。[训练数据集](DATASETS.md)
+Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 mount_path。`ls /home --json` 在成员目录项给出 uid。`prefetch obs:ROOT` 接受普通对象及 bundle 相对文件名。见[训练接口](TRAINING.md)。

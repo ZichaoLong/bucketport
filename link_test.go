@@ -29,7 +29,7 @@ func TestBrowserDownloadLink(t *testing.T) {
 		lookedUp = append(lookedUp, r.URL.Path)
 		code := http.StatusOK
 		headers := make(http.Header)
-		if strings.HasSuffix(r.URL.Path, "/missing") {
+		if strings.HasSuffix(r.URL.Path, "/missing") || strings.HasSuffix(r.URL.Path, "/"+datasetMarker) {
 			code = http.StatusNotFound
 		} else if strings.HasPrefix(r.URL.Path, "/grant/public/") {
 			headers.Set("x-obs-version-id", "version-123")

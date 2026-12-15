@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+
+	"golang.org/x/term"
+)
+
+type rangeReader func([]byte, int64) (int, error)
+
+func (c *Client) readText(op, p string, d *dsRead, rel string, o options) (any, error) {
+	if d != nil {
+		f, e := d.lookup(rel)
+		if e != nil {
+			return nil, e
+		}
+		if f.Dir {
+			return nil, fail("需要文件，目录请用 ls")
+		}
+		d.cache = newDatasetCache(16 << 20)
+		return display(op, f.Bytes, func(buf []byte, off int64) (int, error) { return d.readAt(f, buf, off) }, o)
+	}
+	i, e := c.stat(p)
+	if e != nil {
+		return nil, e
+	}
+	return display(op, i.Size, func(buf []byte, off int64) (int, error) {
+		e := c.readBlockInto(p, i, off, buf, nil)
+		return len(buf), e
+	}, o)
+}
+func streamText(op string, size int64, read rangeReader, lines int, out io.Writer) error {
+	buf := make([]byte, min(int64(256<<10), size))
+	at := int64(0)
+	if op == "tail" {
+		end := size
+		for end > 0 {
+			start := max(0, end-int64(len(buf)))
+			b := buf[:end-start]
+			if _, e := read(b, start); e != nil {
+				return e
+			}
+			for i := len(b) - 1; i >= 0; i-- {
+				if b[i] == '\n' && start+int64(i) != size-1 {
+					lines--
+					if lines == 0 {
+						if _, e := out.Write(b[i+1:]); e != nil {
+							return e
+						}
+						at = end
+						break
+					}
+				}
+			}
+			if lines == 0 {
+				break
+			}
+			if start == 0 {
+				if _, e := out.Write(b); e != nil {
+					return e
+				}
+				at = end
+			}
+			end = start
+		}
+	}
+	for at < size {
+		b := buf[:min(int64(len(buf)), size-at)]
+		if _, e := read(b, at); e != nil {
+			return e
+		}
+		if op == "head" {
+			rest := b
+			for lines > 0 {
+				i := bytes.IndexByte(rest, '\n')
+				if i < 0 {
+					break
+				}
+				lines--
+				rest = rest[i+1:]
+				if lines == 0 {
+					_, e := out.Write(b[:len(b)-len(rest)])
+					return e
+				}
+			}
+		}
+		if _, e := out.Write(b); e != nil {
+			return e
+		}
+		at += int64(len(b))
+	}
+	return nil
+}
+func display(op string, size int64, read rangeReader, o options) (any, error) {
+	lines, e := intOpt(o, "lines", 10, 1, 100000000)
+	if e != nil {
+		return nil, e
+	}
+	if o.b["json"] {
+		return nil, fail("文本输出不支持 --json，请使用重定向")
+	}
+	if op == "less" && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
+		pager := exec.Command("less", "-FX")
+		for _, v := range os.Environ() {
+			if !strings.HasPrefix(v, "LESS") {
+				pager.Env = append(pager.Env, v)
+			}
+		}
+		pager.Env = append(pager.Env, "LESSSECURE=1", "LESSHISTFILE=-")
+		pager.Stdout = os.Stdout
+		pager.Stderr = os.Stderr
+		in, err := pager.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err = pager.Start(); err != nil {
+			return nil, fail("无法运行 less，可使用 head 或 cat")
+		}
+		err = streamText(op, size, read, lines, in)
+		in.Close()
+		wait := pager.Wait()
+		if err != nil && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EPIPE) {
+			return nil, err
+		}
+		return streamedOutput{}, wait
+	}
+	return streamedOutput{}, streamText(op, size, read, lines, os.Stdout)
+}

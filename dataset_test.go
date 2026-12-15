@@ -165,13 +165,13 @@ func TestLiveDatasetPublication(t *testing.T) {
 	if e != nil || second.m.Version != d.m.Version {
 		t.Fatal("tar data version", e)
 	}
-	if _, e = c.buildDataset(src, dst, opts, false); e != nil {
-		t.Fatal("idempotent retry", e)
+	if _, e = c.buildDataset(src, dst, opts, false); !isCode(e, "exists") {
+		t.Fatal("expected explicit overwrite", e)
 	}
 	if e = os.WriteFile(filepath.Join(src, "empty"), []byte("change"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = c.buildDataset(src, dst, opts, false); !isCode(e, "conflict") {
+	if _, e = c.buildDataset(src, dst, opts, false); !isCode(e, "exists") {
 		t.Fatal("published version overwritten", e)
 	}
 }

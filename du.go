@@ -270,19 +270,24 @@ func (c *Client) du(args []string, o options) (any, error) {
 	}
 }
 
+func readableSize(nBytes int64) string {
+	units := [...]string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	n := float64(nBytes)
+	i := 0
+	for n >= 1024 && i < len(units)-1 {
+		n /= 1024
+		i++
+	}
+	size := fmt.Sprintf("%d B", nBytes)
+	if i > 0 {
+		size = fmt.Sprintf("%.2f %s", n, units[i])
+	}
+	return size
+}
+
 func (r duReport) print(w io.Writer) error {
 	row := func(label string, v duRow) error {
-		units := [...]string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
-		n := float64(v.Bytes)
-		i := 0
-		for n >= 1024 && i < len(units)-1 {
-			n /= 1024
-			i++
-		}
-		size := fmt.Sprintf("%d B", v.Bytes)
-		if i > 0 {
-			size = fmt.Sprintf("%.2f %s", n, units[i])
-		}
+		size := readableSize(v.Bytes)
 		name := v.Path
 		if strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 			name = strconv.QuoteToGraphic(name)

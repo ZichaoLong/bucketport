@@ -11,23 +11,28 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
+	"sync"
 )
 
 type datasetSummary map[string]any
 
 func (c *Client) datasetCommand(a []string, o options) (any, error) {
 	if len(a) == 0 {
-		return nil, fail("use dataset create, show, samples, save-order, repack, prefetch or verify")
+		return nil, fail("use help bundle")
 	}
 	switch a[0] {
 	case "create", "repack":
-		if e := need(a, 3, "dataset "+a[0]+" SOURCE DEST"); e != nil {
+		if e := need(a, 3, "bundle "+a[0]+" SOURCE DEST"); e != nil {
 			return nil, e
 		}
 		return c.buildDataset(a[1], a[2], o, a[0] == "repack")
-	case "show", "verify":
-		if e := need(a, 2, "dataset "+a[0]+" ROOT"); e != nil {
+	case "retire":
+		if len(a) != 2 {
+			return nil, fail("use bundle retire ROOT --generation ID")
+		}
+		return c.retireBundle(a[1], o)
+	case "info", "verify":
+		if e := need(a, 2, "bundle "+a[0]+" ROOT"); e != nil {
 			return nil, e
 		}
 		p, e := c.path(a[1])
@@ -39,6 +44,7 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			return nil, e
 		}
 		if a[0] == "verify" {
+			c.jobs = min(4, max(1, c.jobs))
 			return d.verify(o.b["checksum-data"])
 		}
 		summary := datasetReport(p, d.m)
@@ -55,10 +61,10 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		if a[0] == "save-order" && len(a) == 3 {
 			return c.datasetSamples(a[1], a[2], o)
 		}
-		return nil, fail("use dataset samples ROOT or dataset save-order ROOT DEST")
+		return nil, fail("use bundle samples ROOT or bundle save-order ROOT DEST")
 	case "prefetch":
 		if len(a) < 2 {
-			return nil, fail("use dataset prefetch ROOT PATH...")
+			return nil, fail("use prefetch ROOT PATH...")
 		}
 		if c.target.Profile != "system" {
 			return nil, fail("prefetch requires the local system mount")
@@ -94,7 +100,7 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		}
 		return mountRequest(root, paths, o.b["wait"])
 	}
-	return nil, fail("unknown dataset action %q", a[0])
+	return nil, fail("unknown bundle action %q", a[0])
 }
 func (d *dsRead) verify(data bool) (any, error) {
 	objects := map[string]dsObject{}
@@ -128,33 +134,63 @@ func (d *dsRead) verify(data bool) (any, error) {
 	if count != d.m.Files || dirs != d.m.Dirs || size != d.m.Bytes {
 		return nil, fail("inventory count differs from descriptor")
 	}
-	if e = readSamplePages(d.client, d.root, d.m.SamplePages, d.m.Samples, func(dsSample) error { return nil }); e != nil {
+	if e = readSamplePages(d.client, d.m.storage(d.root), d.m.SamplePages, d.m.Samples, func(dsSample) error { return nil }); e != nil {
 		return nil, e
 	}
-	for _, o := range objects {
-		key := dsBlobPath(d.root, "shards", o.Hash)
-		a, e := d.client.s.Call(Request{Op: "stat", Path: key, Expected: &Info{Version: o.Version}})
-		if e != nil {
-			return nil, e
-		}
-		if a.Info == nil || !verified(*a.Info, o.Hash, o.Bytes) || o.ETag != a.Info.ETag || objectVersion(a.Info.Version) != objectVersion(o.Version) {
-			return nil, fail("shard identity differs: %s", key)
-		}
-		if data {
-			opts := options{v: map[string]string{"etag": o.ETag}}
-			if objectVersion(o.Version) != "" {
-				opts.v["version-id"] = o.Version
+	queue := make(chan dsObject, len(objects))
+	for _, obj := range objects {
+		queue <- obj
+	}
+	close(queue)
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first error
+	stop := make(chan struct{})
+	for range min(max(d.client.jobs, 1), 8) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			worker := *d.client
+			worker.progress = nil
+			worker.activity = nil
+			for obj := range queue {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := d.verifyShard(&worker, obj, data); err != nil {
+					once.Do(func() { first = err; close(stop) })
+					return
+				}
 			}
-			v, e := d.client.objectChecksum(key, opts)
-			if e != nil {
-				return nil, e
-			}
-			if v.SHA != o.Hash {
-				return nil, fail("shard digest differs")
-			}
-		}
+		}()
+	}
+	wg.Wait()
+	if first != nil {
+		return nil, first
 	}
 	return map[string]any{"verified_files": count, "verified_directories": dirs, "verified_bytes": size, "verified_unique_shards": len(objects), "checked_payload_sha256": data, "data_version": d.m.Version}, nil
+}
+func (d *dsRead) verifyShard(c *Client, o dsObject, data bool) error {
+	key := dsBlobPath(d.m.storage(d.root), "shards", o.Hash)
+	a, err := c.s.Call(Request{Op: "stat", Path: key, Expected: &Info{Version: o.Version}})
+	if err != nil {
+		return err
+	}
+	if a.Info == nil || !verified(*a.Info, o.Hash, o.Bytes) || o.ETag != a.Info.ETag || objectVersion(a.Info.Version) != objectVersion(o.Version) {
+		return fail("shard identity differs: %s", key)
+	}
+	if data {
+		h := sha256.New()
+		if err := c.readIntervalIdentity(key, *a.Info, 0, o.Bytes, h, nil); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != o.Hash {
+			return fail("shard digest differs: %s", key)
+		}
+	}
+	return nil
 }
 func (c *Client) findDataset(p string) (*dsRead, string, error) {
 	for cur := p; cur != "/" && cur != "/home" && cur != "/public" && cur != c.h.Home; cur = path.Dir(cur) {
@@ -197,73 +233,4 @@ func (d *dsRead) ls(rel, cursor string, limit int) (Page, error) {
 		e = nil
 	}
 	return p, e
-}
-func (c *Client) datasetMemberCommand(a []string, o options, p string) (any, bool, error) {
-	d, rel, e := c.findDataset(p)
-	if e != nil || d == nil {
-		return nil, false, e
-	}
-	f, e := d.lookup(rel)
-	if e != nil {
-		return nil, true, e
-	}
-	switch a[0] {
-	case "cd":
-		if !f.Dir {
-			return nil, true, fail("expected a directory")
-		}
-		c.cwd = p
-		return p, true, nil
-	case "ls":
-		if !f.Dir {
-			return Page{Entries: []Info{{Key: path.Base(rel), Size: f.Bytes, SHA: f.Hash}}}, true, nil
-		}
-		limit, e := intOpt(o, "limit", 500, 1, 1000)
-		if e != nil {
-			return nil, true, e
-		}
-		result, e := d.ls(rel, o.v["cursor"], limit)
-		return result, true, e
-	case "get":
-		local := a[2]
-		if f.Dir != o.b["recursive"] {
-			return nil, true, fail("use get for a file and get -r for a directory")
-		}
-		write := func(root, name string, f dsFile) error {
-			return writeMember(root, name, archiveMember{Size: f.Bytes, SHA: f.Hash, Mode: 0644}, &dsMemberReader{d: d, f: f}, o.b["overwrite"], c.checkpointBase())
-		}
-		if !f.Dir {
-			if st, er := os.Stat(local); er == nil && st.IsDir() {
-				local = filepath.Join(local, path.Base(rel))
-			}
-			e = write(filepath.Dir(local), filepath.Base(local), f)
-		} else {
-			dst, _, er := resolveLocalRoot(local)
-			if er != nil {
-				return nil, true, er
-			}
-			if er = os.MkdirAll(dst, 0700); er != nil {
-				return nil, true, er
-			}
-			e = d.walk("", "", func(v dsFile) error {
-				if v.Path == rel || rel != "" && !strings.HasPrefix(v.Path, rel+"/") {
-					return nil
-				}
-				name := datasetRelative(rel, v.Path)
-				if v.Dir {
-					dir, er := openUnder(dst, name)
-					if er == nil {
-						er = dir.Close()
-					}
-					return er
-				}
-				return write(dst, name, v)
-			})
-		}
-		if !f.Dir {
-			return receipt{Path: local, Size: f.Bytes, SHA: f.Hash, Route: "dataset-to-client"}, true, e
-		}
-		return map[string]string{"path": p, "local": local}, true, e
-	}
-	return nil, false, nil
 }

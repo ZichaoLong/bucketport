@@ -15,6 +15,7 @@ _bucketport() {
     } < <(
         command bucketport __complete-bash "@$cur" "${words[@]:1:cword-1}"
     )
+    if [[ ${#COMPREPLY[@]} == 1 && ( ${COMPREPLY[0]} == *: || ${COMPREPLY[0]} == */ ) ]]; then compopt -o nospace 2>/dev/null || :; fi
     if [[ $kind == local ]]; then compopt -o filenames 2>/dev/null || :; fi
 }
 complete -F _bucketport bucketport

@@ -34,12 +34,15 @@ type duListing struct {
 }
 
 // Exercise the OBS SDK and record every cloud request. The fixture accepts
-// only bucket LIST, so HEAD or downloading an object fails the test.
+// only bucket LIST and missing bundle descriptor probes.
 func duBackend(t *testing.T, objects []duObject) (*Backend, *[]string) {
 	t.Helper()
 	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
 	var prefixes []string
 	transport := linkTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "HEAD" && strings.HasSuffix(r.URL.Path, "/"+datasetMarker) {
+			return &http.Response{StatusCode: 404, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+		}
 		q := r.URL.Query()
 		prefix, marker := q.Get("prefix"), q.Get("marker")
 		if r.Method != "GET" || strings.Trim(r.URL.Path, "/") != "" || q.Get("delimiter") != "" || q.Get("max-keys") != "1000" || q.Get("encoding-type") != "url" || prefix == "" {
@@ -226,15 +229,6 @@ func TestDirectoryUsageEmptyPersonalAndViews(t *testing.T) {
 	}
 	if _, err = c.cmd([]string{"du", "/public"}, options{}); !isCode(err, "denied") {
 		t.Fatal(err)
-	}
-	c.filesView = &manifest{}
-	for _, cmd := range [][]string{{"du"}, {"pack", "src", "dst.tar"}, {"link", "file"}} {
-		if _, err = c.cmd(cmd, options{}); err == nil || !strings.Contains(err.Error(), "view shards") {
-			t.Fatal(cmd, err)
-		}
-	}
-	if len(*seen) != 1 {
-		t.Fatal("logical view reached OBS")
 	}
 	n := duCount{Bytes: math.MaxInt64}
 	if err := n.add(duCount{Bytes: 1}); err == nil {

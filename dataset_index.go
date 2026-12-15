@@ -51,17 +51,19 @@ type dsExtent struct {
 	Bytes  int64    `json:"bytes"`
 }
 type dsFile struct {
-	Path    string     `json:"path"`
-	Dir     bool       `json:"directory,omitempty"`
-	Bytes   int64      `json:"bytes,omitempty"`
-	Hash    string     `json:"sha256,omitempty"`
-	Sample  string     `json:"sample,omitempty"`
-	Extents []dsExtent `json:"extents,omitempty"`
+	Mode     *uint32    `json:"mode,omitempty"`
+	SourceID string     `json:"source_id,omitempty"`
+	Path     string     `json:"path"`
+	Dir      bool       `json:"directory,omitempty"`
+	Bytes    int64      `json:"bytes,omitempty"`
+	Hash     string     `json:"sha256,omitempty"`
+	Sample   string     `json:"sample,omitempty"`
+	Extents  []dsExtent `json:"extents,omitempty"`
 }
 
 func (f dsFile) validate() error {
 	if !safeRelative(f.Path) || len(f.Path) > 4096 || f.Bytes < 0 || (f.Sample != "" && !safeRelative(f.Sample)) {
-		return fail("invalid dataset member")
+		return fail("invalid bundle member")
 	}
 	if f.Dir {
 		if f.Bytes != 0 || len(f.Extents) != 0 {
@@ -72,7 +74,7 @@ func (f dsFile) validate() error {
 	var n int64
 	for _, x := range f.Extents {
 		if !x.Object.valid() || x.Bytes <= 0 || x.At < 0 || x.Bytes > x.Object.Bytes || x.At > x.Object.Bytes-x.Bytes || x.Bytes > f.Bytes-n {
-			return fail("invalid dataset extent for %q", f.Path)
+			return fail("invalid bundle extent for %q", f.Path)
 		}
 		n += x.Bytes
 	}
@@ -98,6 +100,8 @@ type dsPage struct {
 	Children []dsEdge `json:"children,omitempty"`
 }
 type dsManifest struct {
+	Generation  string     `json:"generation,omitempty"`
+	Revision    int64      `json:"revision,omitempty"`
 	Format      string     `json:"format"`
 	Version     string     `json:"data_version"`
 	Root        dsObject   `json:"index"`
@@ -122,7 +126,7 @@ func (c *Client) dsPutHash(key string, data []byte, hash string) (dsObject, erro
 	id, e := c.stat(key)
 	if isCode(e, "not_found") {
 		if c.immutableDataset != "" && within(key, c.immutableDataset) {
-			return obj, fault("conflict", "published dataset differs; choose a fresh destination")
+			return obj, fault("conflict", "published bundle differs; choose a fresh destination")
 		}
 		_, putErr := c.send(Request{Op: "put", Path: key, SHA: hash, MD5: md5String(data)}, bytes.NewReader(data), int64(len(data)))
 		id, e = c.stat(key)
@@ -146,6 +150,7 @@ func (c *Client) dsPutBlob(root, kind string, data []byte) (dsObject, error) {
 }
 
 type dsRead struct {
+	bulk    bool
 	reorder bool
 	demand  bool
 	root    string
@@ -158,7 +163,7 @@ type dsRead struct {
 
 func dsBytes(c *Client, key string, i Info, limit int64) ([]byte, error) {
 	if i.Size < 0 || i.Size > limit {
-		return nil, fail("dataset metadata exceeds limit")
+		return nil, fail("bundle metadata exceeds limit")
 	}
 	var b bytes.Buffer
 	b.Grow(int(i.Size))
@@ -166,26 +171,14 @@ func dsBytes(c *Client, key string, i Info, limit int64) ([]byte, error) {
 		return nil, e
 	}
 	if !validDigest(i.SHA, 32) || dsHash(b.Bytes()) != i.SHA {
-		return nil, fail("dataset metadata digest mismatch")
+		return nil, fail("bundle metadata digest mismatch")
 	}
 	return b.Bytes(), nil
 }
 func openDataset(c *Client, root string, cache *dsCache, pages *dsPageCache) (*dsRead, error) {
-	key := path.Join(root, datasetMarker)
-	i, e := c.stat(key)
+	m, e := latestPublication(c, root)
 	if e != nil {
 		return nil, e
-	}
-	data, e := dsBytes(c, key, i, 16<<20)
-	if e != nil {
-		return nil, e
-	}
-	var m dsManifest
-	if e = json.Unmarshal(data, &m); e != nil {
-		return nil, e
-	}
-	if m.Format != datasetFormat || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Shards < 0 {
-		return nil, fail("invalid dataset descriptor at %s", root)
 	}
 	scope := c.h.Realm
 	if c.h.Site && strings.HasPrefix(root, "/public/") {
@@ -212,7 +205,7 @@ func (d *dsRead) page(o dsObject) (*dsPage, error) {
 	if !o.valid() || o.Bytes > datasetPageMax {
 		return nil, fail("invalid index page")
 	}
-	key := dsBlobPath(d.root, "pages", o.Hash)
+	key := dsBlobPath(d.m.storage(d.root), "pages", o.Hash)
 	cacheKey := d.scope + "\x00" + key
 	pc := d.pages
 	if pc != nil {
@@ -285,7 +278,7 @@ func (d *dsRead) walk(low, high string, visit func(dsFile) error) error {
 	var descend func(dsObject, int) error
 	descend = func(obj dsObject, level int) error {
 		if level > 12 {
-			return fail("dataset index too deep")
+			return fail("bundle index too deep")
 		}
 		p, e := d.page(obj)
 		if e != nil {
@@ -326,7 +319,7 @@ func (d *dsRead) lookup(rel string) (dsFile, error) {
 		return out, err
 	}
 	if out.Path != rel {
-		return out, fault("not_found", "no such dataset member")
+		return out, fault("not_found", "bundle 内没有该路径")
 	}
 	return out, nil
 }
@@ -347,12 +340,22 @@ func storedRange(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi,
 				return nil, err
 			}
 		}
+		if a == 0 && b == obj.Size && obj.SHA != "" && dsHash(data) != obj.SHA {
+			return nil, fail("object checksum differs")
+		}
 		return data, nil
 	})
 }
 func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
-	key := dsBlobPath(d.root, "shards", x.Object.Hash)
+	key := dsBlobPath(d.m.storage(d.root), "shards", x.Object.Hash)
 	lo, hi := x.At+off, x.At+off+n
+	if d.bulk {
+		// One verified request per normal shard. Larger custom shards use capped windows.
+		const window = 128 << 20
+		start := lo / window * window
+		end := min(x.Object.Bytes, max(hi, start+window))
+		return storedRange(d.client, d.cache, d.scope, key, x.Object.info(), lo, hi, start, end)
+	}
 	if d.reorder && n < block {
 		start := lo / (2 << 20) * (2 << 20)
 		end := min((hi+(2<<20)-1)/(2<<20)*(2<<20), x.Object.Bytes)

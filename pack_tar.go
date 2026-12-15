@@ -136,6 +136,9 @@ func (j packJob) capturePage(cursor string) (Page, error) {
 }
 
 func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
+	if j.tarSource != nil {
+		return j.bundleInventory(build, yield)
+	}
 	s := packSummary{TarBytes: 1024}
 	h := sha256.New()
 	var order packOrder
@@ -177,6 +180,9 @@ func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (pack
 		}
 		s.Pages++
 		for _, i := range pg.Entries {
+			if hiddenDatasetPath(i.Key) {
+				return s, fail("目录包含 bundle，请分别对 bundle 根目录导出 tar")
+			}
 			if within(strings.TrimSuffix(j.Source+"/"+i.Key, "/"), path.Join(j.h.Home, packSpace)) {
 				return s, fail("inventory contains pack management state")
 			}
@@ -342,7 +348,7 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 		}
 		// Even a zero-length object must be conditionally read before accepting
 		// its header. A reused part already contains the verified header.
-		if i.Size == 0 && !w.reuse {
+		if j.tarSource == nil && i.Size == 0 && !w.reuse {
 			if e := reader.readIdentifiedRange(remote, i, 0, -1, io.Discard, &checksumReceipt{}); e != nil {
 				reader.activity.end(false, false)
 				return packSourceError(remote, e)
@@ -351,6 +357,14 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 		err := w.literal(header)
 		if err == nil {
 			err = w.feed(i.Size, reader.activity, func(out []byte, off int64) error {
+				if j.tarSource != nil {
+					f, e := j.tarSource.lookup(path.Join(j.tarRelative, i.Key))
+					if e != nil {
+						return e
+					}
+					_, e = j.tarSource.readAt(f, out, off)
+					return e
+				}
 				err := reader.readBlockInto(remote, i, off, out, &checksumReceipt{})
 				if err != nil {
 					return packSourceError(remote, err)
@@ -380,4 +394,45 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 		return nil, fail("incomplete tar byte stream")
 	}
 	return w.pieces, nil
+}
+
+// Export logical members. Bind the resume digest to the immutable index,
+// so an unfinished tar cannot silently join two bundle versions.
+func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
+	d := j.tarSource
+	dir, err := d.lookup(j.tarRelative)
+	if err != nil || !dir.Dir {
+		return packSummary{}, fail("请指定 bundle 或其内部目录")
+	}
+	s := packSummary{Pages: 1, TarBytes: 1024, Digest: dsHash([]byte(d.m.Root.Hash + "\x00" + j.tarRelative))}
+	d.reorder = true
+	d.cache = newDatasetCache(256 << 20)
+	err = d.walk("", "", func(f dsFile) error {
+		if j.tarRelative != "" && !strings.HasPrefix(f.Path, j.tarRelative+"/") {
+			return nil
+		}
+		i := Info{Key: datasetRelative(j.tarRelative, f.Path), Size: f.Bytes, ETag: d.m.Root.Hash, Dir: f.Dir, SHA: f.Hash}
+		if f.Dir {
+			i.Key += "/"
+		} else {
+			s.Files++
+			s.Bytes += f.Bytes
+			if build {
+				j.progress.discover(i.Size)
+			}
+		}
+		header, e := packHeader(i)
+		if e != nil {
+			return e
+		}
+		s.TarBytes += int64(len(header)) + i.Size + packPadding(i.Size)
+		if s.TarBytes > maxPackSize {
+			return fail("tar 超过 625 GiB，请按子目录导出")
+		}
+		if yield != nil {
+			return yield(i, header)
+		}
+		return nil
+	})
+	return s, err
 }

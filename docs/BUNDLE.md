@@ -1,0 +1,48 @@
+# bundle 操作
+
+在 `bucketport shell` 中，`ls` 给这样的目录加上 `[bundle]`。进入后看到原文件名，可以读取、下载或复制到外部。里面的文件由底层分片共同保存，整个 bundle 一起发布、移动或删除。
+
+## 从目录创建
+
+```text
+bundle create local:./images obs:images --dry-run
+bundle create local:./images obs:images
+bundle info obs:images
+bundle verify obs:images --checksum-data
+```
+
+也可以用 `local:./images.tar`、`local:./images.tar.zst` 或 `obs:images.tar.zst`。创建期间请保持输入不变。支持普通文件、空文件和目录，拒绝链接和特殊文件。按路径排列是默认行为，分片目标为 128 MiB，可用 `--shard-mib` 调整。大文件可跨片。训练用的 `--layout` 见[布局与采样](TRAINING.md#制作布局与采样清单)。
+
+目录输入直接读取文件，排序使用临时索引。tar 输入在个人 OBS 暂存约一份解包大小，完成后清理。预演会扫描输入，估算索引、暂存和新数据量。普通 `verify` 检查目录索引、逻辑版本、采样页、文件计数和分片身份。`--checksum-data` 另从 OBS 完整回读每个不同分片，核对 SHA-256，产生相应的下载流量。
+
+## 浏览、恢复和分享
+
+```text
+ls
+cd images
+ls
+view shards
+view files
+cd ..
+get obs:images/scene/01.jpg local:./01.jpg
+get -r obs:images/scene local:./scene --dry-run
+get -r obs:images/scene local:./scene
+cp obs:images/scene/01.jpg obs:preview.jpg
+link obs:preview.jpg
+```
+
+`view` 切回当前 bundle 根目录。分片视图列出实际数据对象及大小，分片内的字节需配合索引读取。单次查看可用 `ls obs:images --shards`。发布代号、逻辑文件数、分片数和布局摘要见 `bundle info`。
+
+`get -r` 可以指定整个 bundle 或任意子目录。目标目录直接承接其内容。按需下载只读取相关范围，整份恢复按分片安排读取。预演统计字节、磁盘块、可用空间和可查询的 inode、配额。已有同长度文件可能需要额外替换空间，实际恢复还会核对内容。请预留余量。中断后重复命令，已验证相同的文件可复用。普通文件会恢复所记录的普通权限位，属主、ACL、扩展属性等系统信息不在备份范围内。
+
+单个成员没有独立的 OBS 链接。先复制为普通对象即可分享。分享整份内容可用 `tar obs:images obs:images.tar` 和 `link obs:images.tar`。`cp -r obs:images obs:copy` 复制当前代并保留 bundle 形态。跨桶复制若不能保留分片身份，可在同一空间用 `bundle repack` 重建，或下载后重建。含 bundle 的普通父目录需分开处理。
+
+## 更新、重试与清理
+
+- 建议每次发布选用新路径。已有 bundle 可用 `bundle create local:./images obs:images --overwrite` 发布新一代。挂载可短时缓存目录，已经打开的文件仍依赖原代。记录旧代号后再更新。
+- 构建中断时，在同一客户机用相同参数重试。重扫输入时可复用已上传的相同分片。若要放弃未发布的构建，用 `bundle abort local:./images obs:images`。自定义分片大小时带上同样的选项。请在中止和发布完成前保留断点。
+- 只有本地目录输入支持 `--remove-source`。发布并复核后逐个检查源文件身份与内容，再清理清单中的普通文件。遇到变化停止，之前已清理的文件不会回滚。空目录可以保留。重要数据建议先做独立恢复验证。
+- 确认旧读者全部退出后，用 `bundle retire obs:images --generation ID --dry-run` 检查旧代，再去掉预演参数执行。回收保留小型发布记录。当前代受保护。
+- `rm -r obs:images` 会删除整个前缀，包括保留的旧代。删除普通父目录也会删除其中的 bundle。先执行 `rm -r obs:images --dry-run` 确认路径。不要同时发布、移动和清理同一前缀。启用对象版本控制的桶还需按桶策略处理历史版本。
+
+`data_version` 标识目录及文件内容，`layout_sha256` 标识布局，`generation` 标识一次发布。换布局可保留同一内容版本。管理版本时请使用发布代号。

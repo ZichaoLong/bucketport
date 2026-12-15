@@ -21,6 +21,11 @@ func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/
 
 type Client struct {
 	immutableDataset string
+	localDir         string
+	bundleRoot       string
+	shardView        bool
+	tarSource        *dsRead
+	tarRelative      string
 	delegate         *owner
 	checkpoints      string
 	s                Session
@@ -31,8 +36,6 @@ type Client struct {
 	jobs             int
 	progress         *progress
 	activity         *activity
-	archiveRoot      string
-	filesView        *manifest
 }
 type cachedPage struct {
 	p       Page
@@ -226,7 +229,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	clear(c.pages)
 	return result, nil
 }
-func (c *Client) uploadMulti(f *os.File, lp, p, sha string, n int64, overwrite bool) error {
+func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool) error {
 	journal := c.state("uploads", lp, p)
 	unlock, e := checkpointLock(journal)
 	if e != nil {

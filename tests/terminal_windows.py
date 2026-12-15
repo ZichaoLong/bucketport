@@ -36,13 +36,13 @@ with tempfile.TemporaryDirectory() as work:
         until(proc, "bp-parent>")
         for end in ("exit\r", "quit\r", "\x04"):
             proc.write(f'"{binary}" --profile lab shell\r')
-            welcome = vt.sub("", until(proc, "lab:/home/alice>"))
-            for hint in ("du ", "tar dir dir.tar", "link dir.tar"):
+            welcome = vt.sub("", until(proc, "obs:/home/alice>"))
+            for hint in ("local", "obs", "[bundle]"):
                 assert hint in welcome, hint
             proc.write("help du\r")
-            assert "du --max-depth 1 ." in vt.sub("", until(proc, "lab:/home/alice>"))
+            assert "du --max-depth 1 ." in vt.sub("", until(proc, "obs:/home/alice>"))
             proc.write("cd /ho\t\r")
-            until(proc, "lab:/home>")
+            until(proc, "obs:/home>")
             proc.write(end)
             until(proc, "bp-parent>")
     finally:

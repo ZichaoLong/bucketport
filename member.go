@@ -1,0 +1,133 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+)
+
+type restoreMember struct {
+	Name, SHA  string
+	Size, Mode int64
+}
+
+func (c *Client) readObject(p string, obj Info, w io.Writer) error {
+	return c.readInterval(p, obj, 0, obj.Size, w)
+}
+func (c *Client) readInterval(p string, obj Info, from, until int64, w io.Writer) error {
+	return c.readIntervalIdentity(p, obj, from, until, w, nil)
+}
+func (c *Client) readIntervalIdentity(p string, obj Info, from, until int64, w io.Writer, actual *checksumReceipt) error {
+	if from >= until {
+		return nil
+	}
+	buf := make([]byte, min(block, until-from))
+	for off := from; off < until; off += block {
+		chunk := buf[:min(block, until-off)]
+		if e := c.readBlockInto(p, obj, off, chunk, actual); e != nil {
+			return e
+		}
+		if _, e := w.Write(chunk); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func restoreExisting(dir *os.Root, dst string, v restoreMember, ow bool) (bool, error) {
+	st, e := dir.Lstat(dst)
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	if !st.Mode().IsRegular() {
+		return false, fail("restore destination is not a regular file")
+	}
+	if ow {
+		return false, nil
+	}
+	f, e := openRegularAt(dir, dst, os.O_RDONLY)
+	if e != nil {
+		return false, e
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, e := io.Copy(h, f)
+	if e != nil {
+		return false, e
+	}
+	if n == v.Size && hex.EncodeToString(h.Sum(nil)) == v.SHA {
+		return true, nil
+	}
+	return false, fault("exists", "different restore target exists")
+}
+func writeMember(root, rel string, v restoreMember, r io.Reader, ow bool, checkpoints string) error {
+	dir, e := openUnder(root, path.Dir(rel))
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	dst := path.Base(rel)
+	if !localComponent(dst) {
+		return fail("unsupported local name %q", dst)
+	}
+	skip, e := restoreExisting(dir, dst, v, ow)
+	if e != nil {
+		return e
+	}
+	if skip {
+		sum := sha256.New()
+		n, e := io.Copy(sum, r)
+		if e != nil {
+			return e
+		}
+		if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+			return fail("bundle member checksum differs")
+		}
+		return nil
+	}
+	journal := filepath.Join(checkpoints, "downloads", digestID("restore", hexID())+".json")
+	tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
+	tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer dir.Remove(tmpName)
+	defer tmp.Close()
+	real := filepath.Join(dir.Name(), tmpName)
+	st, e := tmp.Stat()
+	if e != nil {
+		return e
+	}
+	identity, e := fileIdentity(tmp, st)
+	if e != nil {
+		return e
+	}
+	if e = writeJSON(journal, downloadState{Partial: real, Device: identity.Device, Inode: identity.Inode}); e != nil {
+		return e
+	}
+	defer os.Remove(journal)
+	sum := sha256.New()
+	n, e := io.Copy(io.MultiWriter(tmp, sum), r)
+	if e != nil {
+		return e
+	}
+	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+		return fail("bundle member checksum differs")
+	}
+	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
+		return e
+	}
+	if e = tmp.Sync(); e != nil {
+		return e
+	}
+	if e = tmp.Close(); e != nil {
+		return e
+	}
+	return publishFile(dir, tmpName, dst, ow)
+}

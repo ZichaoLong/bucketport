@@ -24,6 +24,23 @@ exit
 
 对象名中的 `/` 形成可浏览的前缀。`put` 可以直接写入新的子路径。`ls PATH` 列出这个前缀的一级子项，单个文件的信息用 `stat PATH`。`ls --limit 100` 控制每页的条数，后续使用输出中的 `--cursor` 和同一目录继续。交互进程缓存同一页 4 秒。`ls --refresh` 强制重读。普通浏览直接查询 OBS，不维护一份要随每次写入更新的全站文件清单。
 
+## local 和 obs
+
+`pwd` 同时显示两边。通过 SSH 使用站点时，`local:` 仍指运行 Bucketport 的客户机。`cd local:./work` 只改变客户端工作目录。`cd obs:/public` 只改变 OBS 工作目录。裸路径默认指 OBS。上传、下载各自有明确方向，目录加 `-r`。
+
+| 目的 | 在 shell 中输入 |
+| --- | --- |
+| 读说明、翻页或看日志末尾 | `cat README.md`、`less README.md`、`tail -n 20 train.log` |
+| 查看本地文件开头 | `head local:./notes.txt` |
+| 存到 OBS | `put local:./notes.txt obs:notes.txt` 或 `put ./notes.txt notes.txt` |
+| 下载到客户机 | `get obs:notes.txt local:./copy.txt` |
+| OBS 内复制、改名 | `cp notes.txt draft.txt`、`mv draft.txt final.txt` |
+| 跨空间复制或移动 | `cp local:./weights obs:weights`、`mv obs:final.txt local:./final.txt` |
+| 创建空目录、删除空目录 | `mkdir experiments`、`rmdir experiments` |
+| 预演、删除 | `rm -r obs:old --dry-run`、确认后 `rm -r obs:old` |
+
+`cat` 输出原始内容。长文本可用 `less`，交互翻页需安装该程序。跨空间 `cp`、`mv` 必须写出两端前缀。移动分步执行，过程中请暂停修改源与目标。预演不会锁定对象。挂载只读，Linux 写入操作会收到系统的只读或权限错误。用 `stat local:/mnt/bucketport/public/示例路径` 查看对应的 OBS 路径和 bundle 归属，再用上述命令管理。
+
 ## 查看 OBS 目录大小
 
 在 `bucketport shell` 中运行 `du` 或 `du .` 查看当前目录的合计。要找出哪个子目录最大，可执行以下命令。
@@ -32,11 +49,11 @@ exit
 du --max-depth 1 /public/datasets
 ```
 
-每行列出大小、对象数和目录。一级子目录按字节数从大到小排列，同大小按路径排序。直属文件计入最后一行合计。普通零字节文件和真实的目录标记各算一个对象。刚分配的空家目录显示 0 字节、0 个对象。一个 tar 相当于一个对象，冷归档的分片、清单和仍保留的代按其实际 OBS 对象计入。在归档文件清单视图可输入 `view shards` 返回实际对象视图，再运行 `du`。
+每行列出大小、对象数和目录。一级子目录按字节数从大到小排列，同大小按路径排序。直属文件计入最后一行合计。普通零字节文件和真实的目录标记各算一个对象。刚分配的空家目录显示 0 字节、0 个对象。普通父目录按底层对象计，包括分片、索引和保留的旧代。直接对 bundle 运行 du 时显示逻辑文件数与总字节。
 
 站点按登录身份统计。共享站点的 `du /home` 统计本人家目录，`du /` 合计本人家目录与公共目录，个人别名的根只含该别名的家目录。无访问权的路径返回 `denied`。对子目录的统计以该路径加斜杠为前缀；单个文件可用 `stat` 查询。
 
-`du` 依次列举当前对象，每页最多 1,000 项，正文读取量为 0。耗时和 LIST 请求数主要取决于对象数量。选择一级分组时，客户端会保留每个一级子目录的小计供排序。终端显示已扫描对象数，按 Ctrl+C 可中断。若这次中断也关闭了 SSH，交互 shell 会重连同一站点并保留当前目录。扫描期间发生写入时，结果反映各页遍历所见。历史对象版本、未完成的分段上传和云存储账单有各自的统计口径。
+普通目录的 `du` 依次列举当前对象，每页最多 1,000 项，正文读取量为 0。耗时和 LIST 请求数主要取决于对象数量。选择一级分组时，客户端会保留每个一级子目录的小计供排序。终端显示已扫描对象数，按 Ctrl+C 可中断。若这次中断也关闭了 SSH，交互 shell 会重连同一站点并保留当前目录。扫描期间发生写入时，结果反映各页遍历所见。历史对象版本、未完成的分段上传和云存储账单有各自的统计口径。
 
 脚本可执行 `bucketport --host obs-site du /public/datasets --json`，获取精确字节数。站点随每页 LIST 汇总，客户机经 SSH 收到小计、请求的一级分组及续页标识。个人别名可用 `bucketport --profile east du --max-depth 1 .` 直接统计该区域。
 
@@ -48,7 +65,7 @@ du --max-depth 1 /public/datasets
 bucketport --host obs-site link /public/datasets/example.tar
 ```
 
-把输出的 HTTPS 地址复制到目标机器，在浏览器中打开。接收方只需能访问该区域的 OBS。站点成员可为自己目录和 `/public` 中有权读取的单个对象签发链接。个人 profile 也可以为自己区域内的文件生成链接。清单中的归档成员可用 `get` 或 `restore` 提取。
+把输出的 HTTPS 地址复制到目标机器，在浏览器中打开。接收方只需能访问该区域的 OBS。站点成员可为自己目录和 `/public` 中有权读取的单个对象签发链接。个人 profile 也可以为自己区域内的文件生成链接。bundle 成员先用 `cp` 复制为普通 OBS 对象，再生成链接。
 
 请在 **30 分钟内开始下载**。如果 IAM 将临时凭据限制在 15 分钟，终端会显示相应的实际截止时间。OBS 在收到每个 HTTP 请求时检查签名。已开始的响应通常可以跨过截止时间继续传输，过期后重连或新发起分段请求需要重新领取链接。普通 `bucketport get` 为每个分段和重试单独申请 4 分钟的票据，整个文件可以下载超过 4 分钟。
 
@@ -71,7 +88,7 @@ link exports/example.tar
 
 终端显示文件数、字节和速度。重复原命令可在能访问同一空间的另一台机器继续，已核验的分段直接复用。对同一份未变的成品再次运行会返回原回执。其他同名文件会阻止发布。要放弃任务并回收已上传的分段，在原命令加 `--abort`。取消与最终发布同时发生时，以 OBS 已完成的操作为准，回执会显示成品或取消状态。打包记录在本人 OBS 家目录的 `.bucketport-packs/`，完成或取消后只保留小型任务与结果回执。
 
-清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。单包上限 625 GiB，更大的目录可按子目录分别打包。`tar` 处理实际 OBS 对象，打包已有 Bucketport 冷归档会收录其清单和 tar 分片。要从冷归档提取原始成员请使用 `restore`。
+清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。单包上限 625 GiB，更大的目录可按子目录分别打包。目标是 bundle 时，输入其根目录或子目录，导出的是可见文件。普通父目录内含有 bundle 时需分开处理。
 
 ## 脚本和大文件
 
@@ -90,10 +107,10 @@ bucketport --host obs-site rm --recursive archived/weights
 
 站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
 
-- 默认保留上传源文件，已有目标需要 `--overwrite`。`put --remove-source LOCAL REMOTE` 会在上传完成后核对远端的大小和 SHA-256 元数据，并核对源文件的设备、inode、大小和时间戳，再删除本地源。用于稳定、已停止写入的源文件。
-- 大于 16 MiB 的普通文件分段上传，分段通常为 8 MiB，超大对象会增大分段。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。彻底放弃某次分段上传可用 `abort-put LOCAL REMOTE`。
+- 默认保留上传源文件，已有目标需要 `--overwrite`。`put --remove-source LOCAL OBS` 会在上传完成后核对远端的大小和 SHA-256 元数据，并核对源文件的设备、inode、大小和时间戳，再删除本地源。用于稳定、已停止写入的源文件。
+- 大于 16 MiB 的普通文件分段上传，分段通常为 8 MiB，超大对象会增大分段。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。彻底放弃某次分段上传可用 `abort-put LOCAL OBS`。
 - `get` 下载到目标盘的临时文件，完成校验后发布到目标路径。已有 SHA-256 元数据时校验整文件哈希。对外部工具写入的普通对象，结合 ETag、区间、长度和版本身份检查并输出计算出的 SHA-256。下载时需要容纳整份目标文件的本地空间。
-- `put -r` 上传普通文件，`get -r` 下载前缀下的文件。重复执行时可跳过已存在且内容可验证一致的目标。逐文件上传的空目录没有对应对象，保留空目录可使用 `archive`。路径使用 UTF-8，可包含中文。遇到旧编码名称时，请先给相应文件或目录改名。`put -r --remove-source` 先检查整棵源目录的名称及条目类型，再按文件核对并删除，出现错误时先前已完成的文件可能已移走。`rm -r` 逐对象删除。`mv -r` 记录初始文件集合和进度，中断后在同一客户端以相同参数重试。
+- `put -r` 上传普通文件，`get -r` 下载前缀下的文件。重复执行时可跳过已存在且内容可验证一致的目标。逐文件上传的空目录没有对应对象，保留空目录可使用 `bundle create`。路径使用 UTF-8，可包含中文。遇到旧编码名称时，请先给相应文件或目录改名。`put -r --remove-source` 先检查整棵源目录的名称及条目类型，再按文件核对并删除，出现错误时先前已完成的文件可能已移走。`rm -r` 逐对象删除。OBS 内的 `mv -r` 记录初始文件集合和进度，中断后在同一客户端以相同参数重试。
 - 普通 `cp` 和 `mv` 默认使用精确目标对象名。目标以 `/` 结尾时在其下使用源的末级名称。对目录使用 `--recursive`。`mv` 分为云端复制、验证、删除源三个步骤。操作中的其他读者可能同时看到两份文件。
 
 ### 并发与进度
@@ -116,41 +133,9 @@ bucketport help profile add
 
 个人并发默认 4，可设 1–256。即使各入口使用的云身份相同，并发仍按所选入口执行。请求超过站点单命令上限会报错，合法请求遇到名额占满时会排队。单个大文件按顺序传输各段。`bucketport site limits --json` 中的 `host_active` 是正在持有本站本机数据名额的数量。
 
-## 可选的冷数据归档
+## 大量小文件
 
-对需要经常改动、按文件取放的数据，使用 `put -r` 和 `get -r`。大量小文件已经停止写入、逐个传输时间较长时，可在同一终端运行以下命令。
-
-```text
-archive ./dataset snapshots/run42 --shard-mib 128
-ls snapshots/run42
-cd snapshots/run42
-view files
-ls
-view shards
-cd
-restore snapshots/run42 --list --path train
-restore snapshots/run42 ./out --path train --dry-run
-restore snapshots/run42 ./out --path train
-verify snapshots/run42 --shard 1
-```
-
-`archive` 默认按约 128 MiB 将普通文件写入未压缩的 tar 分片。文件数随大小变化，单个大文件可以独占一个更大的分片。上传从本机生成 tar 流，恢复逐个写入校验后的成员，两端均无需暂存整份 tar。空目录进入清单。文件保存普通权限位，Windows 采用本机支持的权限。符号链接、设备文件等特殊项会报错。
-
-**分片与文件浏览。** 在归档根目录执行 `ls` 默认列出实际分片、版本和状态。`current` 表示清单引用了该对象，且列举得到的大小和 ETag 相符，`changed`、`missing` 表示需要核对，`unreferenced` 表示当前清单没有引用，清单不可读时使用 `unknown`。`verify` 会进一步核对对象版本并读取分片验证 SHA-256。交互命令 `view files` 会提示进入只读清单视图，显示原始目录。在这个视图中可以 `cd`、`ls`、`stat`、`get` 或 `get -r`。文件视图内的 `get -r train ./out` 将 train 的内容放入 ./out，`view shards` 返回归档根目录。
-
-**按需恢复。** `restore snapshots/run42 ./out --path train/a.bin --path labels` 保留成员相对路径，例如生成 `./out/train/a.bin`。索引记录成员的分片、字节偏移和 SHA-256。选择路径时，用 HTTPS Range 获取相应区间，相邻成员间最多合并 4096 字节间隔。完整恢复或 `--shard 1` 按片流式解包并核验整片。已存在且哈希相同的成员可复用，不同内容需显式 `--overwrite`。
-
-**恢复前的配额估算。** `restore --list` 列清单，`restore ARCHIVE LOCAL --dry-run` 可与 `--path` 或 `--shard` 组合，显示将出现的相对路径、新增文件数、逻辑字节、估计占用的磁盘块和 inode、可用量与预计分片读取量。预演只读取清单和已有目标的必要信息。可将本机家目录的符号链接作为目标路径的一部分，工具先解析用户选定的目标根目录，再逐级检查其中的成员路径。实际恢复只为输出文件分配数据空间。Linux 可查询的用户配额参与估算，其他进程仍可能同时占用空间。硬链接发布需要目标文件系统支持，Windows 可用 NTFS。
-
-**清理与回收。** 交互归档发布后会询问是否清理本地源，直接回车保留。脚本显式使用 `--remove-source` 才会执行清理。工具核对当前清单、所有分片身份和本地源文件身份，再清理已记录文件。中断后以同样路径和 `--remove-source` 重试。同一目录里，基于同一父版本同时发起的归档只有一份能成为下一版。收到 `conflict` 时，源文件保留，在发起命令的机器运行 `archive-abort LOCAL_DIR ARCHIVE` 可回收这次未发布的数据。发布中断可用原参数重试。`archive --overwrite` 在同一个目录发布新版本，旧分片继续保留。确认相应读写任务结束后，用 `retire ARCHIVE --generation ID --dry-run` 查看有退役记录的旧分片，去掉 `--dry-run` 执行。放弃未完成归档可运行 `archive-abort LOCAL_DIR ARCHIVE`。整份归档可以用 `rm -r ARCHIVE` 删除，已有其他文件的目录也会被递归删除，请选准归档根目录。
-
-**断点记录。** Linux 站点可为每位用户预留持久断点空间。直接进入 `bucketport shell` 即可使用；中断后对同一对象、同一本地文件重试原命令，成功后释放对应的记录。单文件分段上传只记录分段身份，目录或归档的空间随条目数增加。下载的文件正文和未完成文件需要目标盘有可用配额。未配置站点空间时，默认状态目录是 `~/.local/state/bucketport`。配额紧张且 Linux 会话提供用户独占的运行目录时，可以运行以下命令，将该会话的断点记录放入 tmpfs。普通 `get` 和 `get -r` 在目标目录保存未完成文件和很小的校验记录。即使 tmpfs 被清空，使用同一入口、对象和目标路径重试，也会校验已经落盘的前缀，从最后一个已确认区块继续。发布完成后会清理记录。上传、归档及清源的断点仍需沿用同一状态目录。需要这些操作跨重启恢复时，应选择本人独占、留有字节和 inode 的持久目录（模式 `0700`）。
-
-```sh
-XDG_STATE_HOME="${XDG_RUNTIME_DIR:?需要私有运行目录}" bucketport shell
-```
-
-v0.3.1 遗留的 `.part` 在原状态记录仍在时可直接续用。若旧记录也已丢失，程序会点名无法确认归属的临时文件并保留内容。结束相关下载、核实文件后，可将它移开，再按原命令下载。同一文件系统内改名仍占用原有配额。
+在 shell 中用 `bundle create local:./images obs:images` 创建。用 `cd images` 和 `ls` 浏览，`cat README.md` 读说明，`get -r . local:./out` 取回全部内容。默认保留源。单个成员可以下载、读取、复制为普通 OBS 对象，整份内容可发布新版。查看底层数据分片用 `view shards`，返回文件列表用 `view files`。[bundle 操作与空间预演](BUNDLE.md) · [训练、预取和采样](TRAINING.md)
 
 ## 用自己的 AK/SK 直连多区域
 
@@ -209,4 +194,4 @@ bucketport --host obs-site cp east:/home/research/result.tar result.tar
 
 这些跨入口命令要求同区域，且执行 OBS 复制的个人身份对物理源有读权限、对物理目标有写权限。Bucketport 同时检查站点的虚拟路径权限。SSH 登录资格不会给个人 AK/SK 增加云端权限。只有站点身份能访问站点前缀时，可以在笔记本上从一个入口 `get` 到本地，再向另一个入口 `put`。两次文件传输都在该笔记本和 OBS 之间。跨区域同样可以显式取放。两个区域的别名独立管理，自动同步未实现。
 
-核验已上传的单个对象可用 `bucketport checksum REMOTE --json`。指定 `--etag ETAG` 或 `--version-id ID` 可约束读取的对象，SHA-256 按块计算。清理本人的断点可先用 `bucketport purge --user --checkpoints-only --dry-run` 检查，再去掉 `--dry-run` 执行。放弃上传时，先用 `abort-put` 或 `archive-abort` 回收云端未完成的分段。
+核验已上传的单个对象可用 `bucketport checksum OBS --json`。指定 `--etag ETAG` 或 `--version-id ID` 可约束读取的对象，SHA-256 按块计算。清理本人的断点可先用 `bucketport purge --user --checkpoints-only --dry-run` 检查，再去掉 `--dry-run` 执行。放弃上传时，先用 `abort-put` 或 `bundle abort` 回收相应的未完成数据。

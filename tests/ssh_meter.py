@@ -27,7 +27,7 @@ def upload():
             op = req["op"]
             counts[op] = counts.get(op, 0) + 1
             key = req.get("path", "")
-            if op == "put" and (key.endswith("/manifest.json") or "/.bucketport-archives/revisions/" in key):
+            if op == "put" and (key.endswith("/.bucketport-dataset.json") or "/.bucketport-data/revisions/" in key):
                 publish_requests.add(req["seq"])
                 publish_key = key
                 if failure == "before-put":

@@ -13,7 +13,7 @@ import (
 
 const checkpointConfig = "/etc/bucketport/client.json"
 
-var checkpointKinds = []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds"}
+var checkpointKinds = []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
 
 type checkpointLayout struct{ Pool, Active, Legacy string }
 
@@ -46,8 +46,8 @@ func configuredPool() (string, error) {
 }
 
 type localClientSettings struct {
-	Root           string `json:"checkpoint_root"`
-	DatasetScratch string `json:"dataset_scratch"`
+	Root          string `json:"checkpoint_root"`
+	BundleScratch string `json:"bundle_scratch"`
 }
 
 func clientSettingsFrom(config string) (localClientSettings, error) {
@@ -64,7 +64,7 @@ func clientSettingsFrom(config string) (localClientSettings, error) {
 	if err != nil {
 		return cfg, fail("invalid %s: %v", config, err)
 	}
-	for _, dir := range []string{cfg.Root, cfg.DatasetScratch} {
+	for _, dir := range []string{cfg.Root, cfg.BundleScratch} {
 		if dir != "" && (!filepath.IsAbs(dir) || dir != filepath.Clean(dir) || dir == "/") {
 			return cfg, fail("invalid directory in %s", config)
 		}
@@ -82,16 +82,16 @@ func checkpointRootFrom(config string) (string, error) {
 	return cfg.Root, nil
 }
 func (c *Client) datasetTemp(prefix string) (string, error) {
-	base := os.Getenv("BUCKETPORT_DATASET_TMPDIR")
+	base := os.Getenv("BUCKETPORT_BUNDLE_TMPDIR")
 	if base == "" && linuxService && c.target.Profile == "system" {
 		cfg, e := clientSettingsFrom(checkpointConfig)
 		if e != nil {
 			return "", e
 		}
-		base = cfg.DatasetScratch
+		base = cfg.BundleScratch
 	}
 	if base != "" && !filepath.IsAbs(base) {
-		return "", fail("dataset scratch must be an absolute directory")
+		return "", fail("bundle scratch must be an absolute directory")
 	}
 	return os.MkdirTemp(base, prefix)
 }
@@ -182,9 +182,7 @@ func needsCheckpoint(args []string, o options) bool {
 			}
 		}
 		return true
-	case "restore":
-		return !o.b["dry-run"] && !o.b["list"]
-	case "get", "mv", "archive", "abort-put", "archive-abort":
+	case "get", "mv", "abort-put":
 		return true
 	}
 	return false
@@ -198,6 +196,9 @@ func (c *Client) checkpointBase() string {
 }
 
 func (c *Client) useCheckpoints() (func(), error) {
+	if c.checkpoints != "" {
+		return func() {}, nil
+	}
 	layout, err := checkpointLocations()
 	if err != nil {
 		return nil, err

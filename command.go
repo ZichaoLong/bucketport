@@ -60,14 +60,38 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if e := validateFlags(args, o, false); e != nil {
 		return nil, e
 	}
+	if o.b == nil {
+		o.b = map[string]bool{}
+	}
+	if o.v == nil {
+		o.v = map[string]string{}
+	}
+	args, local, e := c.route(args, o)
+	if e != nil {
+		return nil, e
+	}
+	if local {
+		return c.localCommand(args, o)
+	}
 	op := args[0]
+	if op == "pwd" {
+		if len(args) != 1 {
+			return nil, fail("use pwd")
+		}
+		return c.here()
+	}
+	if op == "bundle" {
+		if len(args) > 1 && args[1] == "verify" {
+			c.jobs = 4
+		}
+		return c.datasetCommand(args[1:], o)
+	}
+	if op == "prefetch" {
+		return c.datasetCommand(args, o)
+	}
 	if op == "tar" {
-		args = slices.Clone(args)
 		args[0] = "pack"
 		op = "pack"
-	}
-	if op == "dataset" {
-		return c.datasetCommand(args[1:], o)
 	}
 	if op == "object" {
 		if len(args) != 3 {
@@ -75,14 +99,14 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		}
 		return c.execute(args[1:], o)
 	}
-	if needsCheckpoint(args, o) {
+	if (needsCheckpoint(args, o) || op == "cp") && !o.b["dry-run"] {
 		release, err := c.useCheckpoints()
 		if err != nil {
 			return nil, err
 		}
 		defer release()
 	}
-	transfer := slices.Contains([]string{"put", "get", "archive", "restore", "verify", "checksum", "pack"}, op)
+	transfer := slices.Contains([]string{"put", "get", "checksum", "pack"}, op)
 	if op == "put" || op == "get" || op == "status" || op == "pack" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
@@ -104,65 +128,8 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		c.progress = startProgress(!o.b["json"])
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
 	}
-	if op == "view" {
-		return c.switchView(args[1:])
-	}
-	if c.filesView != nil {
-		if result, handled, e := c.logicalCommand(args, o); handled {
-			return result, e
-		}
-	}
-	if op == "restore" || op == "verify" || op == "retire" {
-		return c.archiveCommand(args, o)
-	}
-	if op == "get" && len(args) == 3 && !o.b["recursive"] {
-		result, err := c.execute(args, o)
-		if !isCode(err, "not_found") && !isCode(err, "path") {
-			return result, err
-		}
-		p, e := c.path(args[1])
-		if e != nil {
-			return nil, e
-		}
-		if value, ok, e := c.datasetMemberCommand(args, o, p); ok || e != nil {
-			return value, e
-		}
-		return result, err
-	}
-	browse := (op == "ls" && len(args) <= 2) || (op == "cd" && len(args) == 2) || (op == "get" && len(args) == 3)
-	if browse && !o.b["shards"] {
-		p := c.cwd
-		var e error
-		if len(args) > 1 {
-			p, e = c.path(args[1])
-			if e != nil {
-				return nil, e
-			}
-		}
-		if p != "/" && p != "/public" && p != "/home" && p != c.h.Home {
-			if result, ok, err := c.datasetMemberCommand(args, o, p); ok || err != nil {
-				return result, err
-			}
-		}
-	}
-	if op == "ls" && len(args) <= 2 {
-		p := c.cwd
-		var e error
-		if len(args) == 2 {
-			p, e = c.path(args[1])
-			if e != nil {
-				return nil, e
-			}
-		}
-		if p != "/" && p != "/home" {
-			result, archive, e := c.inspectArchive(p, o)
-			if e != nil || archive {
-				return result, e
-			}
-		}
-	}
-	if op == "cd" {
-		c.archiveRoot = ""
+	if result, handled, e := c.files(args, o); handled || e != nil {
+		return result, e
 	}
 	if op == "put" && len(args) == 3 && !o.b["recursive"] {
 		size := int64(0)
@@ -186,7 +153,7 @@ func protectedShard(p string) bool {
 // Ordinary files named manifest.json remain ordinary objects.
 func (c *Client) ordinaryObject(p string) error {
 	if protectedShard(p) {
-		return fail("归档分片由清单管理，请在归档根目录执行整档删除或 retire")
+		return fail("此路径属于旧格式。请先使用原版本导出数据")
 	}
 	if path.Base(p) == "manifest.json" {
 		i, e := c.stat(p)
@@ -194,7 +161,7 @@ func (c *Client) ordinaryObject(p string) error {
 			return e
 		}
 		if i.Archive {
-			return fail("归档清单由 archive 管理，请在归档根目录操作")
+			return fail("此对象属于旧格式。请先使用原版本导出数据")
 		}
 	}
 	return nil

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
@@ -132,59 +131,31 @@ func TestCleanupOwnership(t *testing.T) {
 		t.Fatal("unexpected cleanup scope")
 	}
 }
-func tarStream(t *testing.T, name string, kind byte, data []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	h := tar.Header{Name: name, Mode: 0644, Typeflag: kind, Size: int64(len(data))}
-	if e := tw.WriteHeader(&h); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := tw.Write(data); e != nil {
-		t.Fatal(e)
-	}
-	if e := tw.Close(); e != nil {
-		t.Fatal(e)
-	}
-	return buf.Bytes()
-}
-func TestArchiveExtraction(t *testing.T) {
+func TestMemberExtraction(t *testing.T) {
 	isolated(t)
 	dst := t.TempDir()
 	outside := t.TempDir()
 	if e := os.Symlink(outside, filepath.Join(dst, "link")); e != nil {
 		t.Fatal(e)
 	}
+	data := []byte("hello")
+	m := restoreMember{Name: "a/file", Size: 5, SHA: hashString(data), Mode: 0640}
 	for _, name := range []string{"../outside", "/absolute", "link/body"} {
-		data := []byte("test")
-		src := tarStream(t, name, tar.TypeReg, data)
-		m := archiveMember{Name: name, SHA: hashString(data), Size: 4}
-		_, e := extractShard(bytes.NewReader(src), dst, hashString(src), map[string]archiveMember{name: m}, false)
-		if e == nil {
+		if safeRelative(name) && writeMember(dst, name, m, bytes.NewReader(data), false, stateDir()) == nil {
 			t.Fatal("accepted", name)
 		}
 	}
-	src := tarStream(t, "a/file", tar.TypeReg, []byte("hello"))
-	m := archiveMember{Name: "a/file", Size: 5, SHA: hashString([]byte("hello")), Mode: 0640}
 	for range 2 {
-		n, e := extractShard(bytes.NewReader(src), dst, hashString(src), map[string]archiveMember{m.Name: m}, false)
-		if e != nil || n != 1 {
-			t.Fatal(n, e)
+		if e := writeMember(dst, m.Name, m, bytes.NewReader(data), false, stateDir()); e != nil {
+			t.Fatal(e)
 		}
 	}
 	if got, e := os.ReadFile(filepath.Join(dst, m.Name)); e != nil || string(got) != "hello" {
 		t.Fatal(e)
 	}
 	m.SHA = fmt.Sprintf("%x", sha256.Sum256([]byte("other")))
-	if _, e := extractShard(bytes.NewReader(src), dst, hashString(src), map[string]archiveMember{m.Name: m}, true); e == nil {
+	if e := writeMember(dst, m.Name, m, bytes.NewReader(data), true, stateDir()); e == nil {
 		t.Fatal("digest mismatch accepted")
-	}
-}
-func TestManifestPaths(t *testing.T) {
-	m := manifest{Version: archiveVersion, Generation: hexID()}
-	m.Shards = []shard{{Name: "../../home/other", SHA: hashString(nil)}}
-	if m.validate() == nil {
-		t.Fatal("unconfined shard name")
 	}
 }
 func TestShellAndEndpoints(t *testing.T) {
@@ -270,10 +241,10 @@ func TestMoveLostDeleteResponse(t *testing.T) {
 	}
 }
 func TestManifestJSONRoundTrip(t *testing.T) {
-	m := manifest{Version: archiveVersion, Generation: hexID(), Directories: []string{"empty"}}
+	m := dsManifest{Format: datasetFormat, Generation: hexID(), Dirs: 1, Revision: 7}
 	b, _ := json.Marshal(m)
-	var m2 manifest
-	if e := json.Unmarshal(b, &m2); e != nil || m2.validate() != nil {
+	var got dsManifest
+	if e := json.Unmarshal(b, &got); e != nil || m.Generation != got.Generation || got.Revision != 7 {
 		t.Fatal(e)
 	}
 }

@@ -23,7 +23,7 @@ func TestCompletionScopeAndArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, _, _ := parse(nil)
-	for _, cmd := range [][]string{{"put", "missing-local", "/public/x"}, {"archive", "missing-local", "/public/x"}, {"rm", "/public/x"}, {"mv", "/public/x", "own"}, {"cd", "/home/someone"}} {
+	for _, cmd := range [][]string{{"put", "missing-local", "/public/x"}, {"bundle", "create", "local:missing-local", "obs:/public/x"}, {"rm", "/public/x"}, {"mv", "/public/x", "own"}, {"cd", "/home/someone"}} {
 		_, err = c.cmd(cmd, o)
 		if !isCode(err, "denied") || !strings.Contains(err.Error(), c.h.Home) {
 			t.Fatalf("%v: %v", cmd, err)
@@ -44,7 +44,7 @@ func TestCompletionScopeAndArguments(t *testing.T) {
 		{[]string{"get"}, "/home/", []string{"/home/alice/"}},
 		{[]string{"get"}, "/home/other/", nil},
 		{[]string{"put", "local"}, "/home/", []string{"/home/alice/"}},
-		{[]string{"archive"}, "--shard", []string{"--shard-mib"}},
+		{[]string{"bundle", "create"}, "--shard", []string{"--shard-mib"}},
 	}
 	for _, tc := range checks {
 		if got := completions(c, tc.before, tc.word); !slices.Equal(got, tc.want) {
@@ -173,7 +173,7 @@ func TestNativeHTTPSAndResume(t *testing.T) {
 		t.Fatal("overwrite", e)
 	}
 }
-func TestNativeArchive(t *testing.T) {
+func TestNativeBundleMember(t *testing.T) {
 	isolated(t)
 	src := t.TempDir()
 	dst := t.TempDir()
@@ -184,15 +184,11 @@ func TestNativeArchive(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, filename), []byte("body"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	m, marks, err := inventory(src, 1<<20)
-	if err != nil || len(m.Files) != 1 || m.Files[0].Name != filename {
-		t.Fatal(m.Files, err)
-	}
-	var buf bytes.Buffer
-	if err = writeTar(&buf, src, m.Files, marks); err != nil {
+	data, err := os.ReadFile(filepath.Join(src, filename))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = extractShard(bytes.NewReader(buf.Bytes()), dst, hashString(buf.Bytes()), map[string]archiveMember{filename: m.Files[0]}, false); err != nil {
+	if err = writeMember(dst, filename, restoreMember{Size: int64(len(data)), SHA: dsHash(data), Mode: 0644}, bytes.NewReader(data), false, stateDir()); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dst, filename)); err != nil || string(b) != "body" {

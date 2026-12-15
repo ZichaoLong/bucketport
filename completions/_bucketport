@@ -4,7 +4,7 @@ _bucketport_candidates() {
     local i
     for (( i=2; i<CURRENT; i++ )); do prior+=("${(Q)words[i]}"); done
     reply=("${(@f)$(command bucketport __complete "@${(Q)PREFIX}" "${prior[@]}")}")
-    if [[ -n ${reply[1]-} ]]; then compadd -- "${reply[@]}"; fi
+    if [[ ${#reply} = 1 && ( ${reply[1]} == *: || ${reply[1]} == */ ) ]]; then compadd -S "" -- "${reply[@]}"; elif [[ -n ${reply[1]-} ]]; then compadd -- "${reply[@]}"; fi
     return 0
 }
 if [[ $ZSH_EVAL_CONTEXT == *:file ]]; then

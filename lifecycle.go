@@ -285,7 +285,7 @@ func cleanState(dir string) error {
 		if len(pieces) == 3 && pieces[0] == "members" && validDigest(pieces[1], 32) && (stateFile.MatchString(d.Name()) || d.Name() == "registry.lock") {
 			return safeRemove(p)
 		}
-		if len(pieces) != 2 || !slices.Contains([]string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds"}, pieces[0]) {
+		if len(pieces) != 2 || !slices.Contains(checkpointKinds, pieces[0]) {
 			return nil
 		}
 		if suffix, ok := strings.CutPrefix(d.Name(), ".lock-"); ok && validDigest(suffix, 1) {
@@ -340,7 +340,7 @@ func pruneEmpty(dir string) {
 		removeEmpty(members)
 	}
 	if dir == stateDir() {
-		for _, name := range []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "runtime/bucketport", "runtime"} {
+		for _, name := range []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds", "runtime/bucketport", "runtime"} {
 			removeEmpty(filepath.Join(dir, name))
 		}
 	}

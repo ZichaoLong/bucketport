@@ -655,7 +655,7 @@ func (m *dsMount) hintPlan(c *Client, h dsHint) ([]dsPlanned, error) {
 			if file.Dir {
 				return entry, fail("prefetch requires files")
 			}
-			entry = source{root: root, file: file}
+			entry = source{root: layout.m.storage(root), file: file}
 		} else {
 			id, err := c.stat(full)
 			if err != nil {
