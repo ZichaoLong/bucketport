@@ -49,7 +49,7 @@ func readPublication(c *Client, root string, n int64) (dsManifest, error) {
 	if e = json.Unmarshal(data, &m); e != nil {
 		return m, e
 	}
-	if m.Format != datasetFormat || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
+	if (m.Format != datasetFormat && m.Format != legacyDatasetFormat) || m.Format == datasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
 		return m, fail("invalid bundle descriptor at %s", root)
 	}
 	return m, nil
@@ -173,7 +173,7 @@ func (c *Client) retireBundle(name string, o options) (any, error) {
 		roots := []string{old.storage(root)}
 		if old.Generation == "" {
 			roots = nil
-			for _, kind := range []string{"pages", "samples", "shards", "probes"} {
+			for _, kind := range []string{"pages", "samples", "shards", "probes", "summary"} {
 				roots = append(roots, path.Join(root, datasetObjects, kind))
 			}
 		}

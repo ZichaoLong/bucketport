@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bucketport"
+  short_description: "Manage OBS files and tune bundle loading"
+  default_prompt: "Use $bucketport to inspect my data layout and verify a faster read path."

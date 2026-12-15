@@ -60,10 +60,15 @@ with tempfile.TemporaryDirectory() as work:
         assert (out/"info a.txt").stat().st_mode & 0o777==0o751
         run("cp",f,"obs:"+root+"/plain.txt")
         assert run("cat",root+"/plain.txt")==text
+        before=run("bundle","index",bundle)
+        run("bundle","reindex",bundle)
+        assert before==run("bundle","index",bundle)
+        assert obj("du",bundle)["logical_files"]
         run("cp","-r",bundle,"obs:"+root+"/clone")
         assert run("cat",root+"/clone/info a.txt")==text
         run("mv","-r",root+"/clone",root+"/moved")
         assert run("cat",root+"/moved/info a.txt")==text
+        assert run("bundle","index",root+"/moved").splitlines()[1:] == before.splitlines()[1:]
         run("tar",bundle,root+"/a.tar")
         downloaded=Path(work,"a.tar")
         run("get",root+"/a.tar",downloaded)
@@ -73,7 +78,13 @@ with tempfile.TemporaryDirectory() as work:
         run("bundle","create","obs:"+root+"/a.tar","obs:"+root+"/from-tar")
         assert obj("bundle","info",root+"/from-tar")["data_version"]==v["data_version"]
         order="obs:"+root+"/order"
-        run("bundle","save-order",bundle,order,"--seed","3")
+        assert v["samples"] == 0
+        plan = Path(work,"train.jsonl")
+        with plan.open("w") as planfile:
+            print(json.dumps({"format":"bucketport-order-1","data_version":v["data_version"]}),file=planfile)
+            print(json.dumps({"id":"one","paths":["x"],"meta":{"label":42}}),file=planfile)
+        run("bundle","save-order",bundle,order,"--from","local:"+str(plan),"--seed","3")
+        assert json.loads(run("bundle","samples",bundle,"--order",order).splitlines()[1])["meta"]=={"label":42}
         run("bundle","repack",bundle,"obs:"+root+"/again","--order",order,"--shard-mib","1")
         assert obj("bundle","info",root+"/again")["data_version"]==v["data_version"]
         a="local:"+str(Path(work,"move"))

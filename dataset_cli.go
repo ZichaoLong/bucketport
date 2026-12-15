@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -31,7 +32,7 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			return nil, fail("use bundle retire ROOT --generation ID")
 		}
 		return c.retireBundle(a[1], o)
-	case "info", "verify":
+	case "info", "verify", "index", "reindex":
 		if e := need(a, 2, "bundle "+a[0]+" ROOT"); e != nil {
 			return nil, e
 		}
@@ -42,6 +43,12 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		d, e := openDataset(c, p, nil, newPageCache(32<<20))
 		if e != nil {
 			return nil, e
+		}
+		if a[0] == "index" {
+			return d.exportIndex(o)
+		}
+		if a[0] == "reindex" {
+			return d.reindex(o.b["dry-run"])
 		}
 		if a[0] == "verify" {
 			c.jobs = min(4, max(1, c.jobs))
@@ -66,7 +73,7 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		if len(a) < 2 {
 			return nil, fail("use prefetch ROOT PATH...")
 		}
-		if c.target.Profile != "system" {
+		if c.target.Profile != "system" || c.target.Host != "" {
 			return nil, fail("prefetch requires the local system mount")
 		}
 		root, e := c.path(a[1])
@@ -103,11 +110,21 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 	return nil, fail("unknown bundle action %q", a[0])
 }
 func (d *dsRead) verify(data bool) (any, error) {
+	cached, err := d.cachedMap()
+	if err != nil {
+		return nil, err
+	}
+	exportHash := sha256.New()
+	exportEncoder := json.NewEncoder(exportHash)
 	objects := map[string]dsObject{}
 	var count, dirs, size int64
+	totals := folderTotals{}
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
 	e := d.walk("", "", func(f dsFile) error {
+		if e := totals.addFile(f); e != nil {
+			return e
+		}
 		if e := enc.Encode([]any{f.Path, f.Dir, f.Bytes, f.Hash}); e != nil {
 			return e
 		}
@@ -115,6 +132,11 @@ func (d *dsRead) verify(data bool) (any, error) {
 			dirs++
 		} else {
 			count++
+			if cached != nil {
+				if err := exportRow(exportEncoder, f, uint64(count)); err != nil {
+					return err
+				}
+			}
 			size += f.Bytes
 		}
 		for _, x := range f.Extents {
@@ -133,6 +155,18 @@ func (d *dsRead) verify(data bool) (any, error) {
 	}
 	if count != d.m.Files || dirs != d.m.Dirs || size != d.m.Bytes {
 		return nil, fail("inventory count differs from descriptor")
+	}
+	if cached != nil {
+		actual := sha256.New()
+		if e = d.streamMap(cached, actual); e != nil {
+			return nil, e
+		}
+		if !bytes.Equal(exportHash.Sum(nil), actual.Sum(nil)) {
+			return nil, fail("cached file map differs from index")
+		}
+	}
+	if e = d.checkTotals(totals); e != nil {
+		return nil, e
 	}
 	if e = readSamplePages(d.client, d.m.storage(d.root), d.m.SamplePages, d.m.Samples, func(dsSample) error { return nil }); e != nil {
 		return nil, e

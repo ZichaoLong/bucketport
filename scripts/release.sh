@@ -22,7 +22,10 @@ for module in github.com/hanwen/go-fuse/v2 github.com/klauspost/compress go.etcd
     install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/${module//\//-}.txt"
 done
 
-packages=()
+BP_RELEASE_ASSETS="$scratch/extra" go test -count=1 -run '^TestExportAssets$' .
+wheel="bucketport-${release#v}-py3-none-any.whl"
+cp "$scratch/extra/wheels/$wheel" "$output/"
+packages=("$wheel")
 for platform in linux darwin windows; do
     for arch in amd64 arm64; do
         name="bucketport-$release-$platform-$arch"
@@ -35,7 +38,10 @@ for platform in linux darwin windows; do
         install -m 0644 README.md "$dir/"
         install -m 0644 docs/*.md "$dir/docs/"
         mkdir -p "$dir/python"
-        install -m 0644 python/bucketport_bundle.py "$dir/python/"
+        mkdir -p "$dir/python/bucketport" "$dir/examples"
+        install -m 0644 python/bucketport/*.py "$dir/python/bucketport/"
+        install -m 0644 examples/*.py "$dir/examples/"
+        cp -R skills "$scratch/extra/." "$dir/"
         if [[ $platform == linux ]]; then cp -R deploy "$dir/"; fi
         cp -R "$scratch/licenses" "$dir/"
         if [[ $platform == windows ]]; then

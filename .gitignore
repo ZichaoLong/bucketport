@@ -2,3 +2,6 @@
 /bin/
 *.test
 !go.mod
+
+__pycache__/
+*.pyc

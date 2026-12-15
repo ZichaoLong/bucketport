@@ -34,11 +34,11 @@ var pathsFor = map[string][]pathRole{
 	"rm": {remotePath}, "mkdir": {remotePath}, "rmdir": {remotePath}, "link": {remotePath}, "checksum": {remotePath},
 	"object stat": {remotePath}, "object checksum": {remotePath},
 	"bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
-	"bundle repack": {targetPath, targetPath}, "bundle info": {remotePath}, "bundle verify": {remotePath},
+	"bundle repack": {targetPath, targetPath}, "bundle index": {remotePath}, "bundle reindex": {remotePath}, "bundle info": {remotePath}, "bundle verify": {remotePath},
 	"bundle retire": {remotePath}, "bundle samples": {remotePath}, "bundle save-order": {remotePath, remotePath},
 	"prefetch": {remotePath},
 }
-var inputPaths = map[string]pathRole{"layout": localPath, "from": localPath, "files-from": localPath, "order": remotePath}
+var inputPaths = map[string]pathRole{"preview-index": localPath, "layout": localPath, "from": localPath, "files-from": localPath, "order": remotePath}
 
 func location(s string) (string, string) {
 	for _, key := range []string{"local", "obs"} {

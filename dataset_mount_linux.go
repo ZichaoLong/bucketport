@@ -720,7 +720,7 @@ func (m *dsMount) hintPlan(c *Client, h dsHint) ([]dsPlanned, error) {
 			return nil, err
 		}
 	}
-	return mergeReadPlan(plan, m.cache.mergeGap()), nil
+	return planHints(plan, m.cache.mergeGap(), m.cache.Budget), nil
 }
 func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned) error {
 	var wg sync.WaitGroup

@@ -9,20 +9,16 @@ import (
 	"os"
 	"path"
 	"strings"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 type dsSample struct {
-	Shard  int      `json:"shard,omitempty"`
-	ID     string   `json:"id"`
-	Paths  []string `json:"paths,omitempty"`
-	Scene  string   `json:"scene,omitempty"`
-	Frames []int64  `json:"frame_ids,omitempty"`
+	ID    string          `json:"id"`
+	Paths []string        `json:"paths"`
+	Meta  json.RawMessage `json:"meta,omitempty"`
 }
 
 func (s dsSample) validate() error {
-	if !safeRelative(s.ID) || len(s.ID) > 4096 || len(s.Paths) > 8192 || len(s.Frames) > 8192 || len(s.Scene) > 4096 || badChars(s.Scene) {
+	if !safeRelative(s.ID) || len(s.ID) > 4096 || len(s.Paths) == 0 || len(s.Paths) > 8192 || len(s.Meta) > 1<<20 {
 		return fail("invalid sample")
 	}
 	for _, p := range s.Paths {
@@ -90,41 +86,41 @@ func (w *dsSampleWriter) add(s dsSample) error {
 }
 func (b *dsBuild) makeSamples(m *dsManifest) error {
 	w := dsSampleWriter{c: b.c, root: b.root}
-	e := scanBolt(b.db, dsSort, func(order, key []byte) error {
-		var sample dsSample
-		e := b.db.View(func(tx *bolt.Tx) error {
-			var in dsInput
-			if e := json.Unmarshal(tx.Bucket(dsInputs).Get(key), &in); e != nil {
-				return e
-			}
-			id := in.File.Sample
-			if !bytes.Equal(tx.Bucket(dsSampleKeys).Get([]byte(id)), order) {
-				return nil
-			}
-			sample.ID = id
-			var data struct{ Spans []buildSpan }
-			if e := json.Unmarshal(tx.Bucket(dsResults).Get(key), &data); e != nil {
-				return e
-			}
-			if len(data.Spans) > 0 {
-				sample.Shard = data.Spans[0].N + 1
-			}
-			prefix := []byte(id + "\x00")
-			cur := tx.Bucket(dsSamplePaths).Cursor()
-			for k, _ := cur.Seek(prefix); bytes.HasPrefix(k, prefix); k, _ = cur.Next() {
-				sample.Paths = append(sample.Paths, string(k[len(prefix):]))
-				if len(sample.Paths) > 8192 {
-					return fail("sample %q has more than 8192 members; choose a finer sample rule", id)
-				}
-			}
+	var row dsSample
+	var last string
+	flush := func() error {
+		if len(row.Paths) == 0 {
 			return nil
-		})
-		if e != nil || sample.ID == "" {
-			return e
 		}
-		return w.add(sample)
+		return w.add(row)
+	}
+	e := scanBolt(b.db, dsSort, func(key, k []byte) error {
+		seq, _, _ := bytes.Cut(key, []byte{0})
+		if seq[0] == 'Z' {
+			return nil
+		}
+		if last != string(seq) {
+			if e := flush(); e != nil {
+				return e
+			}
+			last = string(seq)
+			state, e := b.groupInfo(seq)
+			if e != nil {
+				return e
+			}
+			row = dsSample{ID: state.Label}
+		}
+		parent, name, _ := bytes.Cut(k, []byte{0})
+		row.Paths = append(row.Paths, path.Join(string(parent), string(name)))
+		if len(row.Paths) > 8192 {
+			return fail("sample has more than 8192 paths")
+		}
+		return nil
 	})
 	if e != nil {
+		return e
+	}
+	if e = flush(); e != nil {
 		return e
 	}
 	if e = w.flush(); e != nil {
@@ -134,12 +130,19 @@ func (b *dsBuild) makeSamples(m *dsManifest) error {
 	m.SamplePages = w.pages
 	return nil
 }
-func readSampleLines(r io.Reader, visit func(dsSample) error) error {
+func readSampleLines(r io.Reader, strict bool, visit func(dsSample) error) error {
 	sc := scanner(r)
 	for sc.Scan() {
 		var s dsSample
-		if e := json.Unmarshal(sc.Bytes(), &s); e != nil {
+		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		if strict {
+			dec.DisallowUnknownFields()
+		}
+		if e := dec.Decode(&s); e != nil {
 			return e
+		}
+		if dec.Decode(new(any)) != io.EOF {
+			return fail("one sample per line required")
 		}
 		if e := s.validate(); e != nil {
 			return e
@@ -160,7 +163,7 @@ func readSamplePages(c *Client, root string, pages []dsObject, count int64, visi
 		if e != nil {
 			return e
 		}
-		if e = readSampleLines(bytes.NewReader(data), func(s dsSample) error { n++; return visit(s) }); e != nil {
+		if e = readSampleLines(bytes.NewReader(data), false, func(s dsSample) error { n++; return visit(s) }); e != nil {
 			return e
 		}
 	}
@@ -199,7 +202,7 @@ func loadDatasetOrder(c *Client, file string, visit func(int, dsSample) error) (
 	return o.Version, e
 }
 func datasetReport(root string, m dsManifest) map[string]any {
-	return map[string]any{"type": "bundle", "generation": m.id(), "revision": m.Revision, "path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
+	return map[string]any{"storage_format": m.Format, "type": "bundle", "generation": m.id(), "revision": m.Revision, "path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
 }
 func (c *Client) datasetSamples(src string, dest string, o options) (any, error) {
 	root, e := c.path(src)
@@ -222,6 +225,9 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		}
 	}
 	if dest == "" {
+		if source.Count == 0 {
+			return nil, fail("此 bundle 没有采样清单。可按路径直接读取，或用 bundle save-order --from 创建清单")
+		}
 		enc := json.NewEncoder(os.Stdout)
 		if e = enc.Encode(map[string]string{"format": orderFormat, "data_version": d.m.Version}); e != nil {
 			return nil, e
@@ -258,7 +264,7 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		if json.Unmarshal(header, &h) != nil || h.Format != orderFormat || h.Version != d.m.Version {
 			return fail("order header needs this bundle version")
 		}
-		return readSampleLines(input, func(s dsSample) error {
+		return readSampleLines(input, true, func(s dsSample) error {
 			for _, p := range s.Paths {
 				f, e := d.lookup(p)
 				if e != nil {
@@ -282,13 +288,16 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 	if e = w.flush(); e != nil {
 		return nil, e
 	}
+	if w.count == 0 {
+		return nil, fail("没有采样清单。请用 --from 提供 id 和 paths，或在制作时显式启用 --samples")
+	}
 	result := dsOrder{orderFormat, root, d.m.Version, w.count, w.pages}
 	body, e := json.Marshal(result)
 	if e != nil {
 		return nil, e
 	}
 	_, e = c.dsPut(path.Join(target, orderMarker), body)
-	return map[string]any{"path": target, "source": root, "data_version": d.m.Version, "samples": w.count}, e
+	return map[string]any{"path": target, "source": root, "data_version": d.m.Version, "samples": w.count, "order_sha256": dsHash(body)}, e
 }
 
 type streamedOutput struct{}

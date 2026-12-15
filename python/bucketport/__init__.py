@@ -34,7 +34,7 @@ def prefetch(root, relative_paths=(), *, ranges=(), wait=False):
     target = _virtual(root)
     if target is None:
         return 0
-    paths = list(map(os.fspath, relative_paths))
+    paths = list(dict.fromkeys(Path(p).as_posix() for p in relative_paths))
     byte_ranges = []
     for path, offset, length in ranges:
         if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
@@ -45,6 +45,7 @@ def prefetch(root, relative_paths=(), *, ranges=(), wait=False):
     address = os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
     message = json.dumps(dict(root=target, paths=paths, ranges=byte_ranges, wait=wait)).encode()
     with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(None if wait else 10)
         conn.connect(address)
         conn.sendall(message + b"\n")
         with conn.makefile("rb") as stream:
@@ -105,9 +106,19 @@ def samples(root, *, manifest=None, order=None, seed=0, epoch=0, window=1, data_
 
 @contextlib.contextmanager
 def record_order(filename, data_version):
-    """Write observed sample dicts, including actual scene, frame_ids and relative paths."""
+    """Write observed sample dicts, including id, relative paths and optional meta."""
     with open(filename, "x", encoding="utf-8") as out:
         def write(row):
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
         write({"format": FORMAT, "data_version": data_version})
         yield write
+
+
+def trace(filename, data_version):
+    """Return a context manager for writing actual selections with optional meta."""
+    return record_order(filename, data_version)
+
+
+from .training import analyze, cache_stats, lookahead, shard_batches
+
+__version__ = "2.0.0"

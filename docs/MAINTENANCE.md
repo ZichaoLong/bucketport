@@ -12,7 +12,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 | 并发、文件传输和云内复制 | `command.go`、`limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`tree.go` | 本机系统入口使用站点数据名额，个人和 SSH 入口使用客户机并发。站点另行调度控制请求。递归传输按文件并发，单个大文件顺序分段。跨入口复制还要核对物理位置和云身份 |
 | OBS 目录容量 | `du.go`、`cloud.go`、`session.go` | 服务端逐页统计，客户机合并并排序。检查对象与标记的大小、虚拟根的权限、分组和控制消息内容。用 `go test -run DirectoryUsage ./...` 运行专项用例 |
 | OBS 目录打包和浏览器链接 | `pack.go`、`pack_tar.go`、`cloud.go`、`session.go` | 私有分页清单固定输入，分段回执与 OBS 列表核对后跳过正文。合并确认用对象上的任务 ID。浏览器签名独立于普通传输票据。对应测试见 `pack_test.go`、`pack_live_test.go` 和 `link_test.go` |
-| 训练数据布局、挂载和采样 | `dataset_build.go`、`dataset_index.go`、`dataset_mount_linux.go`、`dataset_cache.go`、`dataset_order.go`、`dataset_shuffle.go`、`python/bucketport_bundle.py` | 核对逻辑版本与布局摘要、只读挂载和预取的 UID 授权、全局排序临时空间，以及本地盘、NFS 与挂载回放的一致性。[训练数据集](TRAINING.md) |
+| 训练数据布局、挂载和采样 | `dataset_build.go`、`dataset_index.go`、`dataset_mount_linux.go`、`dataset_cache.go`、`dataset_order.go`、`dataset_shuffle.go`、`bundle_layout.go`、`bundle_map.go`、`bundle_stats.go`、`python/bucketport/` | 核对逻辑版本与布局摘要、只读挂载和预取的 UID 授权、全局排序临时空间，以及本地盘、NFS 与挂载回放的一致性。[训练数据集](TRAINING.md) |
 | bundle 与恢复 | `bundle_versions.go`、`bundle_copy.go`、`bundle_restore.go`、`bundle_bulk.go`、`member.go`、`quota_linux.go` | 检查发布冲突、清理、恢复预演、整份和局部恢复 |
 
 程序版本和控制协议号在 `config.go`，bundle 的格式和发布顺序见 `dataset_index.go` 和 `bundle_versions.go`。首次连接系统站点会持久化 UID、登录名和随机前缀的绑定。空家目录可立即浏览，首个对象写入时才在 OBS 中出现实际键。重建站点时，同一区域、桶和前缀还需配合原绑定才能找回原目录。[成员备份与恢复](ADMIN.md#保存账户绑定)
@@ -33,10 +33,10 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 ## 验证与发行
 
-1. 在 Linux 源码目录运行 `go test -race -count=1 ./...`、`go vet ./...`、`go mod verify`。可用 `go test -cover -count=1 ./...` 查看当前平台的语句覆盖率。v0.3.1 本次 Linux AMD64 验证运行了 24 个顶层测试，覆盖率为 38.7%。另用隔离安装验证了升级、卸载保留配置、重装、清除和外部 CSV 保留。
+1. 在 Linux 源码目录运行 `PYTHONPATH=python python3 tests/test_python.py`、 `go test -race -count=1 ./...`、`go vet ./...`、`go mod verify`。可用 `go test -cover -count=1 ./...` 查看当前平台的语句覆盖率。v0.3.1 本次 Linux AMD64 验证运行了 24 个顶层测试，覆盖率为 38.7%。另用隔离安装验证了升级、卸载保留配置、重装、清除和外部 CSV 保留。
 2. 构建后在 Unix 运行 `python3 tests/terminal.py /path/to/bucketport` 检查真实终端输入、Tab、退出和管道 JSON。原生 CI 在 Linux、macOS、Windows 的 AMD64、ARM64 上运行源码测试和 vet。发布工作流还会下载对应平台的发行包，核对清单和版本，再用包内二进制验证终端及个人安装。[原生工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml)
-3. 需要真实 OBS 回归时，在有授权的测试前缀运行 `python3 tests/bundle_live.py ./bin/bucketport PROFILE`、`tests/managed_live.py`、`tests/publication_live.py` 或 `tests/live_transfer.py`。这些测试会写入和清理对象。核对数据直传、断点、权限和配额的用例及历次实测平台，见[验收记录](ACCEPTANCE.md)。
+3. 需要真实 OBS 回归时，在有授权的测试前缀运行 `python3 tests/bundle_live.py ./bin/bucketport PROFILE`、`PYTHONPATH=python python3 tests/layout_live.py ./bin/bucketport PROFILE`、`tests/managed_live.py`、`tests/publication_live.py` 或 `tests/live_transfer.py`。这些测试会写入和清理对象。核对数据直传、断点、权限和配额的用例及历次实测平台，见[验收记录](ACCEPTANCE.md)。
 4. 发布新版本时同步程序版本、README 下载示例和固定版本链接，记录协议或 bundle 格式的变化。在对应提交上用 Linux、Go 1.26 或更新工具链及 GNU tar、gzip、zip 运行 `./scripts/release.sh`。产物位于 `dist/v<版本>/`。在产物目录运行 `sha256sum -c SHA256SUMS`，核对六个包名、包内版本和文档。
-5. 把这次构建的六个包和同一份 `SHA256SUMS` 附在对应标签的 GitHub Release。打包脚本生成本地文件，发布事件随后触发原生包验收。维护已有站点时，使用已校验的包并保留原包，原位安装、重启和验证步骤见[管理员指南](ADMIN.md#原位升级)。
+5. 把这次构建的六个包、可选 Python wheel 和同一份 `SHA256SUMS` 附在对应标签的 GitHub Release。打包脚本生成本地文件，发布事件随后触发原生包验收。维护已有站点时，使用已校验的包并保留原包，原位安装、重启和验证步骤见[管理员指南](ADMIN.md#原位升级)。
 
 本次用 Go 1.27.4 在独立目录从 `v0.3.1` 标签重建，六个包的 SHA-256 与 GitHub 发布清单逐一相同。README 和 `docs/*.md` 随包分发，复核历史产物时应取当时标签上的文档。[v0.3.1 发行包验收](https://github.com/ZichaoLong/bucketport/actions/runs/48567364404)

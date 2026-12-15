@@ -13,70 +13,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
 	bolt "go.etcd.io/bbolt"
 )
-
-type dsRule struct {
-	Match  string `json:"match"`
-	Group  string `json:"group"`
-	Sample string `json:"sample,omitempty"`
-	re     *regexp.Regexp
-}
-type dsLayout struct {
-	Rules []dsRule `json:"rules"`
-}
-
-func readLayout(file string) (dsLayout, error) {
-	var l dsLayout
-	if file == "" {
-		return l, nil
-	}
-	b, e := os.ReadFile(file)
-	if e != nil {
-		return l, e
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if e = dec.Decode(&l); e != nil {
-		return l, e
-	}
-	for i := range l.Rules {
-		r := &l.Rules[i]
-		if r.Match == "" || r.Group == "" {
-			return l, fail("layout rule requires match and group")
-		}
-		r.re, e = regexp.Compile(r.Match)
-		if e != nil {
-			return l, e
-		}
-	}
-	return l, nil
-}
-func (l dsLayout) group(name, defaultSample string) (string, string, error) {
-	if defaultSample == "" {
-		defaultSample = name
-	}
-	for _, r := range l.Rules {
-		m := r.re.FindStringSubmatchIndex(name)
-		if m == nil {
-			continue
-		}
-		g := string(r.re.ExpandString(nil, r.Group, name, m))
-		s := defaultSample
-		if r.Sample != "" {
-			s = string(r.re.ExpandString(nil, r.Sample, name, m))
-		}
-		if !safeRelative(g) || !safeRelative(s) {
-			return "", "", fail("invalid layout expansion for %q", name)
-		}
-		return g, s, nil
-	}
-	return name, defaultSample, nil
-}
 
 type buildSpan struct {
 	N        int
@@ -193,10 +135,13 @@ var dsInputs = []byte("files")
 var dsSort = []byte("order")
 var dsResults = []byte("results")
 var dsRanks = []byte("ranks")
-var dsSampleKeys = []byte("sample-ranks")
-var dsSamplePaths = []byte("sample-paths")
 
 type dsBuild struct {
+	simulatedSizes     []int64
+	explicit           int64
+	roster             []byte
+	report             layoutReport
+	samples            bool
 	c                  *Client
 	db                 *bolt.DB
 	layout             dsLayout
@@ -216,7 +161,7 @@ func (b *dsBuild) start() error {
 		return e
 	}
 	b.tx = tx
-	for _, key := range [][]byte{dsInputs, dsSort, dsResults, dsRanks, dsSampleKeys, dsSamplePaths} {
+	for _, key := range [][]byte{dsInputs, dsSort, dsResults, dsRanks, layoutKeys, groupSizes} {
 		if _, e = tx.CreateBucketIfNotExists(key); e != nil {
 			return e
 		}
@@ -256,35 +201,6 @@ func (b *dsBuild) insert(in dsInput, implicit bool) error {
 		return fail("duplicate or conflicting entry %q", f.Path)
 	}
 	if !f.Dir {
-		group, sample, e := b.layout.group(f.Path, f.Sample)
-		if e != nil {
-			return e
-		}
-		f.Sample = sample
-		ranks := b.tx.Bucket(dsRanks)
-		rank := ranks.Get([]byte("path:" + f.Path))
-		if rank == nil {
-			rank = ranks.Get([]byte("sample:" + sample))
-		}
-		if rank != nil {
-			group = "0" + string(rank) + "\x00" + group
-		} else {
-			group = "1" + group
-		}
-		seq := group + "\x00" + f.Path
-		samples := b.tx.Bucket(dsSampleKeys)
-		old := samples.Get([]byte(sample))
-		if old == nil || bytes.Compare([]byte(seq), old) < 0 {
-			if e = samples.Put([]byte(sample), []byte(seq)); e != nil {
-				return e
-			}
-		}
-		if e = b.tx.Bucket(dsSamplePaths).Put([]byte(sample+"\x00"+f.Path), []byte{1}); e != nil {
-			return e
-		}
-		if e = b.tx.Bucket(dsSort).Put([]byte(group+"\x00"+f.Path), key); e != nil {
-			return e
-		}
 		b.files++
 		b.bytes += f.Bytes
 	} else {
@@ -471,7 +387,21 @@ func (b *dsBuild) makeData() error {
 		pending = pending[:0]
 		return e
 	}
-	e := scanBolt(b.db, dsSort, func(_, key []byte) error {
+	last := ""
+	e := scanBolt(b.db, dsSort, func(seq, key []byte) error {
+		group, _, _ := bytes.Cut(seq, []byte{0})
+		if string(group) != last {
+			last = string(group)
+			g, err := b.groupInfo(group)
+			if err != nil {
+				return err
+			}
+			if g.Size <= int64(b.packed.target) && int64(len(b.packed.data))+g.Size > int64(b.packed.target) {
+				if err = b.packed.flush(); err != nil {
+					return err
+				}
+			}
+		}
 		var in dsInput
 		e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(key), &in) })
 		if e != nil {
@@ -540,33 +470,9 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 	m := dsManifest{Format: datasetFormat, Files: b.files, Dirs: b.dirs, Bytes: b.bytes, Shards: len(b.packed.objects), ShardMiB: shardMiB}
 	h := sha256.New()
 	signature := json.NewEncoder(h)
-	rows := []dsFile{}
-	var edges []dsEdge
-	pageBytes := 0
-	page := func(v dsPage) (dsObject, error) {
-		data, e := json.Marshal(v)
-		if e != nil {
-			return dsObject{}, e
-		}
-		if len(data) > datasetPageMax {
-			return dsObject{}, fail("bundle index record exceeds page capacity")
-		}
-		return b.c.dsPutBlob(b.root, "pages", data)
-	}
-	flush := func() error {
-		o, e := page(dsPage{Rows: rows})
-		if e != nil {
-			return e
-		}
-		first := "\x00"
-		if len(rows) > 0 {
-			first = dsKey(rows[0].Path)
-		}
-		edges = append(edges, dsEdge{first, o})
-		rows = nil
-		pageBytes = 0
-		return nil
-	}
+	stats := folderTotals{}
+	var num uint64
+	tree := pageBuilder{client: b.c, root: b.root}
 	e := scanBolt(b.db, dsInputs, func(key, val []byte) error {
 		var in dsInput
 		if e := json.Unmarshal(val, &in); e != nil {
@@ -594,42 +500,43 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 		if e := signature.Encode([]any{f.Path, f.Dir, f.Bytes, f.Hash}); e != nil {
 			return e
 		}
-		estimate := len(f.Path) + len(f.Sample) + len(f.Extents)*256 + 180
-		if len(rows) >= datasetPageRows || len(rows) > 0 && pageBytes+estimate > 1<<20 {
-			if e := flush(); e != nil {
-				return e
-			}
+		if !f.Dir {
+			num++
+			f.Number = num
+			f.Sample = ""
 		}
-		rows = append(rows, f)
-		pageBytes += estimate
-		return nil
+		if e := stats.addFile(f); e != nil {
+			return e
+		}
+		return tree.add(f)
 	})
 	if e != nil {
 		return m, e
 	}
-	if len(rows) > 0 || len(edges) == 0 {
-		if e := flush(); e != nil {
-			return m, e
-		}
+	m.Root, e = tree.finish()
+	if e != nil {
+		return m, e
 	}
-	for len(edges) > 1 {
-		var next []dsEdge
-		for start := 0; start < len(edges); start += datasetBranch {
-			children := edges[start:min(start+datasetBranch, len(edges))]
-			obj, e := page(dsPage{Children: children})
-			if e != nil {
-				return m, e
-			}
-			next = append(next, dsEdge{children[0].First, obj})
-		}
-		edges = next
+	m.Statistics, e = stats.store(b.c, b.root)
+	if e != nil {
+		return m, e
 	}
-	m.Root = edges[0].Object
 	m.Version = hex.EncodeToString(h.Sum(nil))
-	e = b.makeSamples(&m)
+	if b.samples {
+		e = b.makeSamples(&m)
+	}
 	return m, e
 }
 func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, error) {
+	if o.v["preview-index"] != "" && !o.b["dry-run"] {
+		return nil, fail("--preview-index requires --dry-run")
+	}
+	if o.v["layout"] != "" && o.v["order"] != "" {
+		return nil, fail("choose --order or --layout")
+	}
+	if o.b["samples"] && o.v["layout"] == "" {
+		return nil, fail("--samples requires --layout")
+	}
 	root, e := c.path(dest)
 	if e != nil {
 		return nil, e
@@ -726,7 +633,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	defer db.Close()
-	b := dsBuild{c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
+	b := dsBuild{samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
 	defer func() {
 		b.packed.drain()
 		if b.staging != nil {
@@ -856,13 +763,24 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e = b.commit(); e != nil {
 		return nil, e
 	}
+	if o.v["layout"] != "" && o.v["order"] != "" {
+		return nil, fail("choose --order or --layout")
+	}
+	if e = b.arrange(); e != nil {
+		return nil, e
+	}
 	if dry {
+		if file := o.v["preview-index"]; file != "" {
+			if e = b.exportPreview(file); e != nil {
+				return nil, e
+			}
+		}
 		temp := int64(0)
 		stats := db.Stats()
 		if !repack && b.local == nil {
 			temp = b.bytes
 		}
-		return map[string]any{"files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
+		return map[string]any{"layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
 	}
 	probe := hexID()
 	if e = c.probeCreateOnly(path.Join(storage, datasetObjects, "probes", probe), probe); e != nil {

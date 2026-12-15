@@ -102,7 +102,9 @@ sudo /usr/local/bin/bucketport service restart --system
 
 v0.4.0 安装器在替换程序、unit 或补全前，会将已安装与拟安装的哈希一起写入安装收据。中断后，用同一个发行包重试，安装器会核对磁盘上的文件并完成安装。遇到第三种哈希会保留文件并报出路径。升级前若 v0.3.1 本身已经处在收据失配状态，需要先用原收据和可信旧包核对、恢复对应文件。
 
-v1 升级前用原工具完成或取消旧格式的在途任务，旧分片归档用原工具恢复后再创建 bundle。已有带内容摘要的训练布局可就地读取，先做 `bundle verify`。升级控制端、挂载、客户机和随包 Python 辅助模块，更新引用为 `bucketport_bundle`。切换前确认挂载无读者，切换后检查使用独立挂载命名空间的进程。回退时仅恢复原程序、配置、辅助模块和 unit，保留数据与 UID 绑定。旧程序不能识别新发布的代，不要让旧客户端写入新布局。
+v2 升级前用原工具完成或取消在途任务。已有 bundle 可先 `bundle verify` 再按需[补目录统计](BUNDLE.md)。升级控制端、挂载、客户机和随包 Python 辅助包，导入改为 `from bucketport import prefetch`。v2 安装收据也管理手册、Python、wheel、示例、Skill 和系统挂载 unit。默认个人资源目录为 ~/.local/share/bucketport，遵循 XDG_DATA_HOME。系统资源目录为 /usr/local/share/bucketport。执行 `bucketport help python` 查实际位置。自行用 pip 安装的包在各 Python 环境内单独更新或卸载。
+
+切换前确认挂载无读者，切换后检查使用独立挂载命名空间的进程。回退时仅恢复原程序、配置、辅助模块和 unit，保留数据与 UID 绑定。旧程序不能识别新发布的代，不要让旧客户端写入新布局。
 
 ### 移除安装
 
@@ -158,10 +160,10 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 
 ## 站点只读挂载
 
-安装 Linux 系统版并启动 bucketport.service 后，可使用发行包的 deploy/bucketport-mount.service。将该文件安装到 /etc/systemd/system/，执行 systemctl daemon-reload 和 systemctl enable --now bucketport-mount。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
+安装 Linux 系统版时自动安装 bucketport-mount.service，不会主动启用挂载。启动 bucketport.service 后，按需执行 `sudo systemctl enable --now bucketport-mount`。用 systemctl edit 保存站点定制，避免直接修改收据管理的文件。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
 
 Linux 站点可在 /etc/bucketport/client.json 指定 `"bundle_scratch":"/tmp"`，与已有 checkpoint_root 共存。设置环境变量 BUCKETPORT_BUNDLE_TMPDIR 可覆盖这一选择。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
 
 挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
 
-卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再移除该 unit 和专用 drop-in、daemon-reload。可独立保留控制服务，或用原版二进制 install --system 回退程序并重启控制服务。回退前后的 OBS 数据均保留。
+卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再由 uninstall --system 移除受管 unit 和配套资源，专用 drop-in 由管理员自行保管。只停用挂载时可保留控制服务。回退需恢复配套的二进制、收据、资源和 unit 后重启服务，避免使用不匹配的安装收据。回退前后的 OBS 数据均保留。

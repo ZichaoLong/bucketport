@@ -1,80 +1,60 @@
-# 训练数据集
+# 从原来的训练代码开始
 
-共享站点将 OBS 挂载成 Linux 只读目录。可以在自己的 OBS 空间制作数据集。站点管理员可向 /public 发布，成员可读取公共目录和自己的目录。Linux 挂载也使用这个身份边界，读取、映射和预取都无需在用户目录落盘。
-
-## 先选训练路径
-
-每个数据版本的说明建议先写推荐训练路径、文件格式和可用的读取器，再列整套取回方式。已有布局可以在本机运行 `bucketport bundle info 站点路径` 查看 Linux 训练目录、可读取文件数和底层数据分片数。
-
-| 数据格式 | 用户按什么路径训练 |
-| --- | --- |
-| 普通 Parquet 或 WebDataset tar | 将文件路径传给 PyArrow、Hugging Face 或 WebDataset 等对应的读取器。挂载直接呈现原文件。 |
-| 许多图像、深度和标注小文件 | 制作者可用 `bundle create` 将同帧文件放到相邻位置。训练代码继续按原目录和文件名打开它们。 |
-| 整套下载包 | 下载说明给出压缩包和校验方法。需要本地展开目录的读者按说明解包。 |
-
-发布者先确定读取器会打开哪些文件，再决定是否制作 Bucketport 分片布局。分片影响相邻读取的成本，采样顺序由训练代码决定。语料可让现有读取器顺读多个分片，在已组成的文档之间打乱顺序。多帧视觉可把已选中的帧文件一起预取，保留原来的视角组合。
-
-分片不限制读取顺序。预取可以合并邻近区间，仍需为远处分散的范围分别发起请求。只有读取占比高时，整片读取才能减少请求并控制额外流量。现有按文件读取的 loader 可直接使用挂载路径。按片训练时，可按采样清单中的 shard 分组，先打乱组序再在组内打乱。一个文件可能跨片，一个样本也可能引用多片，shard 仅提示局部性。训练程序自行权衡随机性、样本重复和吞吐。
-
-## 读取的三个层次
-
-| 用法 | 随训练代码携带 | 何时适合 |
+| 目标 | 改哪里 | 会改变样本顺序吗 |
 | --- | --- | --- |
-| 换数据根目录 | 普通文件路径 | 直接运行原有 loader，可随机打开文件和只读 mmap |
-| 提前预取 | 可选的相对路径提示 | loader 已确定下一批文件，希望合并相邻范围并提前下载 |
-| 选择采样清单 | 样本记录，或布局加 seed、epoch、window | 希望提高片内利用率，或复现多帧抽样 |
+| 直接读 | 把数据根目录换成站点挂载路径 | 沿用原采样器 |
+| 提前准备 | 已确定的批次交给 `lookahead` | 输出顺序保持，采样决策会提前 |
+| 减少分散请求 | 发布时将一起读的文件排在一起 | 仅改变文件存放位置 |
+| 尽量连续读 | 允许在几片数据内打乱，再切换下一组 | 会，需检查分布 |
 
-第一层直接将根指向 `/mnt/bucketport/public/…` 或 `/mnt/bucketport/home/登录名/…`。也可运行 `bucketport ls training/v1/scene`、`bucketport get training/v1/scene/01.jpg ./01.jpg`。普通 OBS 对象也可从挂载点打开。
+## 先改根目录
 
-选用 Python 辅助函数时，将发行包的 `python/` 放到 PYTHONPATH。以下代码在本地盘、NFS 和 Bucketport 上使用同一份相对路径。预取默认在站点登记后立即返回。普通文件系统直接返回 0。预取队列已满或服务不可用时，Python 接口会抛出 OSError。只把预取作为优化的程序可捕获该错误，继续按路径读取。
+在 Linux 站点用 `bucketport bundle info obs:images` 查看挂载位置。程序继续用原来的 open、图片库或框架读取。共享目录只读，日志和检查点写在其他位置。普通 OBS 文件同样可读。客户机通过 SSH 使用 CLI 时，挂载路径属于站点。
 
-```python
-from pathlib import Path
-from bucketport_bundle import prefetch, samples
+- 图片、深度图及标注已经以文件形式存在时，bundle 保留原目录结构。由任务代码选择样本、视角、配对和训练集划分。
+- Parquet 直接按普通对象存放，用 PyArrow 等选择列、行组与批量大小。已有 WebDataset tar 可继续使用其读取器和打乱策略。语料分片可按文件打乱，再在有限窗口内打乱记录。结构化语料的制作与编码交给数据工具。
+- 仅需保存或恢复大量小文件时，到[文件操作](BUNDLE.md)即可。后续步骤按需选择。
 
-root = Path(data_root)
-for sample in samples(root, manifest="epoch.jsonl", seed=7, epoch=2, window=32):
-    paths = sample["paths"]
-    prefetch(root, paths)
-    consume([root / p for p in paths])
-```
+## 不改变选样，先试预取
 
-可将预取放在消费当前批次之前的流水线中。对跨度大的稀疏请求，服务会拆分范围。实际吞吐取决于热点是否放得下、片内有效字节比例和解码时间。普通路径访问可采用自己的抽样策略。
-
-普通 OBS 大文件支持按打开的文件自适应预读。连续读取会逐渐扩大窗口，跳到远处时恢复按需读取。知道下一组列块或行组位置的程序可额外提示字节范围，三元组依次为相对路径、从零开始的偏移和长度。预取和实际读取共享站点缓存及传输名额。
+执行 `bucketport help python`，复制显示的环境设置，或在自己的环境安装随包 wheel。只用命令行可执行 `bucketport help prefetch`。
 
 ```python
-prefetch(root, ranges=[("train/part-01.parquet", offset, length)])
+from bucketport import lookahead
+
+def paths_for(ids):
+    return [f"images/{i}.jpg" for i in ids]
+
+for ids in lookahead(batches, root, paths_for, ahead=3):
+    train(load(ids))
 ```
 
-手动预热一组文件可运行 `bucketport prefetch 站点目录 --files-from paths.txt --wait`。清单为 UTF-8，每行一个相对该目录的文件路径。一次可提示最多 4,096 项，字节量受站点缓存预算约束。
+这里的 batches 已经选好了样本。paths_for 返回相对于 root 的文件名，应包含标注等实际输入。在本地盘或 NFS，包装器直接传递原批次。在挂载上比较提前 0、1、3、8 批。窗口越大，抢带宽和提前淘汰的风险越高。
 
-## 制作布局与采样清单
+如果一个样本要读多处小文件，可独立改用[布局模板](LAYOUT.md)。先用真实批次预演，比较每批涉及的片数、预计 GET 和多下载的字节。布局与预取可叠加，均不要求改采样算法。
 
-```sh
-bucketport bundle create local:./images obs:training/v1 --layout local:./layout.json --dry-run
-bucketport bundle create local:./images obs:training/v1 --layout local:./layout.json
-bucketport bundle info training/v1
-bucketport bundle save-order training/v1 orders/seed-7 --seed 7
-bucketport bundle samples training/v1 > epoch.jsonl
-bucketport bundle save-order training/v1 orders/experiment --from local:./epoch.jsonl
-bucketport bundle samples training/v1 --order orders/experiment > replay.jsonl
-bucketport bundle repack obs:training/v1 obs:training/v2 --order obs:orders/experiment --dry-run
-bucketport bundle verify training/v1
+## 接受顺序变化，再试按片采样
+
+```python
+from bucketport import shard_batches
+from torch.utils.data import DataLoader
+
+batches = shard_batches(dataset, root, shards=4, batch_size=32, seed=7)
+loader = DataLoader(dataset, batch_sampler=batches, num_workers=4)
+for epoch in range(epochs):
+    batches.set_epoch(epoch)
+    for batch in loader:
+        train(batch)
 ```
 
-布局指定哪些文件放在一起，以及哪些文件组成一个默认样本。按顺序采用首个匹配的正则规则。group 决定物理排序，sample 给出样本标识，未匹配文件使用自己的相对路径。例如以下规则把场景内同帧的颜色、深度和位姿放在一起。
+dataset 提供 `paths_for(i)` 返回选好的样本路径。每轮打乱分片次序，每次取四片对应的样本混排，同时提示预取。常一起用的数据能合并请求。实际按需下载，跨片和共享文件仍可读取。稀疏访问时不会因设置了四片就总下载四整片。
 
-```json
-{"rules":[{"match":"^([^/]+)/(color|depth|pose)/([^/.]+)\\.[^/]+$","group":"${1}/${3}","sample":"${1}/${3}"}]}
-```
+每片若集中同类标签、同一场景或同一时间段，短时间内看到的数据会更相似。请检查每批、每个 rank 和整轮分布。分布敏感的任务优先保留原采样器。同步训练需选尾批策略，见[接口与恢复](PYTHON.md)。
 
-物理布局决定哪些文件相邻。采样清单决定读取顺序，用户也可以按任意顺序打开文件。全局随机访问分散在很多分片时，冷读仍可能受 OBS 请求延迟限制。
+## 查例子或交给 AI
 
-保存清单只写元数据，绑定源内容版本。加 --seed 7 会对整个样本流做可复现的随机排列，在索引暂存目录临时排序样本描述。相同输入和种子可复现同一排列，重复样本仍逐条保留。公开数据的读者可以把清单或新布局发布到自己的目录。原始清单记录 id、paths，非空样本可见首个分片号 shard（从 1 起）。自定义 loader 可以通过 `record_order(filename, data_version)` 写入实际采用的 id、scene、frame_ids 和 paths。使用 window=1 会逐条回放，window 大于 1 时在连续窗口内按 seed 和 epoch 重排。对本地盘或 NFS，携带同一份 JSONL。对挂载也可省略 manifest，或传入远端 order。应用负责按记录中的实际帧号解码。
+`bucketport help python` 显示示例和 Skill 路径。[快速示例](../examples/quick.py)只需 Python 标准库。[加载器适配](../examples/loaders.py)包含 PyTorch、迭代流、多视角、分布式、Parquet 和 WebDataset。[完整小测试](../examples/torch_demo.py)用 CPU 验证多进程加载和续跑。
 
-repack 将清单中优先出现的成员排到前面，保留其余所有文件，写出完整的新布局。去掉 --dry-run 执行。改采样顺序通常只需 save-order。内容版本涵盖每个文件的路径、长度、摘要与目录，物理索引摘要单独记录。
+让 AI 读取[随包说明](../skills/bucketport/SKILL.md)和你的实际采样代码。可以提出这样的要求。
 
-## 构建与运维
-
-从目录、tar 或 tar.zst 创建，暂存开销、回读校验、旧代与失败构建的清理见 [bundle 操作](BUNDLE.md)。挂载安装、内存范围和回退见 [管理员手册](ADMIN.md)。
+> 先固定同一批已选样本，检查标签、训练划分和共享文件。给出最小改动的预取接法，再用读取记录对比现有布局和候选布局。保持原样本与顺序，单独报告改采样顺序的代价。给出可复现的冷读、重复读与正确性测试，未经确认不要重写数据。

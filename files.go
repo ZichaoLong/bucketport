@@ -289,6 +289,15 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 }
 
 func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (any, error) {
+	if a[0] == "du" {
+		depth, err := intOpt(o, "max-depth", 0, 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		if r, ok, err := d.fastUsage(rel, p, depth); ok || err != nil {
+			return r, err
+		}
+	}
 	f, e := d.lookup(rel)
 	if e != nil {
 		return nil, e
@@ -339,7 +348,7 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 		if e != nil {
 			return nil, e
 		}
-		r := duReport{duRow: duRow{Path: p}}
+		r := duReport{Logical: true, duRow: duRow{Path: p}}
 		if rel == "" && depth == 0 {
 			r.Bytes = d.m.Bytes
 			r.Objects = d.m.Files
@@ -363,7 +372,7 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 		for k, v := range groups {
 			r.Directories = append(r.Directories, duRow{path.Join(p, k), v})
 		}
-		slices.SortFunc(r.Directories, func(a, b duRow) int { return strings.Compare(a.Path, b.Path) })
+		r.sort()
 		return r, e
 	}
 	return nil, fmt.Errorf("unsupported bundle operation %q", a[0])

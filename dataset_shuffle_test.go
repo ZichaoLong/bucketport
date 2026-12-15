@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -11,12 +13,19 @@ func TestShufflePreservesRepeatedObservationsAcrossDiskBatches(t *testing.T) {
 		var order []int
 		e := (&Client{}).shuffleDatasetOrder(seed, func(emit func(dsSample) error) error {
 			for i := range 2300 {
-				if e := emit(dsSample{ID: fmt.Sprint(i % 8), Frames: []int64{int64(i)}}); e != nil {
+				if e := emit(dsSample{ID: fmt.Sprint(i % 8), Paths: []string{"x"}, Meta: json.RawMessage(strconv.Itoa(i))}); e != nil {
 					return e
 				}
 			}
 			return nil
-		}, func(s dsSample) error { order = append(order, int(s.Frames[0])); return nil })
+		}, func(s dsSample) error {
+			n, err := strconv.Atoi(string(s.Meta))
+			if err != nil {
+				return err
+			}
+			order = append(order, n)
+			return nil
+		})
 		if e != nil {
 			t.Fatal(e)
 		}

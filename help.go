@@ -22,11 +22,13 @@ var commands = map[string]commandDoc{
 	"object stat":       {"object stat KEY", "查看实际对象身份。", "", "object stat inputs/data.bin"},
 	"object checksum":   {"object checksum KEY", "按预期身份流式回读实际对象。", "etag version-id", "object checksum inputs/data.bin"},
 	"bundle":            {"bundle ACTION", "bundle 是可像目录一样浏览的只读文件集合，适合大量小文件。", "", "help bundle create"},
-	"bundle create":     {"bundle create local:SOURCE|obs:SOURCE obs:DEST", "从本地目录、本地或 OBS 的 tar、tar.zst 创建 bundle。默认按路径排列。", "layout shard-mib dry-run overwrite remove-source", "bundle create local:./images obs:training/v1 --layout local:./layout.json"},
+	"bundle create":     {"bundle create local:SOURCE|obs:SOURCE obs:DEST", "从本地目录、本地或 OBS 的 tar、tar.zst 创建 bundle。默认按路径自然排列。见 help layout。", "preview-index samples layout shard-mib dry-run overwrite remove-source", "bundle create local:./images obs:training/v1 --layout local:./layout.json"},
+	"bundle index":      {"bundle index ROOT", "逐行输出文件与物理区间映射，--path 可重复指定包内相对路径。", "path", "bundle index obs:images --path scene/a.jpg"},
+	"bundle reindex":    {"bundle reindex ROOT", "补目录统计与压缩映射，复核逻辑内容，不改数据分片。", "dry-run", "bundle reindex obs:images --dry-run"},
 	"bundle info":       {"bundle info ROOT", "查看布局、内容版本和本机训练挂载路径。", "", "bundle info training/v1"},
 	"bundle samples":    {"bundle samples ROOT [--order ORDER]", "输出含版本头的 JSONL 采样清单。", "order", "bundle samples training/v1"},
-	"bundle save-order": {"bundle save-order ROOT DEST [--from FILE] [--seed SEED]", "仅发布采样记录，可使用记录了实际帧号的 JSONL。", "from seed", "bundle save-order obs:training/v1 obs:orders/epoch1 --from local:./epoch.jsonl"},
-	"bundle repack":     {"bundle repack obs:ROOT obs:DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "layout order shard-mib dry-run", "bundle repack obs:training/v1 obs:training/v2 --order obs:orders/epoch1 --dry-run"},
+	"bundle save-order": {"bundle save-order ROOT DEST [--from FILE] [--seed SEED]", "仅发布采样记录，可使用包含 id、paths 和 meta 的 JSONL。", "from seed", "bundle save-order obs:training/v1 obs:orders/epoch1 --from local:./epoch.jsonl"},
+	"bundle repack":     {"bundle repack obs:ROOT obs:DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "preview-index samples layout order shard-mib dry-run", "bundle repack obs:training/v1 obs:training/v2 --order obs:orders/epoch1 --dry-run"},
 	"prefetch":          {"prefetch ROOT [PATH...]", "按相对路径或清单预取文件到本机共享缓存。", "path files-from wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
 	"tar":               {"tar OBS_DIR OBS.tar", "将 OBS 目录或 bundle 的逻辑内容打成可下载的标准 tar。", "abort", "tar obs:images obs:exports/images.tar"},
@@ -85,7 +87,7 @@ func init() {
 	}
 }
 
-const valueFlags = "lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
+const valueFlags = "preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -101,9 +103,10 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
-	"lines":      "行数（-n）",
-	"seed":       "按种子在全数据集重排采样清单，仅排序元数据",
-	"files-from": "每行一个相对路径的本地 UTF-8 文件", "layout": "本地布局规则 JSON", "order": "OBS 采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
+	"preview-index": "预演时导出候选布局区间到新文件",
+	"lines":         "行数（-n）",
+	"seed":          "按种子在全数据集重排采样清单，仅排序元数据",
+	"files-from":    "每行一个相对路径的本地 UTF-8 文件", "samples": "额外将完整匹配组登记为训练样本", "layout": "本地模板或清单，见 help layout", "order": "OBS 采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
 	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
 	"abort":     "取消这次打包并回收未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
@@ -124,7 +127,7 @@ const shellHelp = `Bucketport
   cp   mv   rm   mkdir                   管理文件
 
   上传下载目录需加 -r 参数
-  [bundle] 可像目录一样浏览，内部文件只读
+  [bundle] 内部只读。大量小文件如何打包，见 help bundle
 
   help 查看更多命令，help <命令> 查看用法
 
@@ -141,6 +144,11 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 		}
 		_, e := fmt.Fprint(w, message)
 		return e
+	}
+	if len(a) == 1 {
+		if ok, e := showGuide(w, a[0], inShell); ok {
+			return e
+		}
 	}
 	key := docKey(a)
 	d, ok := commands[key]

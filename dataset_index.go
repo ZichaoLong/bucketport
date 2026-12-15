@@ -26,7 +26,8 @@ func hiddenDatasetPath(p string) bool {
 
 const datasetMarker = ".bucketport-dataset.json"
 const datasetObjects = ".bucketport-data"
-const datasetFormat = "bucketport-dataset-1"
+const legacyDatasetFormat = "bucketport-dataset-1"
+const datasetFormat = "bucketport-bundle-2"
 const datasetPageRows = 768
 const datasetBranch = 128
 const datasetPageMax = 8 << 20
@@ -51,6 +52,8 @@ type dsExtent struct {
 	Bytes  int64    `json:"bytes"`
 }
 type dsFile struct {
+	Totals   *duCount   `json:"totals,omitempty"`
+	Number   uint64     `json:"number,omitempty"`
 	Mode     *uint32    `json:"mode,omitempty"`
 	SourceID string     `json:"source_id,omitempty"`
 	Path     string     `json:"path"`
@@ -100,6 +103,7 @@ type dsPage struct {
 	Children []dsEdge `json:"children,omitempty"`
 }
 type dsManifest struct {
+	Statistics  *dsObject  `json:"statistics,omitempty"`
 	Generation  string     `json:"generation,omitempty"`
 	Revision    int64      `json:"revision,omitempty"`
 	Format      string     `json:"format"`

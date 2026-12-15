@@ -73,3 +73,9 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 物理对象消费者使用 `object stat obs:PATH`、`object checksum obs:PATH`，成功回执和错误码沿用 stat、checksum。它们只查询实际键。普通 stat、checksum、ls、get 可解析逻辑文件。需要 OMS 或下载链接时，先把成员复制为普通对象，或用 tar 导出。
 
 Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 mount_path。`ls /home --json` 在成员目录项给出 uid。`prefetch obs:ROOT` 接受普通对象及 bundle 相对文件名。见[训练接口](TRAINING.md)。
+
+## 布局、容量和训练
+
+`du --json` 对 bundle 的逻辑口径返回 `logical_files: true`，objects 指文件数。普通对象的响应字段不变。bundle info 返回 data_version、layout_sha256、generation、revision 等，采样清单与物理映射分别依赖内容版本、内容与布局版本。`bundle index` 和 `bundle samples` 输出 JSONL，不要只解析第一行。见[格式](FORMAT.md)和 [Python](PYTHON.md)。
+
+`bundle create` 或 `bundle repack` 加 `--dry-run --json` 可检查 layout 中的 matched_files、unmatched_files、complete_groups、incomplete_groups、split_groups、estimated_shards 和 fill_ratio。只有模板能检查缺项。预演可加 `--preview-index local:trial.jsonl.gz` 写出模拟区间供分析。对接端应处理退出码与不完整的管道输出。

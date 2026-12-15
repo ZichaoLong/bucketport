@@ -28,9 +28,8 @@ const usage = `Bucketport ` + version + ` — OBS file manager
   local:./file   客户端路径       obs:/public   当前 OBS 空间
   pwd ls cd stat du cat less head tail     浏览文件
   put get cp mv mkdir rmdir rm tar link    传输与管理
-  bundle create|info|verify|samples|save-order|repack|abort|retire
-  prefetch    提前读取文件到站点共享缓存
-  bucketport help bundle create
+  bucketport help bundle      大量小文件的存放与读取
+  bucketport help training    训练读取与 Python 辅助包
 `
 
 type options struct {
@@ -48,7 +47,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait checksum-data "
+	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -322,7 +321,10 @@ func emit(v any, machine bool) error {
 				fmt.Fprintln(os.Stdout, "挂载目录", mount)
 			}
 			fmt.Fprintln(os.Stdout, "站点路径", r["path"])
-			fmt.Fprintf(os.Stdout, "可读取文件 %v 个 · 目录 %v 个 · 样本 %v 个 · %v 字节\n", r["files"], r["directories"], r["samples"], r["bytes"])
+			fmt.Fprintf(os.Stdout, "可读取文件 %v 个 · 目录 %v 个 · %v 字节\n", r["files"], r["directories"], r["bytes"])
+			if n, ok := r["samples"].(int64); ok && n > 0 {
+				fmt.Fprintf(os.Stdout, "采样记录 %d 条 · 训练读取见 help training\n", n)
+			}
 			fmt.Fprintf(os.Stdout, "底层数据分片 %v 个 · 目标 %v MiB\n内容版本 %v\n布局摘要 %v\n", r["shards"], r["shard_mib"], r["data_version"], r["layout_sha256"])
 			return nil
 		case duReport:

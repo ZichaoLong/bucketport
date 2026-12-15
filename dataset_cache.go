@@ -194,3 +194,39 @@ func mergeReadPlan(spans []dsPlanned, gap int64) []dsPlanned {
 	}
 	return out
 }
+
+// Promote dense multi-range reads only when this replaces requests. Never
+// enlarge a sparse read just because the object happens to be small.
+func planHints(spans []dsPlanned, gap, budget int64) []dsPlanned {
+	p := mergeReadPlan(spans, gap)
+	var total int64
+	for _, s := range p {
+		total += s.end - s.start
+	}
+	out := p[:0]
+	for i := 0; i < len(p); {
+		j := i
+		var useful, scheduled int64
+		end := int64(0)
+		for j < len(p) && p[j].key == p[i].key && p[j].object == p[i].object {
+			s := p[j]
+			useful += max(0, s.used-max(0, end-s.start))
+			end = max(end, s.end)
+			scheduled += s.end - s.start
+			j++
+		}
+		obj := p[i].object
+		if obj.Bytes > 0 && obj.Bytes <= 512<<20 && useful*5 >= obj.Bytes*4 && total-scheduled+obj.Bytes <= budget && int64(j-i) > (obj.Bytes+(16<<20)-1)/(16<<20) {
+			total += obj.Bytes - scheduled
+			key := p[i].key
+			for lo := int64(0); lo < obj.Bytes; lo += 16 << 20 {
+				hi := min(obj.Bytes, lo+(16<<20))
+				out = append(out, dsPlanned{key, obj, lo, hi, hi - lo})
+			}
+		} else {
+			out = append(out, p[i:j]...)
+		}
+		i = j
+	}
+	return out
+}

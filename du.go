@@ -132,6 +132,7 @@ type duRow struct {
 	duCount
 }
 type duReport struct {
+	Logical bool `json:"logical_files,omitempty"`
 	duRow
 	Directories []duRow `json:"directories,omitempty"`
 }
@@ -207,6 +208,11 @@ func scanUsage(ctx context.Context, session Session, h Hello, p string, depth in
 	for name, v := range groups {
 		total.Directories = append(total.Directories, duRow{Path: name, duCount: v})
 	}
+	total.sort()
+	return total, nil
+}
+
+func (total duReport) sort() {
 	sort.Slice(total.Directories, func(i, j int) bool {
 		a, b := total.Directories[i], total.Directories[j]
 		if a.Bytes != b.Bytes {
@@ -214,7 +220,6 @@ func scanUsage(ctx context.Context, session Session, h Hello, p string, depth in
 		}
 		return a.Path < b.Path
 	})
-	return total, nil
 }
 
 func (c *Client) du(args []string, o options) (any, error) {
@@ -286,13 +291,17 @@ func readableSize(nBytes int64) string {
 }
 
 func (r duReport) print(w io.Writer) error {
+	unit, label := "个对象", "合计"
+	if r.Logical {
+		unit, label = "个文件", "逻辑合计"
+	}
 	row := func(label string, v duRow) error {
 		size := readableSize(v.Bytes)
 		name := v.Path
 		if strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 			name = strconv.QuoteToGraphic(name)
 		}
-		_, err := fmt.Fprintf(w, "%s  %s  %d 个对象  %s\n", label, size, v.Objects, name)
+		_, err := fmt.Fprintf(w, "%s  %s  %d %s  %s\n", label, size, v.Objects, unit, name)
 		return err
 	}
 	for _, v := range r.Directories {
@@ -300,5 +309,5 @@ func (r duReport) print(w io.Writer) error {
 			return err
 		}
 	}
-	return row("合计", r.duRow)
+	return row(label, r.duRow)
 }

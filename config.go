@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "1.0.0"
+const version = "2.0.0"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
 

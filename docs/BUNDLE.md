@@ -11,9 +11,15 @@ bundle info obs:images
 bundle verify obs:images --checksum-data
 ```
 
-也可以用 `local:./images.tar`、`local:./images.tar.zst` 或 `obs:images.tar.zst`。创建期间请保持输入不变。支持普通文件、空文件和目录，拒绝链接和特殊文件。按路径排列是默认行为，分片目标为 128 MiB，可用 `--shard-mib` 调整。大文件可跨片。训练用的 `--layout` 见[布局与采样](TRAINING.md#制作布局与采样清单)。
+也可以用 `local:./images.tar`、`local:./images.tar.zst` 或 `obs:images.tar.zst`。创建期间请保持输入不变。支持普通文件、空文件和目录，拒绝链接和特殊文件。按路径自然排序是默认行为，分片目标为 128 MiB，可用 `--shard-mib` 调整。大文件可跨片。可选的 `--layout` 见[文件布局](LAYOUT.md)。默认不创建训练样本。
 
 目录输入直接读取文件，排序使用临时索引。tar 输入在个人 OBS 暂存约一份解包大小，完成后清理。预演会扫描输入，估算索引、暂存和新数据量。普通 `verify` 检查目录索引、逻辑版本、采样页、文件计数和分片身份。`--checksum-data` 另从 OBS 完整回读每个不同分片，核对 SHA-256，产生相应的下载流量。
+
+## 看容量和加速索引
+
+`du --max-depth 1 obs:images` 显示逻辑总量和子目录，读取目录统计页。Linux 的 du 在挂载中会逐项访问元数据，耗时和流量可能大得多。普通 OBS 父目录按真实对象计数，包含索引和未清理的旧代。
+
+新包自动生成目录统计。旧包的子目录在没有汇总时会遍历文件索引。拥有写权限时可用 `bundle reindex obs:images --dry-run` 检查，再去掉预演参数补齐元数据。该操作还为反复使用 `bundle index` 的任务生成压缩映射，不重写文件正文。对大型包需要一次全量元数据读取。目录统计、映射与数据绑定关系见[格式约定](FORMAT.md)。
 
 ## 浏览、恢复和分享
 

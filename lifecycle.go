@@ -22,6 +22,7 @@ import (
 const unitName = "bucketport.service"
 
 type installRecord struct {
+	Assets         map[string]string      `json:"assets_sha256,omitempty"`
 	Pending        *installRecord         `json:"pending,omitempty"`
 	AccountMarker  string                 `json:"account_marker,omitempty"`
 	Completions    map[string]string      `json:"completion_sha256,omitempty"`
@@ -107,6 +108,10 @@ func installTo(system bool, bin, unit, receipt string) error {
 	if e != nil {
 		return e
 	}
+	assets, e := assetFiles(system)
+	if e != nil {
+		return e
+	}
 	files := completionFiles(system)
 	if r.Pending == nil {
 		hooks, err := completionHooks(files)
@@ -114,6 +119,16 @@ func installTo(system bool, bin, unit, receipt string) error {
 			return err
 		}
 		next := r
+		next.Assets = map[string]string{}
+		for p, b := range assets {
+			next.Assets[p] = hashString([]byte(b))
+		}
+		// Adopt only the byte-identical optional unit supplied with v1.
+		if system && r.Assets == nil && r.CreatedAccount && present(mountUnitPath) {
+			if h, err := fileHash(mountUnitPath); err == nil && h == next.Assets[mountUnitPath] {
+				r.Assets = map[string]string{mountUnitPath: h}
+			}
+		}
 		next.Hash = hashString(data)
 		if unit != "" {
 			next.UnitHash = hashString([]byte(unitText(system, bin)))
@@ -159,6 +174,9 @@ func installTo(system bool, bin, unit, receipt string) error {
 		if e = writeJSON(receipt, r); e != nil {
 			return e
 		}
+	}
+	if e = installAssets(assets, r, next, system); e != nil {
+		return e
 	}
 	if e = writeAtomic(bin, data, 0755); e != nil {
 		return e
@@ -232,6 +250,19 @@ func installedFiles(bin, unit string, committed, next installRecord) (installRec
 	for p, h := range next.Completions {
 		if out.Completions[p], err = check(p, committed.Completions[p], h); err != nil {
 			return out, err
+		}
+	}
+	out.Assets = maps.Clone(next.Assets)
+	for p, h := range next.Assets {
+		if out.Assets[p], err = check(p, committed.Assets[p], h); err != nil {
+			return out, err
+		}
+	}
+	for p, h := range committed.Assets {
+		if _, ok := next.Assets[p]; !ok {
+			if _, err = check(p, h, h); err != nil {
+				return out, err
+			}
 		}
 	}
 	return out, nil
@@ -357,6 +388,9 @@ func removalPaths(system, purge bool) []string {
 		if r.Pending != nil {
 			r = *r.Pending
 		}
+		for p := range r.Assets {
+			out = append(out, p)
+		}
 		for p := range r.Completions {
 			out = append(out, p)
 		}
@@ -420,6 +454,11 @@ func uninstallWithCleanup(system, purge bool, clean func() error) error {
 			return err
 		}
 	}
+	if system && r.Assets[mountUnitPath] != "" && present(mountUnitPath) {
+		if e := systemctl(true, "disable", "--now", "bucketport-mount.service"); e != nil {
+			return e
+		}
+	}
 	if present(unit) {
 		b, e := os.ReadFile(unit)
 		if e != nil || hashString(b) != actual.UnitHash {
@@ -463,6 +502,20 @@ func uninstallWithCleanup(system, purge bool, clean func() error) error {
 	}
 	for p, h := range r.Hooks {
 		if e := editProfile(p, h, false); e != nil {
+			return e
+		}
+	}
+	for p := range r.Assets {
+		if e := safeRemove(p); e != nil {
+			return e
+		}
+		root := resourceRoot(system)
+		for dir := filepath.Dir(p); strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
+			removeEmpty(dir)
+		}
+	}
+	if system && r.Assets[mountUnitPath] != "" {
+		if e := systemctl(true, "daemon-reload"); e != nil {
 			return e
 		}
 	}

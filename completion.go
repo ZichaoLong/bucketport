@@ -344,6 +344,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			}
 		}
 	case cmd == "help":
+		if len(pos) == 1 {
+			choices += " " + guideNames
+		}
 		for key := range commands {
 			parts := strings.Fields(key)
 			if len(pos) == len(parts) && slices.Equal(pos[1:], parts[:len(parts)-1]) {

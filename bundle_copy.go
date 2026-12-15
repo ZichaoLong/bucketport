@@ -110,6 +110,20 @@ func (c *Client) transferOBS(a []string, o options) (any, bool, error) {
 	return receipt{Path: dp, Size: f.Bytes, SHA: f.Hash, Route: "bundle-to-obs"}, true, nil
 }
 
+// Sidecar names bind to the index. Their contents have a separate digest.
+func (d *dsRead) objectDigest(key string, info Info) string {
+	if path.Base(path.Dir(key)) == "summary" {
+		if (key == d.mapKey() || (d.m.Format == legacyDatasetFormat && key == d.summaryKey())) && validDigest(info.SHA, 32) {
+			return info.SHA
+		}
+		return ""
+	}
+	if path.Base(key) == info.SHA && validDigest(info.SHA, 32) {
+		return info.SHA
+	}
+	return ""
+}
+
 // Copy only the pinned generation, with the destination descriptor published
 // last. Cloud-side copies must preserve each referenced object identity.
 func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
@@ -126,7 +140,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 	m.Generation = j.ID
 	m.Revision = j.Revision
 	from, to := d.m.storage(d.root), m.storage(target)
-	for _, kind := range []string{"shards", "pages", "samples"} {
+	for _, kind := range []string{"shards", "pages", "samples", "summary"} {
 		dir := path.Join(from, datasetObjects, kind)
 		err = d.client.walkEntries(dir, func(k string, i Info) error {
 			hash := path.Base(k)
@@ -138,7 +152,8 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 			if err != nil {
 				return err
 			}
-			if origin.SHA != hash {
+			digest := d.objectDigest(k, origin)
+			if digest == "" {
 				return fail("源分片身份变化")
 			}
 			copy, err := c.stat(dst)
@@ -151,7 +166,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 			if err != nil {
 				return err
 			}
-			if !verified(copy, hash, origin.Size) || copy.ETag != origin.ETag || objectVersion(copy.Version) != objectVersion(origin.Version) {
+			if !verified(copy, digest, origin.Size) || copy.ETag != origin.ETag || objectVersion(copy.Version) != objectVersion(origin.Version) {
 				return fail("目标云端对象身份已改变，请使用 bundle repack 重建索引")
 			}
 			return nil
@@ -195,13 +210,24 @@ func (d *dsRead) removeMovedBundle() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	sidecars := map[string]Info{}
 	for _, k := range keys {
 		if k == marker {
 			continue
 		}
 		dir := path.Dir(k)
+		if path.Base(dir) == "summary" {
+			i, err := c.stat(k)
+			if err != nil {
+				return nil, err
+			}
+			if d.objectDigest(k, i) == "" {
+				return nil, fail("源有额外元数据，保留源")
+			}
+			sidecars[k] = i
+		}
 		kind := path.Base(dir)
-		if path.Dir(dir) != base || (kind != "shards" && kind != "samples" && kind != "pages") || !validDigest(path.Base(k), 32) {
+		if path.Dir(dir) != base || (kind != "shards" && kind != "samples" && kind != "pages" && kind != "summary") || !validDigest(path.Base(k), 32) {
 			return nil, fail("源目录中有额外对象或其他版本，保留源")
 		}
 	}
@@ -217,7 +243,7 @@ func (d *dsRead) removeMovedBundle() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if i.SHA != path.Base(k) {
+		if old, ok := sidecars[k]; d.objectDigest(k, i) == "" || ok && old.SHA != i.SHA {
 			return nil, fail("源对象已改变，停止清理")
 		}
 		if _, err = c.s.Call(Request{Op: "delete", Path: k, Expected: &i}); err != nil {
