@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail abort-put"
+const fileCommands = "fetch status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail abort-put"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site"
 
@@ -355,6 +355,10 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 	case len(pos) == 1 && cmd == "view" && c != nil:
 		choices = "files shards"
+	case cmd == "fetch":
+		if len(pos) == 2 && strings.HasPrefix(pos[1], "https://") || len(pos) == 1 && (slices.Contains(before, "--url-stdin") || slices.Contains(before, "--abort")) {
+			items, local = pathMatches(c, targetPath, word, false)
+		}
 	case pathAt(pos) != noPath:
 		onlyDirs := cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && (cmd == "put" || cmd == "get")
 		role := pathAt(pos)

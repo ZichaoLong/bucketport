@@ -198,6 +198,12 @@ func observe(r io.Reader, a *activity, hash bool) io.Reader {
 // socket for the HTTPS request releases the slot even if the client exits.
 func (c *Client) permit() (context.Context, func(), error) {
 	ctx := context.Background()
+	if c.fetchContext != nil {
+		ctx = c.fetchContext
+		if e := ctx.Err(); e != nil {
+			return ctx, nil, e
+		}
+	}
 	if c.target.Profile != "system" {
 		return ctx, func() {}, nil
 	}
@@ -205,6 +211,10 @@ func (c *Client) permit() (context.Context, func(), error) {
 	conn, e := net.Dial("unix", limitSocket)
 	if e != nil {
 		return ctx, nil, e
+	}
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
 	}
 	request := []byte{'+'}
 	if c.delegate != nil {

@@ -1,5 +1,26 @@
 # 兼容性与传输验收
 
+## v2.1.0 直链传输
+
+`go test -run Fetch ./...` 使用临时 HTTPS 服务和模拟站点，覆盖跳转、HTML、缺少长度、短读、停顿、范围错位、忽略 Range、弱 ETag、429 和 503、分段损坏、断点冲突、取消、重启及回读。`tests/terminal.py` 检查 Tab 补全和隐藏输入。默认不访问真实 OBS。
+
+需要验证真实站点时，显式选择一个允许写入测试对象并生成下载链接的测试账户。以下命令使用随机前缀，上传测试源和三个目标，核对身份后逐个清理。测试模拟第二段授权、合并及回读的响应丢失。若测试失败，复查残留断点和同一前缀中的对象。个人入口可改设 `BUCKETPORT_LIVE_FETCH_PROFILE`。
+
+```sh
+BUCKETPORT_LIVE_FETCH_HOST=obs-site go test -count=1 -run '^TestLiveOBSFetch$' .
+```
+
+另一次真实站点测试使用 26 MiB 加 11 字节的文件，在完成首个 8 MiB 分段后中断并更新签名链接。提供预期 SHA-256 时只下载并上传余下的 18 MiB 加 11 字节。没有预期摘要时复核完整前缀，上传量相同。独立 checksum 和挂载读取均与源文件一致。还核对了个人入口、空文件、默认禁止覆盖、摘要不符不发布以及取消未完成分段。
+
+在 Linux 上可生成数据并通过回环 HTTPS 测量峰值常驻内存。`BUCKETPORT_FETCH_BENCH_MIB` 为文件大小，`BUCKETPORT_FETCH_BENCH_RATE` 为可选的模拟速率，单位 MiB/s。建议在新进程内运行。
+
+```sh
+go test -c -o ./bucketport.test .
+BUCKETPORT_FETCH_BENCH_MIB=2048 /usr/bin/time -v ./bucketport.test -test.run '^TestFetchLarge$' -test.v
+```
+
+开发期一次测试中，128 MiB、2 GiB、10 GiB 的进程峰值约为 36、52、53 MiB，包含生成源和接收端。双向各模拟 10 MiB/s，传输 256 MiB 时实测 8.64 MiB/s。实际吞吐受链路、请求往返、上传确认及校验影响。`--verify` 会增加一次完整的 OBS 读取，相关流量和费用取决于部署位置。
+
 ## v2.0.1 系统安装
 
 系统安装和补全文件按系统路径定位，覆盖 Linux 服务管理器未提供 HOME 的场景。同步校验 CLI 和 Python 包版本。

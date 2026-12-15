@@ -21,6 +21,9 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL OBS`、`get OBS LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
+| `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
+| `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
 | `tar OBS_DIR OBS.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
 | `link OBS` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
@@ -79,3 +82,15 @@ Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间
 `du --json` 对 bundle 的逻辑口径返回 `logical_files: true`，objects 指文件数。普通对象的响应字段不变。bundle info 返回 data_version、layout_sha256、generation、revision 等，采样清单与物理映射分别依赖内容版本、内容与布局版本。`bundle index` 和 `bundle samples` 输出 JSONL，不要只解析第一行。见[格式](FORMAT.md)和 [Python](PYTHON.md)。
 
 `bundle create` 或 `bundle repack` 加 `--dry-run --json` 可检查 layout 中的 matched_files、unmatched_files、complete_groups、incomplete_groups、split_groups、estimated_shards 和 fill_ratio。只有模板能检查缺项。预演可加 `--preview-index local:trial.jsonl.gz` 写出模拟区间供分析。对接端应处理退出码与不完整的管道输出。
+
+## fetch 传输边界
+
+`--url-stdin` 读取一行 URL，管道式 shell 中紧跟命令行提供。链接及重定向目标均需 HTTPS，无内嵌账户或密码。下载端使用系统信任的证书和标准 HTTPS 代理环境，要求 identity 编码。HTTP 请求使用 GET。预演尝试 `bytes=0-0`，正式传输直接读取正文。短读、连接中断和部分临时 HTTP 错误最多额外重试三次，等待响应头最多 45 秒，等待读取进展最多 90 秒。来源错误和控制会话均不包含原链接。
+
+`route` 为 `https-to-client-to-obs`。`downloaded_bytes` 为本次从来源读到的正文，含重读和重试。`uploaded_bytes` 统计本次确认成功的新分段，`reused_bytes` 统计复用的分段。`verified` 仅表示已将 OBS 内容完整回读并比对成功。进度写到交互终端 stderr。显式 `--sha256` 会把预期值记录到新对象元数据。未提供时请读取成功回执的 `sha256`，后续可用 `checksum` 重新计算，`stat` 可能没有该字段。
+
+已知长度时选择能在 10000 段内完成的最小 8 MiB 整数倍，单段最多 64 MiB，总长最多 625 GiB。未知长度时每 1000 段依次使用 8、16、32 MiB，然后固定 64 MiB，最多 10000 段。`part_bytes` 是首段容量，`max_buffer_bytes` 是两块数据缓冲的容量上限，进程还需要 TLS、运行时和分段清单等内存。空文件用一次普通 PUT。
+
+断点按当前空间及虚拟绝对路径定位。只记录最终 URL 和强 ETag 的指纹、上传 ID、参数、分段回执链及已确认前缀的 SHA-256 状态。每段使用 Content-MD5，并核对 OBS 分段回执。客户端用实际分段列表复核断点，未确认部分可能重新下载。合并前持久化完整摘要。合并回执丢失且分段上传已不存在时，对候选对象按 ETag 和可用版本完整回读。客户端不会因为回读出错自动删除对象或恢复旧版本。默认禁止覆盖，`--overwrite` 的最终身份检查与合并之间仍有并发窗口。
+
+常见可判断的错误有 `source_auth`（链接失效或无权限）、`source_changed`、`source_range`、`source_retry`（重试耗尽）、`checksum_mismatch`、`exists`、`conflict`、`denied` 和 `interrupted`。重试应沿用原参数。修改内容或目标策略前先核对现有对象，再决定是否放弃断点。命令示例见[用户指南](USER.md#直链存入-obs)。

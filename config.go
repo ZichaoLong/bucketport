@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.0.1"
+const version = "2.1.0"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
 
@@ -202,7 +202,8 @@ func readJSON(p string, v any) error {
 	}
 	return json.Unmarshal(b, v)
 }
-func fileLock(p string) (func(), error) {
+func fileLock(p string) (func(), error) { return fileLockWith(p, lockFile) }
+func fileLockWith(p string, acquire func(*os.File) error) (func(), error) {
 	if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
 		return nil, e
 	}
@@ -210,7 +211,7 @@ func fileLock(p string) (func(), error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = lockFile(f); e != nil {
+	if e = acquire(f); e != nil {
 		f.Close()
 		return nil, e
 	}

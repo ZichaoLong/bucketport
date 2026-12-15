@@ -328,7 +328,22 @@ func cleanState(dir string) error {
 		return cleanCheckpoint(p, pieces[0])
 	})
 }
+func guardFetchJournal(p, kind string) error {
+	if kind == "fetches" && strings.HasSuffix(p, ".json") {
+		var cp fetchState
+		if e := readJSON(p, &cp); e != nil {
+			return e
+		}
+		if cp.ID != "" && cp.Published == nil {
+			return fail("发现未完成的 fetch，请先恢复，或用 fetch --abort obs:%s 清理远端分段", cp.Path)
+		}
+	}
+	return nil
+}
 func cleanCheckpoint(p, kind string) error {
+	if err := guardFetchJournal(p, kind); err != nil {
+		return err
+	}
 	var e error
 	if kind == "downloads" && strings.HasSuffix(p, ".json") {
 		var cp downloadState

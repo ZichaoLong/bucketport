@@ -33,6 +33,7 @@ exit
 | 读说明、翻页或看日志末尾 | `cat README.md`、`less README.md`、`tail -n 20 train.log` |
 | 查看本地文件开头 | `head local:./notes.txt` |
 | 存到 OBS | `put local:./notes.txt obs:notes.txt` 或 `put ./notes.txt notes.txt` |
+| 从 HTTPS 链接存到 OBS | `fetch --url-stdin obs:downloads/data.bin`，再粘贴链接 |
 | 下载到客户机 | `get obs:notes.txt local:./copy.txt` |
 | OBS 内复制、改名 | `cp notes.txt draft.txt`、`mv draft.txt final.txt` |
 | 跨空间复制或移动 | `cp local:./weights obs:weights`、`mv obs:final.txt local:./final.txt` |
@@ -56,6 +57,29 @@ du --max-depth 1 /public/datasets
 普通目录的 `du` 依次列举当前对象，每页最多 1,000 项，正文读取量为 0。耗时和 LIST 请求数主要取决于对象数量。选择一级分组时，客户端会保留每个一级子目录的小计供排序。终端显示已扫描对象数，按 Ctrl+C 可中断。若这次中断也关闭了 SSH，交互 shell 会重连同一站点并保留当前目录。扫描期间发生写入时，结果反映各页遍历所见。历史对象版本、未完成的分段上传和云存储账单有各自的统计口径。
 
 脚本可执行 `bucketport --host obs-site du /public/datasets --json`，获取精确字节数。站点随每页 LIST 汇总，客户机经 SSH 收到小计、请求的一级分组及续页标识。个人别名可用 `bucketport --profile east du --max-depth 1 .` 直接统计该区域。
+
+## 直链存入 OBS
+
+在网络较快的电脑上运行。电脑一边下载、一边上传，磁盘只需容纳小型断点。`--host` 通过 SSH 取得站点授权，文件正文直接经过这台电脑。使用个人空间时可换成 `--profile east`。若在服务器上运行，就会占用服务器的下载和上传带宽。
+
+```sh
+bucketport --host obs-site fetch --url-stdin obs:downloads/data.bin
+```
+
+看到提示后粘贴 HTTPS 文件直链。带签名的链接应使用 `--url-stdin`，终端不会回显，链接也不会进入命令历史或进程参数。公开链接可直接写在命令里。在 `bucketport shell` 中可这样操作。
+
+```text
+fetch https://example.org/data.bin obs:downloads/data.bin --dry-run
+fetch https://example.org/data.bin obs:downloads/data.bin
+checksum obs:downloads/data.bin
+```
+
+- **先看能否续传**　`--dry-run` 发起小范围 GET 并检查目标，报告文件大小、Range、强 ETag 和缓冲预算。它会访问来源，可能消耗一次性链接。不会上传或写入断点。
+- **确认下载对不对**　发布方给了 SHA-256 时，加 `--sha256` 和 64 位十六进制摘要。合并前比对，不符就停止。每次成功都会显示流式计算的 SHA-256。`--verify` 在发布后额外从 OBS 完整读一遍并核对，可以与 `--sha256` 同用。稍后也可在靠近 OBS 的机器上单独运行 `checksum`。
+- **中断后继续**　在原客户机用相同账户、空间、目标文件名、`--sha256` 和 `--overwrite` 选项重跑。链接过期时粘贴新链接。来源支持 Range，且最终 URL 和强 ETag 一致时，从已确认分段后继续。有预期整文件摘要时，换签名链接也可按偏移继续。条件不足时先下载并复核已传部分，匹配后接着上传。文件已发布、仅回读中断时只需重做校验。
+- **放弃任务**　运行 `fetch --abort obs:downloads/data.bin` 清理远端未合并分段和客户端断点。已发布对象会保留。想改用不同内容或不同预期摘要时，先确认旧任务可以放弃。
+
+目标必须是带 `obs:` 的普通文件名。默认拒绝覆盖，同名替换需加 `--overwrite` 并避免其他程序同时写入。仅接受 HTTPS 文件直链和 HTTPS 跳转，登录页面、浏览器验证码、自动解压及后台代下载均不支持。常见文件使用两个 8 MiB 缓冲，随文件增大调整。当前上限见[传输接口](INTERFACE.md#fetch-传输边界)。
 
 ## 在只有浏览器的机器上下载
 

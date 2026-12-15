@@ -13,7 +13,7 @@ import (
 
 const checkpointConfig = "/etc/bucketport/client.json"
 
-var checkpointKinds = []string{"archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
+var checkpointKinds = []string{"fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
 
 type checkpointLayout struct{ Pool, Active, Legacy string }
 
@@ -230,6 +230,11 @@ func checkpointCleanup(dir string, dry bool) ([]string, error) {
 	files, err := checkpointFiles(dir, true)
 	if err != nil || dry {
 		return files, err
+	}
+	for _, p := range files {
+		if err = guardFetchJournal(p, filepath.Base(filepath.Dir(p))); err != nil {
+			return nil, err
+		}
 	}
 	for _, p := range files {
 		if err = cleanCheckpoint(p, filepath.Base(filepath.Dir(p))); err != nil {

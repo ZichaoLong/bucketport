@@ -39,8 +39,16 @@ with tempfile.TemporaryDirectory() as work:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"obs:/home/alice> ")
-                for hint in ("local", "obs", "[bundle]", "put 本地路径", "get OBS路径"):
+                for hint in ("local", "obs", "[bundle]", "put 本地路径", "get OBS路径", "fetch 链接"):
                     assert hint.encode() in welcome, hint
+                os.write(master, b"fet\t--url-stdin obs:file\r")
+                until(master, "不回显".encode())
+                os.write(master, b"http://invalid/?token=hidden-value\r")
+                reply = until(master, b"obs:/home/alice> ")
+                assert b"hidden-value" not in reply and b"HTTPS" in reply, reply
+                os.write(master, b"help fetch\r")
+                help_text = until(master, b"obs:/home/alice> ")
+                assert b"--sha256" in help_text and b"--abort" in help_text
                 os.write(master, b"help du\r")
                 assert b"du --max-depth 1 ." in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help tar\r")

@@ -37,8 +37,11 @@ with tempfile.TemporaryDirectory() as work:
         for end in ("exit\r", "quit\r", "\x04"):
             proc.write(f'"{binary}" --profile lab shell\r')
             welcome = vt.sub("", until(proc, "obs:/home/alice>"))
-            for hint in ("local", "obs", "[bundle]"):
+            for hint in ("local", "obs", "[bundle]", "fetch"):
                 assert hint in welcome, hint
+            proc.write("help fetch\r")
+            detail = vt.sub("", until(proc, "obs:/home/alice>"))
+            assert "--url-stdin" in detail and "--sha256" in detail
             proc.write("help du\r")
             assert "du --max-depth 1 ." in vt.sub("", until(proc, "obs:/home/alice>"))
             proc.write("cd /ho\t\r")

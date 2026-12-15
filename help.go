@@ -10,6 +10,7 @@ import (
 type commandDoc struct{ usage, description, flags, example string }
 
 var commands = map[string]commandDoc{
+	"fetch":             {"fetch URL obs:FILE", "在运行命令的设备上边下载边上传，不落地完整文件。仅支持 HTTPS 文件直链。\n  签名链接请用 fetch --url-stdin obs:FILE，避免写入命令历史和进程参数。\n  中断后用同一目标和选项重跑，可更换过期链接。缺少可靠标识时会重读已传部分。\n  建议传入发布方提供的 --sha256。默认不覆盖。--verify 会多读一遍 OBS 文件。\n  fetch --abort obs:FILE 放弃未完成的分段，保留已发布对象。", "url-stdin sha256 verify overwrite dry-run abort", "fetch --url-stdin obs:downloads/data.bin"},
 	"bundle abort":      {"bundle abort local:SOURCE|obs:SOURCE obs:DEST", "放弃当前客户端的未发布构建，保留已经发布的版本。", "shard-mib", "bundle abort local:./images obs:images"},
 	"bundle retire":     {"bundle retire obs:ROOT --generation ID", "确认旧版本没有读者后，回收指定非当前版本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
 	"cat":               {"cat PATH", "流式输出文件。", "", "cat README.md"},
@@ -87,7 +88,7 @@ func init() {
 	}
 }
 
-const valueFlags = "preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
+const valueFlags = "sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -103,12 +104,13 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
+	"url-stdin": "从标准输入读一行链接，终端不回显，推荐用于签名链接", "verify": "发布后从 OBS 完整回读并比对 SHA-256", "sha256": "提供预期 SHA-256，发布前比对",
 	"preview-index": "预演时导出候选布局区间到新文件",
 	"lines":         "行数（-n）",
 	"seed":          "按种子在全数据集重排采样清单，仅排序元数据",
 	"files-from":    "每行一个相对路径的本地 UTF-8 文件", "samples": "额外将完整匹配组登记为训练样本", "layout": "本地模板或清单，见 help layout", "order": "OBS 采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
 	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
-	"abort":     "取消这次打包并回收未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
+	"abort":     "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "同时工作的文件数", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的 bundle 代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",
@@ -124,6 +126,7 @@ const shellHelp = `Bucketport
   ls   cd   pwd   cat   less             浏览文件
   put 本地路径 OBS路径                    上传
   get OBS路径 本地路径                    下载
+  fetch 链接 obs:目标文件                 从 HTTPS 直链传入 OBS
   cp   mv   rm   mkdir                   管理文件
 
   上传下载目录需加 -r 参数

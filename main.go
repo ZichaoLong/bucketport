@@ -21,13 +21,13 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | tar | link | checksum | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | fetch | tar | link | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
   local:./file   客户端路径       obs:/public   当前 OBS 空间
   pwd ls cd stat du cat less head tail     浏览文件
-  put get cp mv mkdir rmdir rm tar link    传输与管理
+  put get fetch cp mv mkdir rmdir rm tar link    传输与管理
   bucketport help bundle      大量小文件的存放与读取
   bucketport help training    训练读取与 Python 辅助包
 `
@@ -42,12 +42,12 @@ func parse(args []string) (options, []string, error) {
 	o := options{v: map[string]string{}, b: map[string]bool{}}
 	for _, arg := range args {
 		if !utf8.ValidString(arg) {
-			return o, nil, fail("argument contains an invalid UTF-8 name: %q", arg)
+			return o, nil, fail("argument contains an invalid UTF-8 name")
 		}
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -329,6 +329,12 @@ func emit(v any, machine bool) error {
 			return nil
 		case duReport:
 			return r.print(os.Stdout)
+		case fetchReceipt:
+			r.print()
+			return nil
+		case fetchPlan:
+			r.print()
+			return nil
 		case packReceipt:
 			if r.Aborted {
 				fmt.Fprintln(os.Stdout, "已取消打包并回收未完成的分段。")
@@ -556,6 +562,8 @@ func (c *Client) shell() error {
 			return err
 		}
 	}
+	c.shellScanner, c.shellEditor = reader, editor
+	defer func() { c.shellScanner = nil; c.shellEditor = nil }()
 	for {
 		var line string
 		if interactive {
@@ -673,7 +681,7 @@ func run(a []string) (err error) {
 		var remote *Client
 		// External shells opt in to remote lookups with an explicit obs: prefix.
 		if strings.HasPrefix(a[1], "@obs:") {
-			if o, pos, e := parse(a[2:]); e == nil && pathAt(pos) != noPath {
+			if o, pos, e := parse(a[2:]); e == nil && (pathAt(pos) != noPath || len(pos) > 0 && pos[0] == "fetch") {
 				remote, _ = openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
 				if remote != nil {
 					defer remote.s.Close()

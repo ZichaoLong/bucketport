@@ -37,6 +37,9 @@ func checkpointPurgeLease(dir string, dry bool) (func(), error) {
 	return checkpointLease(dir, true)
 }
 
+func tryLockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
 func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }
 func replaceFile(src, dst string) error {
 	if err := os.Rename(src, dst); err != nil {

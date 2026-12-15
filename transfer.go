@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,7 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/term"
 )
 
 const block int64 = 8 << 20
@@ -20,6 +25,10 @@ const block int64 = 8 << 20
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
+	shellScanner     *bufio.Scanner
+	shellEditor      *term.Terminal
+	fetchContext     context.Context
+	fetchVerified    *atomic.Int64
 	immutableDataset string
 	localDir         string
 	bundleRoot       string
@@ -69,7 +78,10 @@ func (c *Client) state(kind string, stringsToHash ...string) string {
 
 // A fixed set of locks per operation keeps successful transfers from consuming one inode per file.
 func checkpointLock(journal string) (func(), error) {
-	return fileLock(filepath.Join(filepath.Dir(journal), ".lock-"+filepath.Base(journal)[:2]))
+	return fileLock(lockPath(journal))
+}
+func lockPath(journal string) string {
+	return filepath.Join(filepath.Dir(journal), ".lock-"+filepath.Base(journal)[:2])
 }
 func checksum(r io.Reader) (sha, md string, n int64, err error) {
 	a := sha256.New()
@@ -395,6 +407,9 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 		return nil
 	}
 	n, e := io.CopyN(w, observe(res.Body, c.activity, false), to-from+1)
+	if c.fetchVerified != nil && e == nil {
+		c.fetchVerified.Add(n)
+	}
 	c.activity.finishAttempt(e == nil && n == to-from+1)
 	if e == io.EOF || n != to-from+1 && e == nil {
 		return io.ErrUnexpectedEOF

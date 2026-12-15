@@ -66,6 +66,9 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if o.v == nil {
 		o.v = map[string]string{}
 	}
+	if args[0] == "fetch" {
+		return c.fetch(args[1:], o)
+	}
 	args, local, e := c.route(args, o)
 	if e != nil {
 		return nil, e

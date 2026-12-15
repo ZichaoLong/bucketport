@@ -7,6 +7,12 @@ description: Manage OBS files with Bucketport, design and verify small-file bund
 
 Check `bucketport version`, `bucketport help bundle` and the selected station or personal profile. Keep commands scoped to the user's authorized data and requested effects. An OBS path in this tool is relative to that profile or station. A physical object for OMS and a logical member of a bundle have different identities. Never expose a credential, signed URL or unrelated filenames in reports.
 
+## Save an HTTPS file without staging it
+
+- Run `fetch --url-stdin obs:DEST` on the machine whose network should carry the data. Use a protected pipe or a hidden terminal prompt for a signed link. Never echo it or paste it into command arguments. `--dry-run` performs a real GET and can consume a single-use link.
+- Supply a publisher's `--sha256` when available. `--verify` adds one complete, pinned OBS read after publication. A receipt includes the source SHA-256 even when metadata lacks it. Use `checksum` for an independent read.
+- Resume with the same client, space, destination and options. A fresh signed link may require reading the source prefix again. Confirm intent before `fetch --abort obs:DEST`, which drops the unfinished upload and its journal while keeping published objects. See [transfer rules](../../docs/INTERFACE.md#fetch-传输边界).
+
 ## Choose the smallest change
 
 - Keep Parquet and existing tar files unchanged when their own readers already work. For a stable directory of many files, start with `bundle create local:./images obs:images --dry-run`. See [file operations](../../docs/BUNDLE.md).
