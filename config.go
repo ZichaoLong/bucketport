@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.0.0"
+const version = "2.0.1"
 const protocol = 2
 const siteConfig = "/etc/bucketport/site.json"
 
@@ -108,11 +108,15 @@ type Credentials struct{ AK, SK string }
 
 func fail(f string, a ...any) error { return fmt.Errorf(f, a...) }
 func homeDir() string {
-	h, e := os.UserHomeDir()
-	if e != nil {
-		panic(e)
+	if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
+		return h
 	}
-	return h
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return u.HomeDir
+	}
+	fmt.Fprintln(os.Stderr, "bucketport: no home directory found for this account")
+	os.Exit(1)
+	return ""
 }
 func xdg(env, def string) string {
 	p := os.Getenv(env)

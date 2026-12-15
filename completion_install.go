@@ -40,9 +40,10 @@ type profileHook struct {
 }
 
 func completionFiles(system bool) map[string]string {
-	data := filepath.Dir(xdg("XDG_DATA_HOME", ".local/share"))
-	if system {
-		data = "/usr/share"
+	// System installers can be launched by a service manager without HOME.
+	data := "/usr/share"
+	if !system {
+		data = filepath.Dir(xdg("XDG_DATA_HOME", ".local/share"))
 	}
 	files := map[string]string{}
 	if runtime.GOOS == "windows" {
