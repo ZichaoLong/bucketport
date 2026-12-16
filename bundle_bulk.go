@@ -80,7 +80,13 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 	work := make(chan dsFile)
 	var wg sync.WaitGroup
 	failed := make(chan error, 1)
-	for range min(16, max(1, d.client.jobs)) {
+	countWorkers, window := transferWindows(d.client.jobs)
+	prev := d.client
+	worker := *prev
+	worker.dataWindow = window
+	d.client = &worker
+	defer func() { d.client = prev }()
+	for range countWorkers {
 		wg.Go(func() {
 			for f := range work {
 				if err := write(f.Path, f); err != nil {

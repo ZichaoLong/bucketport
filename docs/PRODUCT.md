@@ -8,6 +8,7 @@ Bucketport 帮助用户把文件搬到 OBS，释放磁盘空间，也让训练�
 | --- | --- | --- |
 | 下载链接指向大文件，电脑存不下 | `fetch --url-stdin obs:目标文件` | 在发起端边下载边上传，完成后得到一个普通文件 |
 | 随时替换、移动或分享单个文件 | `put`、`put -r` | 原文件对应的对象。已有 Parquet、tar、压缩包都按普通文件保存 |
+| 反复补齐普通目录的副本 | `sync local:./runs obs:runs --dry-run` 预览后执行 | 普通对象。默认保留冲突，目标独有文件始终保留 |
 | 保存大量稳定的小文件，日后按路径读取 | `bundle create local:./images obs:images` | 索引和分片。Bucketport 按索引还原目录 |
 | 交给浏览器或通用解包工具 | `tar obs:images obs:images.tar` 再 `link obs:images.tar` | 一个可以下载的标准 tar，额外占用 OBS 空间 |
 

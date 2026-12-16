@@ -1,5 +1,11 @@
 # 兼容性与传输验收
 
+## v2.3.0 同步、恢复与分段
+
+- `go test -run 'Sync|UploadBoundaries|MultipartUpgrade|TransferLimits|PagedInventory|DelayedAndInterrupted' .` 覆盖同长度变更、缺少摘要时回读、预演、空目录、重复执行、旧断点、乱序校验和暂时性 HTTP 错误。
+- `BUCKETPORT_TEST_MILLION=1 go test -count=1 -v -run TestPagedInventory .` 对模拟分页服务做百万文件遍历和同步预演。它测量客户端开销，不能表示 OBS 请求速度。单层目录过宽仍会增加同步内存，递归下载还需完整预检路径。
+- 在独立前缀分开测普通目录与 bundle 的制作和恢复，对比完整内容。重复同步改变 0%、1%、10% 和同长度同时间的样本，统计遗漏。使用新挂载比较显式范围提示的实际下载量和相同训练输入。完整应用验收还应分开测本地、SSH 和站点用户、硬配额、并发与中断。
+
 ## v2.2.0 并行传输与挂载
 
 离线运行 `go test -race -count=1 ./...`、`PYTHONPATH=python python3 tests/test_python.py` 和原生终端测试。关键用例包括共用并发上限、乱序返回、模拟请求失败后复用已确认分段、跨相邻缓存块读取、元数据隔离、目录与范围提示以及保序加载。

@@ -21,6 +21,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL OBS`、`get OBS LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `sync SOURCE DESTINATION [--dry-run] [--overwrite] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
@@ -50,6 +51,19 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 ```json
 {"entries":[{"name":"v1.tar","size":1048576,"etag":"0123456789abcdef0123456789abcdef"}]}
 ```
+
+## 单向目录同步
+
+`sync` 至少一端为 OBS。使用 `local:` 与 `obs:` 前缀。两个 OBS 目录之间也支持 `NAME:/绝对路径` 的个人入口，要求同一区域、有可访问两端的身份、物理前缀互不包含。每次只处理一个方向。目录中不允许隐含删除或跟随符号链接。兼容普通非 Bucketport 对象，同长度时优先采用对象记录的 SHA-256，没有摘要时按对象身份回读。请在数据稳定、元数据可信时运行。独立审计内容可另用 `checksum`。
+
+| JSON 字段 | 含义 |
+| --- | --- |
+| `dry_run`、`seconds` | 是否预演和遍历阶段耗时 |
+| `scanned`、`created`、`updated`、`skipped` | 扫描文件数，新增、替换、相同跳过数。预演时为预计值 |
+| `directories_created`、`bytes`、`verification_bytes` | 新建逻辑目录数，复制内容字节数，比较时额外从 OBS 回读的字节数 |
+| `conflicts`、`failed`、`issues`、`preview` | 冲突与失败数。问题与预演变更各最多列举 20 个样例，空列表可省略 |
+
+预演仅有冲突时退出码为 0。正式执行出现冲突，或任一模式遇到失败，退出码非零。已开始遍历时标准输出仍有摘要，标准错误含错误对象。参数、权限或入口检查失败可能只有标准错误。源数据并发变化时不保证整次同步的一致性。
 
 ## 传输与集成边界
 

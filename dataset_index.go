@@ -357,8 +357,11 @@ func (d *dsRead) directory(rel string, visit func(dsFile) error) error {
 func storedRange(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, start, end int64) ([]byte, error) {
 	return ranged(c, cache, scope, key, obj, lo, hi, start, end, false)
 }
+func rangeIdentity(scope, key string, obj Info) string {
+	return scope + "\x00" + key + "\x00" + obj.ETag + "\x00" + obj.Version
+}
 func ranged(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, start, end int64, speculative bool) ([]byte, error) {
-	id := scope + "\x00" + key + "\x00" + obj.ETag + "\x00" + obj.Version
+	id := rangeIdentity(scope, key, obj)
 	checked := false
 	result, err := cache.window(id, lo, hi, start, end, speculative, func(a, b int64) ([]byte, error) {
 		data := make([]byte, b-a)

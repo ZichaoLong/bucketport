@@ -93,6 +93,39 @@ func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 		}
 		return nil
 	}
+	return publishMember(dir, dst, v, r, ow, checkpoints)
+}
+
+// The caller has already checked the target. Publish by descriptor, with
+// a no-replace operation unless the caller explicitly requested overwrite.
+func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string) error {
+	if !localComponent(dst) {
+		return fail("unsupported local name %q", dst)
+	}
+	var e error
+	// An anonymous inode needs no recovery journal. A crash before link
+	// releases it automatically. Never replace a concurrent creator.
+	if !ow && v.Size <= 1<<20 {
+		if tmp, publish, release := anonymousMember(dir, dst); tmp != nil {
+			defer release()
+			defer tmp.Close()
+			if e = fillMember(tmp, v, r); e != nil {
+				return e
+			}
+			if e = publish(); e == nil {
+				return syncDownloadDir(dir)
+			}
+			if errors.Is(e, os.ErrExist) {
+				return fault("exists", "destination exists")
+			}
+			// Some filesystems allow O_TMPFILE but not linking. Fall back
+			// to the regular publication path without fetching a second time.
+			if _, e = tmp.Seek(0, 0); e != nil {
+				return e
+			}
+			r = tmp
+		}
+	}
 	journal := filepath.Join(checkpoints, "downloads", digestID("restore", hexID())+".json")
 	tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
 	tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -114,18 +147,7 @@ func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 		return e
 	}
 	defer os.Remove(journal)
-	sum := sha256.New()
-	n, e := io.Copy(io.MultiWriter(tmp, sum), r)
-	if e != nil {
-		return e
-	}
-	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
-		return fail("file checksum differs")
-	}
-	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
-		return e
-	}
-	if e = tmp.Sync(); e != nil {
+	if e = fillMember(tmp, v, r); e != nil {
 		return e
 	}
 	if e = tmp.Close(); e != nil {
@@ -143,4 +165,23 @@ func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 		return e
 	}
 	return syncDownloadDir(dir)
+}
+
+func fillMember(tmp *os.File, v restoreMember, r io.Reader) error {
+	var e error
+	sum := sha256.New()
+	n, e := io.Copy(io.MultiWriter(tmp, sum), r)
+	if e != nil {
+		return e
+	}
+	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+		return fail("file checksum differs")
+	}
+	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
+		return e
+	}
+	if e = tmp.Sync(); e != nil {
+		return e
+	}
+	return nil
 }

@@ -42,6 +42,8 @@ for platform in linux darwin windows; do
         install -m 0644 python/bucketport/*.py "$dir/python/bucketport/"
         install -m 0644 examples/*.py "$dir/examples/"
         cp -R skills "$scratch/extra/." "$dir/"
+        mkdir -p "$dir/benchmarks"
+        install -m 0644 benchmarks/matrix.py benchmarks/README.md "$dir/benchmarks/"
         if [[ $platform == linux ]]; then cp -R deploy "$dir/"; fi
         cp -R "$scratch/licenses" "$dir/"
         if [[ $platform == windows ]]; then

@@ -140,12 +140,12 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 		if err != nil {
 			return err
 		}
+		defer dir.Close()
 		ok, err := restoreExisting(dir, path.Base(name), member, o.b["overwrite"])
-		dir.Close()
 		if err != nil || ok {
 			return err
 		}
-		return writeMember(root, name, member, &dsMemberReader{d: d, f: v}, o.b["overwrite"], d.client.checkpointBase())
+		return publishMember(dir, path.Base(name), member, &dsMemberReader{d: d, f: v}, o.b["overwrite"], d.client.checkpointBase())
 	}
 	if f.Dir && rel == "" {
 		e = d.inShardOrder(visit, write)
@@ -174,7 +174,7 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 	return map[string]any{"local": root, "files": plan.Files, "bytes": plan.Bytes}, nil
 }
 
-func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
+func (c *Client) downloadOrdinary(p, local string, o options, known Info) (any, error) {
 	recursive := o.b["recursive"]
 	move := o.b["move-out"]
 	if move && (p == c.h.Home || p == "/public" || p == "/home" || p == "/") {
@@ -197,6 +197,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 	}
 	var files []item
 	var downloads treePlan
+	var one Info
 	add := func(k string, i Info) error {
 		if hiddenDatasetPath(k) {
 			return fail("目录中含 bundle，请单独对该 bundle 使用 get -r 或 cp -r")
@@ -204,6 +205,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 		name := datasetRelative(p, k)
 		if !recursive {
 			name = filepath.Base(local)
+			one = i
 		}
 		if move {
 			var err error
@@ -226,11 +228,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 	if recursive {
 		e = c.walkEntries(p, add)
 	} else {
-		var i Info
-		i, e = c.stat(p)
-		if e == nil {
-			e = add(p, i)
-		}
+		e = add(p, known)
 	}
 	if e != nil {
 		return nil, e
@@ -245,7 +243,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 	if recursive {
 		v, e = c.downloadTree(downloads, local, o.b["overwrite"])
 	} else {
-		v, e = c.get(p, local, o.b["overwrite"])
+		v, e = c.getKnown(p, local, one, o.b["overwrite"])
 	}
 	if !move {
 		return v, e

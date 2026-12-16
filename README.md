@@ -1,6 +1,6 @@
 # Bucketport
 
-Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`du`、`put`、`get`、`fetch`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
+Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`du`、`put`、`get`、`sync`、`fetch`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
 
 日常文件直接上传。大量小文件可合成一个 **bundle**，按原目录浏览、恢复和训练。Linux 只读挂载提供文件路径。见[存储方式选择](docs/PRODUCT.md)和[训练读取](docs/TRAINING.md)。
 
@@ -31,6 +31,8 @@ exit
 ```
 
 `put -r` 将目录内的普通文件逐个上传，每个文件都可单独浏览和取回，默认保留本地源。传输期间终端会显示已核验文件数、字节数、速度和当前活动。脚本可执行 `bucketport --host obs-site put -r ./dir dir --json`。来源和目标写成 `local:` 和 `obs:`。方向固定的 `put` 和 `get` 可以省略前缀。大量小文件可用 `bundle create local:./images obs:images`，进入带有 `[bundle]` 的目录即可按路径读取。[用户指南](docs/USER.md)
+
+**反复备份同一个目录**　先用 `sync local:./runs obs:runs --dry-run` 预览差异。去掉 `--dry-run` 后补齐缺少的文件，保留冲突。需要替换内容不同的文件时显式加 `--overwrite`。目标独有的文件始终保留。[单向同步](docs/USER.md#单向同步普通目录)
 
 **手上有下载链接，磁盘放不下整个文件**　运行 `bucketport --host obs-site fetch --url-stdin obs:downloads/data.bin`，按提示粘贴 HTTPS 文件直链。下载和上传都走发起端的网络。中断后重跑可续传。详见[直链存入 OBS](docs/USER.md#直链存入-obs)。
 
@@ -71,7 +73,7 @@ link exports/example.tar
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v2.2.0-darwin-arm64
+package=bucketport-v2.3.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -81,7 +83,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v2.2.0-windows-amd64'
+$package = 'bucketport-v2.3.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -210,11 +212,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v2.2.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/bucketport-v2.2.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v2.2.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v2.3.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/SHA256SUMS

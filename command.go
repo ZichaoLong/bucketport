@@ -69,7 +69,11 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if args[0] == "fetch" {
 		return c.fetch(args[1:], o)
 	}
-	args, local, e := c.route(args, o)
+	var local bool
+	var e error
+	if args[0] != "sync" {
+		args, local, e = c.route(args, o)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -102,15 +106,15 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		}
 		return c.execute(args[1:], o)
 	}
-	if (needsCheckpoint(args, o) || op == "cp") && !o.b["dry-run"] {
+	if (needsCheckpoint(args, o) || op == "cp" || op == "sync") && !o.b["dry-run"] {
 		release, err := c.useCheckpoints()
 		if err != nil {
 			return nil, err
 		}
 		defer release()
 	}
-	transfer := slices.Contains([]string{"put", "get", "checksum", "pack"}, op)
-	if op == "put" || op == "get" || op == "status" || op == "pack" {
+	transfer := slices.Contains([]string{"put", "get", "checksum", "pack", "sync"}, op)
+	if op == "sync" || op == "put" || op == "get" || op == "status" || op == "pack" || op == "cp" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
 			return nil, err
@@ -130,6 +134,9 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
 		c.progress = startProgress(!o.b["json"])
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
+	}
+	if op == "sync" {
+		return c.syncCommand(args, o)
 	}
 	if result, handled, e := c.files(args, o); handled || e != nil {
 		return result, e

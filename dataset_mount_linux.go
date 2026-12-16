@@ -476,6 +476,13 @@ func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.Rea
 	}
 	scope := mountScope(c, n.p)
 	end := off + size
+	if n.m.cache.explicitRange(rangeIdentity(scope, n.p, h.raw), off, end, false) {
+		data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, off, end)
+		if e != nil {
+			return nil, mountErr(e)
+		}
+		return fuse.ReadResultData(data), 0
+	}
 	start, stop, ahead := h.stream.windows(off, end, h.raw.Size)
 	if ahead > stop {
 		budget := min(ahead-stop, n.m.cache.Budget/4)
@@ -607,7 +614,7 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 		defer func() { m.mu.Lock(); m.hints[id.uid]--; m.mu.Unlock() }()
 		plan, e := m.hintPlan(c, h)
 		if e == nil {
-			e = m.fetchPlan(c, plan)
+			e = m.fetchPlan(c, plan, len(h.Ranges) > 0)
 		}
 		if e != nil {
 			log.Printf("prefetch uid=%d: %v", id.uid, e)
@@ -785,9 +792,12 @@ func (m *dsMount) hintPlan(c *Client, h dsHint) ([]dsPlanned, error) {
 			plan = appendReadRange(plan, path.Join(h.Root, r.Path), v.raw, r.Offset, r.Length)
 		}
 	}
+	if len(h.Ranges) > 0 {
+		return mergeReadPlan(plan, 0), nil
+	}
 	return planHints(plan, m.cache.mergeGap(), m.cache.Budget), nil
 }
-func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned) error {
+func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned, explicit bool) error {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var first error
@@ -807,6 +817,9 @@ func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned) error {
 				mu.Unlock()
 				m.prefetchSlots <- struct{}{}
 				_, e := ranged(c, m.cache, mountScope(c, r.key), r.key, r.object.info(), r.start, r.end, r.start, r.end, true)
+				if explicit && e == nil {
+					m.cache.explicitRange(rangeIdentity(mountScope(c, r.key), r.key, r.object.info()), r.start, r.end, true)
+				}
 				<-m.prefetchSlots
 				if e != nil {
 					mu.Lock()

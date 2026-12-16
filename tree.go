@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -49,7 +50,7 @@ func (c *Client) walkEntries(prefix string, yield func(string, Info) error) erro
 	visit = func(dir string) error {
 		cursor := ""
 		for {
-			pg, e := c.list(dir, cursor, 1000, true)
+			pg, e := c.readPage(dir, cursor, 1000)
 			if e != nil {
 				return e
 			}
@@ -100,6 +101,14 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 		}
 		files, e = c.walk(p)
 		if e != nil {
+			return nil, e
+		}
+	}
+	for _, k := range files {
+		if hiddenDatasetPath(k) || protectedShard(k) {
+			return nil, fail("目录中含 bundle，已保留。请单独处理该 bundle")
+		}
+		if e = c.ordinaryObject(k); e != nil {
 			return nil, e
 		}
 	}
@@ -155,6 +164,17 @@ type treeFile struct {
 }
 type treeProducer func(func(treeFile) error) error
 
+// Allow metadata lookups, checks and fsync to overlap without changing
+// the number of simultaneous object bodies authorized by --jobs.
+func transferWindows(jobs int) (int, chan struct{}) {
+	width := min(16, max(1, jobs))
+	count := width
+	if width > 1 {
+		count = min(32, width*2)
+	}
+	return count, make(chan struct{}, width)
+}
+
 func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeFile) (bool, error)) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -165,30 +185,42 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	var done atomic.Int64
 	stop := func(err error) { once.Do(func() { first = err; cancel() }) }
 	slots := make(chan struct{}, min(16, max(1, c.jobs)))
-	for range cap(slots) {
+	// Small files spend much of their time on metadata and fsync. Overlap
+	// that work while independently limiting actual transfers, including
+	// multipart PUT and GET, to the requested width.
+	count, window := transferWindows(cap(slots))
+	for range count {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			worker := *c
 			worker.slots = slots
+			worker.dataWindow = window
 			worker.pages = map[string]cachedPage{}
 			for task := range tasks {
 				if ctx.Err() != nil {
 					return
 				}
-				select {
-				case slots <- struct{}{}:
-				case <-ctx.Done():
-					return
+				small := task.size > 0 && task.size <= 1<<20
+				if !small {
+					select {
+					case slots <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
 				}
 				if ctx.Err() != nil {
-					<-slots
+					if !small {
+						<-slots
+					}
 					return
 				}
 				worker.activity = c.progress.start(task.local, task.size)
 				skip, err := transfer(&worker, task)
 				worker.activity.end(err == nil, skip)
-				<-slots
+				if !small {
+					<-slots
+				}
 				if err != nil {
 					stop(err)
 					return
@@ -242,7 +274,7 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 
 // Reuse the listing only for the conditional GET. Its ETag does not replace
 // the version, size and digest checks against the current object before publish.
-func (c *Client) smallTreeFile(dir *os.Root, name string, f treeFile, ow bool) error {
+func (c *Client) smallTreeFile(dir *os.Root, name string, f treeFile) error {
 	unlock, err := downloadLock(dir, name)
 	if err != nil {
 		return err
@@ -261,7 +293,7 @@ func (c *Client) smallTreeFile(dir *os.Root, name string, f treeFile, ow bool) e
 	if current.Size != f.size || current.ETag != actual.ETag || objectVersion(current.Version) != objectVersion(actual.Version) || current.Modified != f.listed.Modified || current.SHA != "" && current.SHA != sha {
 		return fault("conflict", "source changed or checksum mismatch during download")
 	}
-	return writeVerifiedMember(dir, name, restoreMember{Size: f.size, SHA: sha, Mode: 0600}, bytes.NewReader(buf), ow, c.checkpointBase())
+	return writeVerifiedMember(dir, name, restoreMember{Size: f.size, SHA: sha, Mode: 0600}, bytes.NewReader(buf), false, c.checkpointBase())
 }
 func (c *Client) downloadTree(t treePlan, local string, ow bool) (any, error) {
 	local, _, e := resolveLocalRoot(local)
@@ -302,7 +334,7 @@ func (c *Client) downloadTree(t treePlan, local string, ow bool) (any, error) {
 			name := path.Base(f.local)
 			if f.size > 0 && f.size <= 1<<20 && etagRE.MatchString(f.listed.ETag) {
 				if _, err := dir.Lstat(name); errors.Is(err, os.ErrNotExist) {
-					return false, worker.smallTreeFile(dir, name, f, ow)
+					return false, worker.smallTreeFile(dir, name, f)
 				}
 			}
 			info, er := worker.stat(f.key)
@@ -664,6 +696,25 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 				}
 			}
 		}
+	}
+	if op == "cp" && recursive && len(files) > 1 {
+		if e = parallelParts(c, len(files), func(_ *Client, i int) error {
+			key := files[i]
+			dest := dp + strings.TrimPrefix(key, sp)
+			worker := *dst
+			worker.pages = make(map[string]cachedPage)
+			if err := worker.writable(strings.TrimSuffix(dest, "/")); err != nil {
+				return err
+			}
+			if err := copyOne(src, key, &worker, dest, false, ow, ""); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+			return nil
+		}); e != nil {
+			return nil, e
+		}
+		clear(c.pages)
+		return map[string]any{"objects": len(files), "route": "OBS service-side copy", "moved": false}, nil
 	}
 	start := 0
 	progress := ""

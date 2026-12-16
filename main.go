@@ -21,13 +21,13 @@ import (
 
 const usage = `Bucketport ` + version + ` — OBS file manager
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | fetch | tar | link | checksum | cp | mv | rm
+  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | sync | fetch | tar | link | checksum | cp | mv | rm
   bucketport config default [--profile ALIAS | --host SSH_ALIAS]
   bucketport help COMMAND                 bucketport help profile add
   bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
   local:./file   客户端路径       obs:/public   当前 OBS 空间
   pwd ls cd stat du cat less head tail     浏览文件
-  put get fetch cp mv mkdir rmdir rm tar link    传输与管理
+  put get sync fetch cp mv mkdir rmdir rm tar link    传输与管理
   bucketport help bundle      大量小文件的存放与读取
   bucketport help training    训练读取与 Python 辅助包
 `
@@ -327,6 +327,9 @@ func emit(v any, machine bool) error {
 			}
 			fmt.Fprintf(os.Stdout, "底层数据分片 %v 个 · 目标 %v MiB\n内容版本 %v\n布局摘要 %v\n", r["shards"], r["shard_mib"], r["data_version"], r["layout_sha256"])
 			return nil
+		case syncResult:
+			r.print()
+			return nil
 		case duReport:
 			return r.print(os.Stdout)
 		case fetchReceipt:
@@ -385,6 +388,19 @@ func (c *Client) list(p, marker string, limit int, refresh bool) (Page, error) {
 	if v, ok := c.pages[key]; ok && !refresh && time.Now().Before(v.expires) {
 		return v.p, nil
 	}
+	page, e := c.readPage(p, marker, limit)
+	if e != nil {
+		return Page{}, e
+	}
+	if len(c.pages) > 512 {
+		clear(c.pages)
+	}
+	c.pages[key] = cachedPage{page, time.Now().Add(4 * time.Second)}
+	return page, nil
+}
+
+// Inventory walks consume each page once. Keep them out of the shell cache.
+func (c *Client) readPage(p, marker string, limit int) (Page, error) {
 	a, e := c.s.Call(Request{Op: "ls", Path: p, Marker: marker, Limit: limit})
 	if e != nil {
 		return Page{}, e
@@ -393,10 +409,9 @@ func (c *Client) list(p, marker string, limit int, refresh bool) (Page, error) {
 		return Page{}, fail("missing listing")
 	}
 	sort.Slice(a.Page.Entries, func(i, j int) bool { return a.Page.Entries[i].Key < a.Page.Entries[j].Key })
-	if len(c.pages) > 512 {
-		clear(c.pages)
+	if a.Page.Next != "" && a.Page.Next == marker {
+		return Page{}, fail("repeated page marker")
 	}
-	c.pages[key] = cachedPage{*a.Page, time.Now().Add(4 * time.Second)}
 	return *a.Page, nil
 }
 func (c *Client) execute(args []string, o options) (any, error) {
@@ -617,9 +632,7 @@ func (c *Client) shell() error {
 			if e == nil {
 				var v any
 				v, e = c.cmd(a, o)
-				if e == nil {
-					e = emit(v, o.b["json"])
-				}
+				e = commandOutput(v, e, o.b["json"])
 			}
 		}
 		if e != nil {
@@ -828,10 +841,16 @@ func run(a []string) (err error) {
 	delete(o.v, "host")
 	delete(o.v, "profile")
 	v, e := c.cmd(args, o)
-	if e != nil {
-		return e
+	return commandOutput(v, e, o.b["json"])
+}
+func commandOutput(v any, e error, jsonMode bool) error {
+	_, partial := v.(syncResult)
+	if e == nil || partial {
+		if out := emit(v, jsonMode); out != nil {
+			return out
+		}
 	}
-	return emit(v, o.b["json"])
+	return e
 }
 func main() {
 	if e := run(os.Args[1:]); e != nil {

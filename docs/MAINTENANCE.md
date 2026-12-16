@@ -9,7 +9,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 | 命令、参数、JSON 和终端 | `main.go`、`paths.go`、`files.go`、`display.go`、`command.go`、`help.go`、`completion.go`、`completions/` | 非交互命令与 shell 分别调度。更新帮助、补全和接口文档，并验证 stdout、stderr、退出码 |
 | 配置、安装和服务 | `config.go`、`lifecycle.go`、`completion_install.go` | 系统与个人收据独立。配置导出仅带可移植字段。升级、卸载、重装和清除各有不同的状态保留范围 |
 | 身份、SSH、云权限 | `server_linux.go`、`bindings_linux.go`、`session.go`、`cloud.go` | 从已连接的 Unix socket 取 UID，将虚拟路径解析到成员或公共前缀。SSH bridge 复用控制连接。数据票据限定对象、方法和有效期 |
-| 并发、文件传输和云内复制 | `command.go`、`limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`parallel.go`、`tree.go` | 本机系统入口使用站点数据名额，个人和 SSH 入口使用客户机并发。站点另行调度控制请求。普通上传、下载的文件与分段共用名额。检查乱序返回、断点和身份变化。跨入口复制还要核对物理位置和云身份 |
+| 并发、文件传输和云内复制 | `command.go`、`limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`parallel.go`、`tree.go`、`sync.go` | 本机系统入口使用站点数据名额，个人和 SSH 入口使用客户机并发。站点另行调度控制请求。普通上传、下载的文件与分段共用名额。检查乱序返回、断点和身份变化。跨入口复制还要核对物理位置和云身份 |
 | HTTPS 直链存入 OBS | `fetch.go`、`fetch_source.go`、`fetch_stream.go`、`fetch_progress.go` | 只在客户机打开来源。检查中断时已确认的 SHA-256 状态、OBS 分段回执链、发布与回读重试。运行 `go test -run Fetch ./...`，可选大文件测试见[验收](ACCEPTANCE.md) |
 | OBS 目录容量 | `du.go`、`cloud.go`、`session.go` | 服务端逐页统计，客户机合并并排序。检查对象与标记的大小、虚拟根的权限、分组和控制消息内容。用 `go test -run DirectoryUsage ./...` 运行专项用例 |
 | OBS 目录打包和浏览器链接 | `pack.go`、`pack_tar.go`、`cloud.go`、`session.go` | 私有分页清单固定输入，分段回执与 OBS 列表核对后跳过正文。合并确认用对象上的任务 ID。浏览器签名独立于普通传输票据。对应测试见 `pack_test.go`、`pack_live_test.go` 和 `link_test.go` |
@@ -33,6 +33,8 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 - **发行许可。** v0.3.1 包附有 Go、OBS SDK 及运行时依赖的许可和声明。仓库尚未声明 Bucketport 自身的再分发许可，许可证选择由项目所有者决定。
 
 ## 验证与发行
+
+[通用对照工具](https://github.com/ZichaoLong/bucketport/tree/main/benchmarks)可生成独立样本并核对每个恢复文件。性能验收分开记录程序返回和落盘耗时。先做小规模验证，再测目录、增量、单文件、训练与故障。发布包不包含任何站点的凭据、路径和原始记录。
 
 1. 在 Linux 源码目录运行 `PYTHONPATH=python python3 tests/test_python.py`、 `go test -race -count=1 ./...`、`go vet ./...`、`go mod verify`。可用 `go test -cover -count=1 ./...` 查看当前平台的语句覆盖率。v0.3.1 本次 Linux AMD64 验证运行了 24 个顶层测试，覆盖率为 38.7%。另用隔离安装验证了升级、卸载保留配置、重装、清除和外部 CSV 保留。
 2. 构建后在 Unix 运行 `python3 tests/terminal.py /path/to/bucketport` 检查真实终端输入、Tab、退出和管道 JSON。原生 CI 在 Linux、macOS、Windows 的 AMD64、ARM64 上运行源码测试和 vet。发布工作流还会下载对应平台的发行包，核对清单和版本，再用包内二进制验证终端及个人安装。[原生工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml)

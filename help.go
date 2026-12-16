@@ -41,6 +41,7 @@ var commands = map[string]commandDoc{
 	"ls":                {"ls [OBS_DIR]", "浏览本身份可见的目录。[bundle] 目录内只读。", "refresh limit cursor shards", "ls /public"},
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
 	"stat":              {"stat OBS", "查看对象大小和身份。", "", "stat runs/log.txt"},
+	"sync":              {"sync SOURCE DESTINATION", "单向同步目录内容，两端写明 local: 或 obs:。新增缺少的文件，跳过相同内容。\n  内容不同默认保留并报告冲突，加 --overwrite 才更新。不删除目标多余文件。\n  --dry-run 预演可能回读缺少摘要的对象。请在目录稳定时执行。bundle 请使用 get -r。", "overwrite jobs dry-run", "sync local:./project obs:project --dry-run"},
 	"put":               {"put LOCAL OBS", "上传单个文件，-r 上传目录。默认保留源文件，--remove-source 在核验后清理。", "recursive overwrite remove-source jobs dry-run", "put -r ./runs runs"},
 	"get":               {"get OBS LOCAL", "下载单个文件，-r 下载目录。已有不同内容的目标需要显式覆盖。", "recursive overwrite jobs dry-run", "get -r runs/exp01 ./exp01"},
 	"link":              {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
@@ -126,10 +127,11 @@ const shellHelp = `Bucketport
   ls   cd   pwd   cat   less             浏览文件
   put 本地路径 OBS路径                    上传
   get OBS路径 本地路径                    下载
+  sync local:源目录 obs:目标目录         单向同步，也可反向
   fetch 链接 obs:目标文件                 从 HTTPS 直链传入 OBS
   cp   mv   rm   mkdir                   管理文件
 
-  上传下载目录需加 -r 参数
+  put 和 get 上传下载目录需加 -r 参数
   [bundle] 内部只读。大量小文件如何打包，见 help bundle
 
   help 查看更多命令，help <命令> 查看用法

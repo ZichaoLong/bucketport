@@ -15,6 +15,7 @@ type dsBlock struct {
 	ready                chan struct{}
 	item                 *list.Element
 	prefetched, consumed bool
+	explicit             bool
 }
 type dsCacheCounters struct {
 	Demand        int64 `json:"demand_bytes"`
@@ -304,4 +305,21 @@ func planHints(spans []dsPlanned, gap, budget int64) []dsPlanned {
 		i = j
 	}
 	return out
+}
+
+// A range hint describes sparse access. Keep the indication on the cached
+// spans themselves so replacement or eviction discards it automatically.
+func (c *dsCache) explicitRange(id string, lo, hi int64, mark bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	blocks := c.objects[id]
+	i := sort.Search(len(blocks), func(i int) bool { return blocks[i].hi > lo })
+	for ; i < len(blocks) && blocks[i].lo < hi; i++ {
+		if mark {
+			blocks[i].explicit = true
+		} else if blocks[i].explicit {
+			return true
+		}
+	}
+	return false
 }

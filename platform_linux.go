@@ -3,6 +3,7 @@ package main
 import (
 	"golang.org/x/sys/unix"
 	"os"
+	"strconv"
 	"syscall"
 )
 
@@ -20,4 +21,21 @@ func downloadBirth(f *os.File, _ os.FileInfo) int64 {
 		return st.Btime.Sec*1e9 + int64(st.Btime.Nsec)
 	}
 	return 0
+}
+
+// Link via procfs so unprivileged members need no CAP_DAC_READ_SEARCH.
+func anonymousMember(dir *os.Root, name string) (*os.File, func() error, func()) {
+	d, e := dir.Open(".")
+	if e != nil {
+		return nil, nil, nil
+	}
+	fd, e := unix.Openat(int(d.Fd()), ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, 0600)
+	if e != nil {
+		d.Close()
+		return nil, nil, nil
+	}
+	f := os.NewFile(uintptr(fd), "anonymous download")
+	return f, func() error {
+		return unix.Linkat(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(int(f.Fd())), int(d.Fd()), name, unix.AT_SYMLINK_FOLLOW)
+	}, func() { d.Close() }
 }

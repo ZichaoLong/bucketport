@@ -65,6 +65,13 @@ func (p *progress) discover(n int64) {
 		p.mu.Unlock()
 	}
 }
+func (p *progress) scanning() {
+	if p != nil {
+		p.mu.Lock()
+		p.scanned = false
+		p.mu.Unlock()
+	}
+}
 func (p *progress) scannedAll() {
 	if p != nil {
 		p.mu.Lock()
@@ -211,7 +218,31 @@ func observeHash(r io.Reader, a *activity) io.Reader {
 
 // Only the local system entry shares the station's data slots. Holding the
 // socket for the HTTPS request releases the slot even if the client exits.
+// Include data requests issued by overlapped metadata workers in the
+// same per-command window, including personal profiles and SSH clients.
 func (c *Client) permit() (context.Context, func(), error) {
+	window := c.dataWindow
+	if window == nil {
+		return c.sitePermit()
+	}
+	ctx := c.fetchContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case window <- struct{}{}:
+	case <-ctx.Done():
+		return ctx, nil, ctx.Err()
+	}
+	ctx, closeFn, e := c.sitePermit()
+	if e != nil {
+		<-window
+		return ctx, nil, e
+	}
+	return ctx, func() { closeFn(); <-window }, nil
+}
+
+func (c *Client) sitePermit() (context.Context, func(), error) {
 	ctx := context.Background()
 	if c.fetchContext != nil {
 		ctx = c.fetchContext

@@ -119,6 +119,48 @@ func (c *Client) ordinaryPage(p string, o options) (Page, error) {
 	return pg, nil
 }
 
+// A short command over SSH can otherwise pay a network round trip for
+// each path component before it even asks about the object. Only speculate
+// on metadata. Resolve the closest enclosing bundle first, just as on the
+// sequential path. Never retain negative results between commands.
+func (c *Client) readLocation(p string) (*dsRead, string, Info, error) {
+	var file Info
+	var objectErr error
+	cur := p
+	for first := true; ; first = false {
+		var group sync.WaitGroup
+		if first {
+			group.Go(func() { file, objectErr = c.stat(p) })
+		}
+		var roots [3]string
+		var errs [3]error
+		for j := range roots {
+			if cur == "/" || cur == "/home" || cur == "/public" || cur == c.h.Home {
+				break
+			}
+			roots[j] = cur
+			cur = path.Dir(cur)
+			group.Go(func() { _, errs[j] = c.stat(publicationKey(roots[j], 0)) })
+		}
+		group.Wait()
+		for j, root := range roots {
+			if root == "" {
+				return nil, "", file, objectErr
+			}
+			if errs[j] == nil {
+				d, e := openDataset(c, root, nil, newPageCache(32<<20))
+				if e != nil {
+					return nil, "", Info{}, e
+				}
+				return d, datasetRelative(root, p), Info{}, nil
+			}
+			if !isCode(errs[j], "not_found") && !isCode(errs[j], "path") {
+				return nil, "", Info{}, errs[j]
+			}
+		}
+	}
+}
+
 func (c *Client) files(a []string, o options) (any, bool, error) {
 	op := a[0]
 	if op == "view" {
@@ -223,7 +265,24 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 			return v, true, e
 		}
 	}
-	d, rel, e := c.findDataset(p)
+	var d *dsRead
+	var rel string
+	var one Info
+	var e error
+	if op == "stat" || op == "get" && !o.b["recursive"] {
+		d, rel, one, e = c.readLocation(p)
+		if op == "stat" && d == nil {
+			if isCode(e, "not_found") || isCode(e, "path") {
+				pg, er := c.list(p, "", 1, true)
+				if er == nil && (pg.MarkerObject || len(pg.Entries) > 0 || pg.Next != "" || p == c.h.Home || p == "/public") {
+					return Info{Dir: true, Key: p}, true, nil
+				}
+			}
+			return one, true, e
+		}
+	} else {
+		d, rel, e = c.findDataset(p)
+	}
 	if e != nil {
 		return nil, true, e
 	}
@@ -263,16 +322,6 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		}
 		return v, true, e
 	}
-	if op == "stat" {
-		v, e := c.execute(a, o)
-		if isCode(e, "not_found") || isCode(e, "path") {
-			pg, er := c.list(p, "", 1, true)
-			if er == nil && (pg.MarkerObject || len(pg.Entries) > 0 || pg.Next != "" || p == c.h.Home || p == "/public") {
-				return Info{Dir: true, Key: p}, true, nil
-			}
-		}
-		return v, true, e
-	}
 	if op == "rm" {
 		if p == "/" || p == "/home" || p == c.h.Home || p == "/public" {
 			return nil, true, fail("不能删除空间根目录")
@@ -282,7 +331,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		}
 	}
 	if op == "get" {
-		v, e := c.downloadOrdinary(p, a[2], o)
+		v, e := c.downloadOrdinary(p, a[2], o, one)
 		return v, true, e
 	}
 	return nil, false, nil

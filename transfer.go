@@ -10,10 +10,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +47,7 @@ type Client struct {
 	pages            map[string]cachedPage
 	jobs             int
 	slots            chan struct{}
+	dataWindow       chan struct{}
 	progress         *progress
 	activity         *activity
 }
@@ -98,7 +101,18 @@ func md5Hex(s string) string {
 }
 func verified(i Info, sha string, size int64) bool { return i.Size == size && i.SHA == sha }
 func retryData(e error) bool {
-	return isCode(e, "data_transport") || isCode(e, "data_http") || errors.Is(e, io.ErrUnexpectedEOF)
+	if isCode(e, "data_transport") || errors.Is(e, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var f *Fault
+	if !errors.As(e, &f) || f.Code != "data_http" {
+		return false
+	}
+	switch f.Message {
+	case "408", "429", "500", "502", "503", "504":
+		return true
+	}
+	return false
 }
 func (c *Client) send(r Request, body io.ReaderAt, n int64) (string, error) {
 	var last error
@@ -110,7 +124,7 @@ func (c *Client) send(r Request, body io.ReaderAt, n int64) (string, error) {
 			return et, nil
 		}
 		last = e
-		if !retryData(e) {
+		if attempt == 2 || !retryData(e) {
 			break
 		}
 		time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
@@ -158,10 +172,105 @@ type fileMark struct {
 	Device, Inode        uint64
 }
 
+const uploadWindow int64 = 32 << 20
+
+func uploadStep(size int64) int64 {
+	switch {
+	case size >= 512<<20:
+		return max(uploadWindow, partSize(size))
+	case size >= 128<<20:
+		return 16 << 20
+	default:
+		return partSize(size)
+	}
+}
+
+// The journal, not the current default, chooses boundaries on resume.
+// Releases before the Step field always used partSize.
+func (u uploadState) layout(n int64) (int64, error) {
+	if u.Step == 0 {
+		return partSize(n), nil
+	}
+	if u.Step == partSize(n) || u.Step == uploadStep(n) {
+		return u.Step, nil
+	}
+	return 0, fail("unsupported upload checkpoint part size")
+}
+
+// SHA-256 metadata must be known at initiation. Save the running hash state
+// at part boundaries in memory only. Each sender independently checks that
+// its exact bytes advance the matching prefix to the expected digest.
+type uploadSpan struct {
+	start hash.Hash
+	end   []byte
+}
+
+func planUpload(h hash.Hash, r io.Reader, n, step int64) (int64, []uploadSpan, error) {
+	buf := make([]byte, 512<<10)
+	cl, ok := h.(hash.Cloner)
+	if !ok {
+		k, e := io.CopyBuffer(h, r, buf)
+		return k, nil, e
+	}
+	var parts []uploadSpan
+	var done int64
+	for done < n {
+		state, e := cl.Clone()
+		if e != nil {
+			return done, nil, e
+		}
+		length := min(step, n-done)
+		k, e := io.CopyBuffer(h, io.LimitReader(r, length), buf)
+		if e != nil {
+			return done, nil, e
+		}
+		if k != length {
+			return done + k, nil, io.ErrUnexpectedEOF
+		}
+		parts = append(parts, uploadSpan{state, h.Sum(nil)})
+		done += k
+	}
+	return done, parts, nil
+}
+
+// Unlike downloads, confirmed parts can finish out of order. Never let a
+// slow early PUT idle all other lanes. Only the coordinator writes the journal.
+func parallelParts(c *Client, n int, send func(*Client, int) error) error {
+	width, release := c.lanes(n)
+	defer release()
+	ctx := c.fetchContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	var next atomic.Int64
+	for range width {
+		wg.Go(func() {
+			worker := *c
+			worker.fetchContext = ctx
+			for ctx.Err() == nil {
+				j := int(next.Add(1)) - 1
+				if j >= n {
+					return
+				}
+				if e := send(&worker, j); e != nil {
+					cancel(e)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
 type uploadState struct {
 	ID, SHA   string
 	Size      int64
 	Overwrite bool
+	Step      int64
 }
 type receipt struct {
 	Path  string `json:"path"`
@@ -181,6 +290,10 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 		return result, e
 	}
 	defer f.Close()
+	return c.putOpened(f, lp, p, overwrite, remove)
+}
+func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (receipt, error) {
+	result := receipt{Path: p, Route: "client-to-obs"}
 	st, e := f.Stat()
 	if e != nil {
 		return result, e
@@ -194,11 +307,38 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	}
 	c.activity.stage("计算本地哈希")
 	var sha, md string
+	var spans []uploadSpan
+	var source io.ReaderAt = f
 	var n int64
 	if original.Size > 2*block {
+		if c.checkpoints == "" {
+			release, err := c.useCheckpoints()
+			if err != nil {
+				return result, err
+			}
+			defer release()
+		}
+		step := uploadStep(original.Size)
+		var prev uploadState
+		if err := readJSON(c.state("uploads", lp, p), &prev); err == nil {
+			step, e = prev.layout(original.Size)
+			if e != nil {
+				return result, e
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return result, err
+		}
 		h := sha256.New()
-		n, e = io.Copy(h, observeHash(f, c.activity))
+		n, spans, e = planUpload(h, observeHash(f, c.activity), original.Size, step)
 		sha = hex.EncodeToString(h.Sum(nil))
+	} else if original.Size <= 1<<20 {
+		// Keep small PUTs and any retries independent of later writes.
+		buf := make([]byte, original.Size)
+		if _, e = io.ReadFull(observeHash(f, c.activity), buf); e != nil {
+			return result, e
+		}
+		source = bytes.NewReader(buf)
+		sha, md, n = dsHash(buf), md5String(buf), original.Size
 	} else {
 		sha, md, n, e = checksum(observeHash(f, c.activity))
 	}
@@ -211,27 +351,33 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 		return result, fail("source size changed")
 	}
 	if n <= 2*block {
-		_, e = c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md, Overwrite: overwrite}, f, n)
-	} else {
-		if c.checkpoints == "" {
-			release, err := c.useCheckpoints()
-			if err != nil {
-				return result, err
-			}
-			defer release()
+		st, err := f.Stat()
+		if err != nil {
+			return result, err
 		}
-		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original)
+		now, err := fileIdentity(f, st)
+		if err != nil {
+			return result, err
+		}
+		if now != original {
+			return result, fail("source changed before upload")
+		}
+		_, e = c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md, Overwrite: overwrite}, source, n)
+	} else {
+		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original, spans)
 	}
 	if e != nil {
 		return result, e
 	}
 	c.activity.stage("最终核验")
-	remote, e := c.stat(p)
-	if e != nil {
-		return result, e
-	}
-	if !verified(remote, sha, n) {
-		return result, fail("uploaded object verification failed")
+	if n <= 2*block {
+		remote, err := c.stat(p)
+		if err != nil {
+			return result, err
+		}
+		if !verified(remote, sha, n) {
+			return result, fail("uploaded object verification failed")
+		}
 	}
 	if remove {
 		if er := f.Close(); er != nil {
@@ -251,7 +397,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	clear(c.pages)
 	return result, nil
 }
-func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark) error {
+func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark, spans []uploadSpan) error {
 	journal := c.state("uploads", lp, p)
 	unlock, e := checkpointLock(journal)
 	if e != nil {
@@ -274,7 +420,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		if er != nil {
 			return er
 		}
-		saved = uploadState{r.ID, sha, n, overwrite}
+		saved = uploadState{ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
 		if er = writeJSON(journal, saved); er != nil {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
 			return er
@@ -290,9 +436,15 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	for _, part := range existing.Pieces {
 		have[part.Number] = part
 	}
-	step := partSize(n)
+	step, e := saved.layout(n)
+	if e != nil {
+		return e
+	}
 	pieces := make([]Piece, (n+step-1)/step)
 	sentHash := sha256.New()
+	if spans != nil && len(spans) != len(pieces) {
+		return fail("inconsistent part plan")
+	}
 	type sourcePart struct {
 		data   []byte
 		reader io.ReaderAt
@@ -304,20 +456,24 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		length := min(step, n-start)
 		r := io.NewSectionReader(f, start, length)
 		s.size = length
-		if length <= block {
+		var h hash.Hash = sentHash
+		if spans != nil {
+			h = spans[j].start
+		}
+		if length <= max(block, uploadWindow) {
 			// Each PUT (including retries) reads an immutable snapshot. The HTTP
 			// transport may still have the body after returning a transport error.
 			s.data = make([]byte, length)
 			if _, err := io.ReadFull(r, s.data); err != nil {
 				return err
 			}
-			sentHash.Write(s.data)
+			h.Write(s.data)
 			s.reader = bytes.NewReader(s.data)
 			return nil
 		}
 		// Files requiring larger OBS parts still use bounded working memory.
 		m := md5.New()
-		count, err := io.Copy(io.MultiWriter(m, sentHash), r)
+		count, err := io.Copy(io.MultiWriter(m, h), r)
 		if err != nil {
 			return err
 		}
@@ -329,6 +485,14 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		return nil
 	}
 	send := func(worker *Client, j int, s *sourcePart) error {
+		if spans != nil {
+			if err := prepare(j, s); err != nil {
+				return err
+			}
+			if !bytes.Equal(spans[j].start.Sum(nil), spans[j].end) {
+				return fail("source changed; multipart was not committed")
+			}
+		}
 		number := j + 1
 		md := s.md
 		if s.data != nil {
@@ -347,10 +511,15 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		pieces[j] = part
 		return nil
 	}
-	if e = pump(c, len(pieces), prepare, send, nil); e != nil {
+	if spans != nil {
+		e = parallelParts(c, len(pieces), func(w *Client, j int) error { return send(w, j, &sourcePart{}) })
+	} else {
+		e = pump(c, len(pieces), prepare, send, nil)
+	}
+	if e != nil {
 		return e
 	}
-	if hex.EncodeToString(sentHash.Sum(nil)) != sha {
+	if spans == nil && hex.EncodeToString(sentHash.Sum(nil)) != sha {
 		return fail("source changed; multipart was not committed")
 	}
 	if original != nil {
@@ -406,6 +575,9 @@ func (c *Client) readBlockInto(p string, i Info, from int64, dst []byte, actual 
 		err = c.readIdentifiedRange(p, i, from, from+int64(len(dst))-1, &out, actual)
 		if err == nil || !retryData(err) {
 			return err
+		}
+		if attempt < 2 {
+			time.Sleep(100 * time.Millisecond << attempt)
 		}
 	}
 	return err
@@ -495,6 +667,10 @@ func (c *Client) get(p, local string, overwrite bool) (receipt, error) {
 	if e != nil {
 		return result, e
 	}
+	return c.getKnown(p, local, i, overwrite)
+}
+func (c *Client) getKnown(p, local string, i Info, overwrite bool) (receipt, error) {
+	result := receipt{Path: local, Route: "obs-to-client"}
 	c.progress.discover(i.Size)
 	c.progress.scannedAll()
 	c.activity = c.progress.start(local, i.Size)
