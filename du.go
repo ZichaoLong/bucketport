@@ -265,6 +265,14 @@ func (c *Client) du(args []string, o options) (any, error) {
 		case <-ctx.Done():
 			return nil, fault("interrupted", "已中断 OBS 目录统计")
 		case v := <-done:
+			// Ctrl+C reaches the foreground process group. If OpenSSH exits
+			// first, EOF can win this select before SIGINT is delivered.
+			// Recover only a failed interactive bridge, never replay the scan.
+			if v.err != nil && c.shellEditor != nil && c.target.Host != "" {
+				if w, ok := c.s.(*wire); ok && w.ended() {
+					return nil, fault("interrupted", fmt.Sprintf("SSH 连接中断，目录统计未完成（%v）", v.err))
+				}
+			}
 			if ctx.Err() == nil {
 				return v.report, v.err
 			}

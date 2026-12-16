@@ -478,6 +478,11 @@ func (w *wire) read(out io.Reader) {
 	}
 	w.mu.Unlock()
 }
+func (w *wire) ended() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err != nil
+}
 func (w *wire) Close() error { return w.closeFn() }
 func (w *wire) Call(r Request) (Answer, error) {
 	if !utf8.ValidString(r.Path) || !utf8.ValidString(r.To) {

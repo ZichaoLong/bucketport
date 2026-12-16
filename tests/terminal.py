@@ -103,8 +103,12 @@ for line in sys.stdin:
     if req["op"] == "hello":
         answer = {"hello": {"protocol": 2, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
     elif req["op"] == "du":
+        if req.get("path", "").endswith("/disconnect"):
+            sys.exit(0)
         time.sleep(8)
         answer = {"usage": {"bytes": 1, "objects": 1}}
+    elif req["op"] == "stat":
+        answer = {"error": {"code": "not_found", "message": "no marker"}}
     else:
         answer = {"page": {"entries": [{"name": "public", "directory": True}]}}
     print(json.dumps(dict(answer, seq=req["seq"])), flush=True)
@@ -116,10 +120,16 @@ for line in sys.stdin:
     try:
         prompt = b"obs:/home/alice> "
         until(master, prompt)
+        # A foreground interrupt can kill OpenSSH before the parent observes
+        # SIGINT. Model EOF alone too, so both notification orders are tested.
+        os.write(master, b"du disconnect\r")
+        text = until(master, prompt)
+        assert "中断".encode() in text, text
         os.write(master, b"du\r")
         until(master, "正在统计 OBS 目录".encode())
         os.write(master, b"\x03")
-        assert "中断".encode() in until(master, prompt)
+        text = until(master, prompt)
+        assert "中断".encode() in text, text
         os.write(master, b"ls / --json\r")
         assert b'"entries":[' in until(master, prompt)
         os.write(master, b"exit\r")
