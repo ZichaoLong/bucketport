@@ -329,13 +329,22 @@ func cleanState(dir string) error {
 	})
 }
 func guardFetchJournal(p, kind string) error {
-	if kind == "fetches" && strings.HasSuffix(p, ".json") {
+	if (kind == "uploads" || kind == "bundle-builds" || kind == "tar-runs") && strings.HasSuffix(p, ".json") {
+		var item struct{ ID, Generation string }
+		if e := readJSON(p, &item); e != nil {
+			return e
+		}
+		if item.ID != "" || item.Generation != "" {
+			return fail("发现未完成任务，请在对应入口用 pending 处理")
+		}
+	}
+	if (kind == "fetches" || kind == "streams") && strings.HasSuffix(p, ".json") {
 		var cp fetchState
 		if e := readJSON(p, &cp); e != nil {
 			return e
 		}
 		if cp.ID != "" && cp.Published == nil {
-			return fail("发现未完成的 fetch，请先恢复，或用 fetch --abort obs:%s 清理远端分段", cp.Path)
+			return fail("发现未完成的传输 obs:%s，请先恢复或用 pending 处理", cp.Path)
 		}
 	}
 	return nil

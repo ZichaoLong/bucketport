@@ -14,7 +14,7 @@ import subprocess
 import warnings
 import time
 
-from . import _virtual, _hints, prefetch
+from . import _socket, _entry, _virtual, _hints, prefetch
 from .layout import _safe
 
 
@@ -144,7 +144,7 @@ def cache_stats(root):
     virtual = _virtual(root)
     if virtual is None:
         return None
-    address = os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
+    address = _socket(root)
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(10)
         s.connect(address)
@@ -166,7 +166,7 @@ def _index(root, index):
     target = _virtual(root)
     if target is None:
         raise ValueError("supply an exported bundle index for local or NFS data")
-    with subprocess.Popen(["bucketport","--profile","system","bundle","index","obs:"+target],
+    with subprocess.Popen(["bucketport",*_entry(root),"bundle","index","obs:"+target],
                           stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
         try:
             yield proc.stdout
@@ -274,7 +274,7 @@ class _Batches:
         target = _virtual(root)
         if index is not None and target is not None:
             live = json.loads(subprocess.check_output(
-                ["bucketport","--profile","system","--json","bundle","info","obs:"+target]))
+                ["bucketport",*_entry(root),"--json","bundle","info","obs:"+target]))
             if ((data_version and data_version != live["data_version"]) or
                     (layout_sha256 and layout_sha256 != live["layout_sha256"])):
                 raise ValueError("wrong live bundle version")

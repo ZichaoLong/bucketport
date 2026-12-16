@@ -49,7 +49,7 @@ func readPublication(c *Client, root string, n int64) (dsManifest, error) {
 	if e = json.Unmarshal(data, &m); e != nil {
 		return m, e
 	}
-	if (m.Format != datasetFormat && m.Format != legacyDatasetFormat) || m.Format == datasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
+	if (m.Format != datasetFormat && m.Format != jsonDatasetFormat && m.Format != legacyDatasetFormat) || m.Format != legacyDatasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
 		return m, fail("invalid bundle descriptor at %s", root)
 	}
 	return m, nil
@@ -78,6 +78,8 @@ func latestPublication(c *Client, root string) (dsManifest, error) {
 }
 
 type buildJournal struct {
+	fresh    bool
+	Pending  locator
 	ID       string `json:"id"`
 	Revision int64  `json:"revision"`
 }
@@ -90,7 +92,11 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		return j, noop, err
 	}
 	journal := c.state("bundle-builds", root, source, o.v["shard-mib"])
-	unlock, err := checkpointLock(journal)
+	acquire := lockFile
+	if o.v["discard-id"] != "" {
+		acquire = tryLockFile
+	}
+	unlock, err := fileLockWith(lockPath(journal), acquire)
 	if err != nil {
 		release()
 		return j, noop, err
@@ -137,11 +143,16 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 				return j, finish, err
 			}
 		}
+		j.Pending = locator{Source: source, Target: root, Tag: o.v["shard-mib"]}
+		j.fresh = true
 		j.ID = hexID()
 		err = writeJSON(journal, j)
 	}
 	if err == nil && (!validDigest(j.ID, 16) || j.Revision < 0 || j.Revision >= lastRevision) {
 		err = fail("invalid bundle journal")
+	}
+	if expect := o.v["discard-id"]; err == nil && expect != "" && expect != j.ID {
+		err = fail("任务已改变，请重新查看 pending")
 	}
 	return j, finish, err
 }
@@ -188,7 +199,7 @@ func (c *Client) retireBundle(name string, o options) (any, error) {
 			}
 			count += len(keys)
 			if !o.b["dry-run"] {
-				if _, err = c.remove(p, true); err != nil {
+				if _, err = c.removePrivateTree(p); err != nil {
 					return nil, err
 				}
 			}

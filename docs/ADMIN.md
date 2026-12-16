@@ -50,6 +50,20 @@ bucketport site limits --json
 
 用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。为并行发布者选用不同的目标路径，清理与发布错开。
 
+## 两种只读挂载
+
+| | 站点共享 | Linux 个人 |
+| --- | --- | --- |
+| 启动 | 管理员维护的 `bucketport mount /绝对路径` | 用户运行 `bucketport --host obs-site mount obs:/ ~/obs` 或选择个人 profile |
+| 身份 | FUSE 来访 UID，由特权前端向本地专用读服务委托 | SSH 登录身份、当前系统连接或个人凭据。客户机 UID 不参与远端授权 |
+| 缓存 | 站点内按作用域隔离 | 每个挂载独立，默认 256 MiB 正文缓存 |
+| 预取 | 共享套接字核验发起 UID | 私有运行目录和 0600 套接字 |
+| 生命周期 | systemd 管理 | 后台进程，`bucketport mount` 列表，`bucketport unmount PATH` 卸载 |
+
+私人挂载不会开放 `allow_other`。站点根目录保留可见成员名，个人电脑不会把服务器 UID 映射成本地授权。修改客户端或具有客户机 root 权限都不能要求站点按另一个 UID 签发票据。持有 SSH 身份、其他账户的票据或本地可读凭据的人可使用对应权限。控制本站私钥、凭据文件和主机信任配置，避免转发 SSH agent。已下载的数据、内核缓存和仍在有效期内的签名链接不能追溯撤回。
+
+共享站点升级时保留站点配置、UID 绑定、断点目录及 systemd 覆盖项。确认无活跃传输和打开的挂载文件后再重启服务，先恢复控制服务再恢复挂载。个人挂载由各使用者重挂。旧客户端读取不了新格式索引，发布新版 bundle 前请升级所有读端。OBS 桶可配置未完成分段的生命周期，保留期应长于允许的断点恢复窗口。
+
 ## 身份、目录和云权限
 
 | 虚拟目录 | OBS 中相对站点根的位置 | 授权 |
@@ -138,7 +152,7 @@ sudo ./bucketport purge --system
 | 系统 | `/usr/local/bin/bucketport`、`/etc/systemd/system/bucketport.service` | 站点配置含导入凭据副本、绑定、安装收据、工具自己创建的服务账户。systemd 释放运行目录 |
 | 个人 | `~/.local/bin/bucketport`、`~/.config/systemd/user/bucketport.service` | 个人配置、所选服务别名、工具的本地传输与 bundle 记录、已记录且文件身份匹配的未完成下载、套接字和安装收据 |
 
-个人状态目录默认为 `~/.local/state/bucketport`，收据在 `~/.local/share/bucketport/installer`。支持相应的 XDG 目录设置。系统安装收据在 `/var/lib/bucketport-installer`。安装器使用收据与哈希辨认自己管理的程序、unit 和账户。`purge` 只清除指定范围的本机资源。用户正常下载的文件、外部凭据源、导出的备份、OBS 对象、云端未完成分段及系统 journal 各有独立的生命周期。清除系统范围不代替每个用户的个人清除。需要回收未完成上传占用的云空间时，应在本机检查点和凭据仍可用时先运行 `abort-put` 或 `bundle abort`。
+个人状态目录默认为 `~/.local/state/bucketport`，收据在 `~/.local/share/bucketport/installer`。支持相应的 XDG 目录设置。系统安装收据在 `/var/lib/bucketport-installer`。安装器使用收据与哈希辨认自己管理的程序、unit 和账户。`purge` 只清除指定范围的本机资源。用户正常下载的文件、外部凭据源、导出的备份、OBS 对象、云端未完成分段及系统 journal 各有独立的生命周期。清除系统范围不代替每个用户的个人清除。需要回收未完成上传占用的云空间时，应在本机检查点和凭据仍可用时先运行 `pending`，确认后执行 `pending discard ID`。
 
 ## OBS 目录容量
 

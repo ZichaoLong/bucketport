@@ -10,23 +10,56 @@ import subprocess
 FORMAT = "bucketport-order-1"
 
 
-def _virtual(root):
-    """Translate a local FUSE path, including a non-default mount point."""
+def _mount(root):
+    """Use only the current UID's private record matching this visible FUSE instance."""
     root = Path(root).resolve()
     try:
         table = Path("/proc/self/mountinfo").read_text().splitlines()
     except OSError:
         return None
-    for line in reversed(table):
+    best = None
+    for line in table:
         left, _, right = line.partition(" - ")
-        if right.split()[:1] != ["fuse.bucketport"]:
+        fields = right.split()
+        if len(fields) < 2 or fields[0] != "fuse.bucketport":
             continue
         mount = Path(left.split()[4].replace(r"\040", " ").replace(r"\134", "\\"))
-        try:
-            return "/" + "/".join(root.relative_to(mount).parts)
-        except ValueError:
+        if not root.is_relative_to(mount) or best and len(mount.parts) <= best[0]:
             continue
-    return None
+        record = {"root": "/", "target": {"profile": "system"},
+                  "socket": os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")}
+        name = fields[1]
+        if name != "bucketport":
+            base = os.environ.get("XDG_RUNTIME_DIR", "")
+            directory = Path(base if os.path.isabs(base) else "/tmp") / f"bucketport-mounts-{os.getuid()}"
+            if not name.startswith("bucketport-") or "/" in name:
+                continue
+            stat = directory.lstat()
+            if stat.st_uid != os.getuid() or stat.st_mode & 0o777 != 0o700 or directory.is_symlink():
+                raise OSError("untrusted mount directory")
+            record = json.loads((directory / (name + ".json")).read_text())
+            if (record["name"] != name or record["dir"] != str(mount)
+                    or record["socket"] != str(directory / (name + ".sock"))):
+                raise OSError("mount identity changed")
+        virtual = str(Path(record["root"]) / root.relative_to(mount))
+        best = len(mount.parts), virtual, record
+    return best
+
+
+def _virtual(root):
+    match = _mount(root)
+    return match[1] if match else None
+
+
+def _socket(root):
+    match = _mount(root)
+    return match[2]["socket"] if match else os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
+
+
+def _entry(root):
+    match = _mount(root)
+    target = match[2]["target"] if match else {"profile": "system"}
+    return ["--host", target["host"]] if target.get("host") else ["--profile", target["profile"]]
 
 
 def _hints(relative_paths, directories, ranges):
@@ -58,7 +91,7 @@ def prefetch(root, relative_paths=(), *, directories=(), ranges=(), wait=False):
     count = len(paths) + len(dirs) + len(spans)
     if not count:
         return 0
-    address = os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
+    address = _socket(root)
     message = json.dumps(dict(root=target, paths=paths, directories=dirs, ranges=byte_ranges, wait=wait)).encode()
     if count > 4096 or len(message) >= 1 << 20:
         raise ValueError("prefetch accepts up to 4096 hints and 1 MiB per call")
@@ -86,7 +119,7 @@ def _records(root, manifest, order):
     target = _virtual(root)
     if target is None:
         raise ValueError("supply the exported JSONL manifest for a local or NFS directory")
-    args = ["bucketport", "--profile", "system", "bundle", "samples", "obs:" + target]
+    args = ["bucketport", *_entry(root), "bundle", "samples", "obs:" + target]
     if order is not None:
         args += ["--order", order]
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
@@ -139,4 +172,4 @@ def trace(filename, data_version):
 
 from .training import analyze, buffered, cache_stats, lookahead, shard_batches
 
-__version__ = "2.3.0"
+__version__ = "3.0.0"

@@ -60,4 +60,6 @@ with tempfile.TemporaryDirectory() as work:
             assert obj("bundle","verify",dest)["verified_files"]==7
             print(ext,report,flush=True)
     finally:
+        for name in ("plan.json", "plan.jsonl.gz", "plan.bin"):
+            run("rm", "-r", prefix+"/"+name)
         run("rm","-r",prefix)

@@ -45,10 +45,10 @@ link obs:preview.jpg
 
 ## 更新、重试与清理
 
-- 建议每次发布选用新路径。已有 bundle 可用 `bundle create local:./images obs:images --overwrite` 发布新一代。挂载可短时缓存目录，已经打开的文件仍依赖原代。记录旧代号后再更新。
+- 建议每次发布选用新路径。已有 bundle 可用 `bundle create local:./images obs:images --overwrite` 申请更新。重新计算的内容、布局、索引、样本页及对象身份与当前代完全相同时保留代号，返回 `unchanged: true`。改变内容或布局会完整写新代。对照会读取源并检查 OBS 中的对象，改变后的输入可能读两遍。挂载可短时缓存目录，已经打开的文件仍依赖原代。记录旧代号后再更新。
 - 构建中断时，在同一客户机用相同参数重试。重扫输入时可复用已上传的相同分片。若要放弃未发布的构建，用 `bundle abort local:./images obs:images`。自定义分片大小时带上同样的选项。请在中止和发布完成前保留断点。
 - 只有本地目录输入支持 `--remove-source`。发布并复核后逐个检查源文件身份与内容，再清理清单中的普通文件。遇到变化停止，之前已清理的文件不会回滚。空目录可以保留。重要数据建议先做独立恢复验证。
 - 确认旧读者全部退出后，用 `bundle retire obs:images --generation ID --dry-run` 检查旧代，再去掉预演参数执行。回收保留小型发布记录。当前代受保护。
-- `rm -r obs:images` 会删除整个前缀，包括保留的旧代。删除普通父目录也会删除其中的 bundle。先执行 `rm -r obs:images --dry-run` 确认路径。不要同时发布、移动和清理同一前缀。启用对象版本控制的桶还需按桶策略处理历史版本。
+- `rm -r obs:images` 会删除整个前缀，包括保留的旧代。普通父目录含 bundle 时会拒绝递归删除。先单独核对每个 bundle。先执行 `rm -r obs:images --dry-run` 确认路径。不要同时发布、移动和清理同一前缀。启用对象版本控制的桶还需按桶策略处理历史版本。
 
 `data_version` 标识目录及文件内容，`layout_sha256` 标识布局，`generation` 标识一次发布。换布局可保留同一内容版本。管理版本时请使用发布代号。

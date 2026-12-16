@@ -13,7 +13,7 @@ var commands = map[string]commandDoc{
 	"fetch":             {"fetch URL obs:FILE", "在运行命令的设备上边下载边上传，不落地完整文件。仅支持 HTTPS 文件直链。\n  签名链接请用 fetch --url-stdin obs:FILE，避免写入命令历史和进程参数。\n  中断后用同一目标和选项重跑，可更换过期链接。缺少可靠标识时会重读已传部分。\n  建议传入发布方提供的 --sha256。默认不覆盖。--verify 会多读一遍 OBS 文件。\n  fetch --abort obs:FILE 放弃未完成的分段，保留已发布对象。", "url-stdin sha256 verify overwrite dry-run abort", "fetch --url-stdin obs:downloads/data.bin"},
 	"bundle abort":      {"bundle abort local:SOURCE|obs:SOURCE obs:DEST", "放弃当前客户端的未发布构建，保留已经发布的版本。", "shard-mib", "bundle abort local:./images obs:images"},
 	"bundle retire":     {"bundle retire obs:ROOT --generation ID", "确认旧版本没有读者后，回收指定非当前版本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
-	"cat":               {"cat PATH", "流式输出文件。", "", "cat README.md"},
+	"cat":               {"cat PATH", "输出文件原始内容。向管道或文件输出时，普通大对象按顺序交付并行读取的区间。", "jobs", "cat README.md"},
 	"less":              {"less PATH", "分页阅读文本，非交互终端直接输出。", "", "less README.md"},
 	"head":              {"head PATH", "显示开头若干行，默认 10 行。", "lines", "head -n 20 README.md"},
 	"tail":              {"tail PATH", "显示结尾若干行，默认 10 行。", "lines", "tail -n 20 run.log"},
@@ -33,7 +33,8 @@ var commands = map[string]commandDoc{
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
 	"tar":               {"tar OBS_DIR OBS.tar", "将 OBS 目录或 bundle 的逻辑内容打成可下载的标准 tar。", "abort", "tar obs:images obs:exports/images.tar"},
-	"mount":             {"mount DIRECTORY", "启动 Linux 站点只读 FUSE 挂载。", "cache-mib prefetch-jobs socket", "mount /mnt/bucketport --cache-mib 4096"},
+	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 put。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
+	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":               {"pwd", "显示 local 和 obs 工作目录。", "", "pwd"},
 	"cd":                {"cd [OBS_DIR]", "切换 OBS 工作目录。cd local:./data 只切换客户端工作目录。", "", "cd /public"},
@@ -42,13 +43,16 @@ var commands = map[string]commandDoc{
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
 	"stat":              {"stat OBS", "查看对象大小和身份。", "", "stat runs/log.txt"},
 	"sync":              {"sync SOURCE DESTINATION", "单向同步目录内容，两端写明 local: 或 obs:。新增缺少的文件，跳过相同内容。\n  内容不同默认保留并报告冲突，加 --overwrite 才更新。不删除目标多余文件。\n  --dry-run 预演可能回读缺少摘要的对象。请在目录稳定时执行。bundle 请使用 get -r。", "overwrite jobs dry-run", "sync local:./project obs:project --dry-run"},
-	"put":               {"put LOCAL OBS", "上传单个文件，-r 上传目录。默认保留源文件，--remove-source 在核验后清理。", "recursive overwrite remove-source jobs dry-run", "put -r ./runs runs"},
+	"put":               {"put LOCAL OBS", "上传单个文件，-r 上传目录。默认保留源文件，不覆盖目标。\n  普通文件中断后可重跑。放弃传输见 help pending。\n  在系统终端直接上传程序输出，无需保存中间文件\n    bucketport put --exec obs:images/env.tar -- docker save env:dev\n    bucketport put --exec obs:backup.tar -- tar -cf - ./project\n  程序失败不发布，重试需从头生成。管道高级用法见 help stream。", "exec stdin sha256 verify trust-eof recursive overwrite remove-source jobs dry-run", "put -r ./runs runs"},
 	"get":               {"get OBS LOCAL", "下载单个文件，-r 下载目录。已有不同内容的目标需要显式覆盖。", "recursive overwrite jobs dry-run", "get -r runs/exp01 ./exp01"},
 	"link":              {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
 	"cp":                {"cp SOURCE TARGET", "OBS 内可省略前缀。跨空间时写明 local: 和 obs:。", "recursive overwrite dry-run jobs", "cp local:./notes.txt obs:notes.txt"},
 	"mv":                {"mv SOURCE TARGET", "复制、核验再删除。跨空间写明 local: 和 obs:。移动时请暂停修改源。", "recursive overwrite dry-run jobs", "mv obs:old.txt obs:new.txt"},
 	"rm":                {"rm OBS", "删除对象或整个前缀。bundle 仅可整份回收。", "recursive dry-run", "rm -r old-snapshot"},
 	"view":              {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
+	"pending":           {"pending [show ID | discard ID]", "只列当前电脑和入口有记录的未完成任务。重跑原命令可恢复可续传的任务。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
+	"pending show":      {"pending show ID", "查看任务和恢复方式。", "", "pending show ID"},
+	"pending discard":   {"pending discard ID", "取消未完成传输，清理对应临时数据。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
 	"abort-put":         {"abort-put LOCAL OBS", "从当前客户端的断点记录取消未完成的上传。", "", "abort-put large.bin large.bin"},
 	"config":            {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
 	"config default":    {"config default [--profile NAME | --host SSH_ALIAS]", "查看或保存当前客户机的默认连接。", "", "config default --host obs-site"},
@@ -111,7 +115,7 @@ var flagHints = map[string]string{
 	"seed":          "按种子在全数据集重排采样清单，仅排序元数据",
 	"range":         "文件内的起始字节,字节数", "files-from": "每行一个相对路径的本地 UTF-8 文件", "samples": "额外将完整匹配组登记为训练样本", "layout": "本地模板或清单，见 help layout", "order": "OBS 采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
 	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
-	"abort":     "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "文件和分段共用的并发上限", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
+	"exec":      "上传 -- 后的程序输出，成功退出才发布", "stdin": "接收标准输入，需 --sha256 或 --trust-eof", "trust-eof": "明确接受输入结束即代表内容完整", "abort": "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "文件和分段共用的并发上限", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的 bundle 代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",
@@ -134,7 +138,7 @@ const shellHelp = `Bucketport
   put 和 get 上传下载目录需加 -r 参数
   [bundle] 内部只读。大量小文件如何打包，见 help bundle
 
-  help 查看更多命令，help <命令> 查看用法
+  help all 查看更多命令，help <命令> 查看用法
 
 `
 
@@ -145,12 +149,15 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 	if len(a) == 0 {
 		message := usage
 		if inShell {
-			message = shellHelp + "更多命令   " + fileCommands + " view   输入 help 命令名查看用法\n"
+			message = shellHelp + "  help all   完整命令       pending   中断与恢复\n"
 		}
 		_, e := fmt.Fprint(w, message)
 		return e
 	}
 	if len(a) == 1 {
+		if a[0] == "all" {
+			return printCommandGroups(w, inShell)
+		}
 		if ok, e := showGuide(w, a[0], inShell); ok {
 			return e
 		}
@@ -164,6 +171,11 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 	example := d.example
 	inside := inShell && (shellOnly(key) || key == "help" || (key != "shell" && sessionCommand(key)))
 	if inside {
+		if key == "put" {
+			d.description, _, _ = strings.Cut(d.description, "在系统终端")
+			d.description = strings.TrimSpace(d.description) + "\n  上传程序输出请在系统终端执行，见 help stream。"
+			d.flags = "recursive overwrite remove-source jobs dry-run"
+		}
 		prefix = ""
 		if key == "status" {
 			example = "status"
@@ -206,7 +218,7 @@ func shellOnly(key string) bool {
 	return key == "cd" || key == "view" || key == "exit" || key == "quit"
 }
 func sessionCommand(key string) bool {
-	return key == "shell" || strings.HasPrefix(key, "bundle ") || strings.HasPrefix(key, "object ") || slices.Contains(strings.Fields(fileCommands), key)
+	return key == "shell" || key == "abort-put" || strings.HasPrefix(key, "pending ") || strings.HasPrefix(key, "bundle ") || strings.HasPrefix(key, "object ") || slices.Contains(strings.Fields(fileCommands), key)
 }
 
 func personalService(key string) bool {
@@ -220,7 +232,7 @@ func validateFlags(a []string, o options, topLevel bool) error {
 		return fail("unknown command %q", key)
 	}
 	allowed := strings.Fields(d.flags + " json help version")
-	if topLevel && (sessionCommand(key) || key == "config default") {
+	if topLevel && (sessionCommand(key) || key == "mount" || key == "unmount" || key == "config default") {
 		allowed = append(allowed, "host", "profile")
 	} else if topLevel && personalService(key) && o.b["user"] && !o.b["system"] {
 		allowed = append(allowed, "profile")
@@ -244,4 +256,29 @@ func validateFlags(a []string, o options, topLevel bool) error {
 		}
 	}
 	return nil
+}
+
+func printCommandGroups(w io.Writer, shell bool) error {
+	for _, g := range []struct {
+		name, words string
+		terminal    bool
+	}{
+		{"浏览", "pwd ls du stat cat less head tail checksum", false},
+		{"传输", "put get sync fetch pending", false},
+		{"管理", "cp mv mkdir rmdir rm link tar", false},
+		{"小文件与训练", "bundle prefetch", false},
+		{"连接", "status", false},
+		{"交互终端", "cd view exit quit", false},
+		{"终端命令", "shell mount unmount profile credential config", true},
+		{"系统与安装", "install uninstall purge service site members completion version", true},
+		{"自动化", "object", false},
+		{"使用说明", "help", false},
+	} {
+		if shell && g.terminal {
+			continue
+		}
+		fmt.Fprintf(w, "  %-10s  %s\n", g.name, g.words)
+	}
+	_, err := fmt.Fprintln(w, "\n  help 命令名    选项和示例      help stream    直接上传程序输出\n  help training  训练读取        help python    Python 接入")
+	return err
 }

@@ -13,7 +13,7 @@ import (
 
 const checkpointConfig = "/etc/bucketport/client.json"
 
-var checkpointKinds = []string{"fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
+var checkpointKinds = []string{"tar-runs", "streams", "fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
 
 type checkpointLayout struct{ Pool, Active, Legacy string }
 

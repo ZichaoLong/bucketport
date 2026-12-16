@@ -29,6 +29,10 @@ func (b *pageBuilder) page(p dsPage) (dsObject, error) {
 	if len(data) > datasetPageMax {
 		return dsObject{}, fail("index page too large")
 	}
+	data, e = encodeIndexPage(data)
+	if e != nil {
+		return dsObject{}, e
+	}
 	return b.client.dsPutBlob(b.root, "pages", data)
 }
 func (b *pageBuilder) flush() error {

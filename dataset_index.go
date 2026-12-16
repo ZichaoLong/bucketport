@@ -27,7 +27,8 @@ func hiddenDatasetPath(p string) bool {
 const datasetMarker = ".bucketport-dataset.json"
 const datasetObjects = ".bucketport-data"
 const legacyDatasetFormat = "bucketport-dataset-1"
-const datasetFormat = "bucketport-bundle-2"
+const jsonDatasetFormat = "bucketport-bundle-2"
+const datasetFormat = "bucketport-bundle-3"
 const datasetPageRows = 768
 const datasetBranch = 128
 const datasetPageMax = 8 << 20
@@ -244,6 +245,10 @@ func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 		}()
 	}
 	data, e := dsBytes(d.client, key, o.info(), datasetPageMax)
+	if e != nil {
+		return nil, e
+	}
+	data, e = decodeIndexPage(data)
 	if e != nil {
 		return nil, e
 	}

@@ -319,6 +319,7 @@ func (p *syncPlan) dir(src, dst *Client, rel string, missing bool) error {
 					copy := *dst
 					copy.pages = make(map[string]cachedPage)
 					copy.slots = worker.slots
+					copy.buffers = worker.buffers
 					copy.dataWindow = worker.dataWindow
 					copy.activity = worker.activity
 					de.c = &copy

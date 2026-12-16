@@ -10,6 +10,7 @@ import (
 )
 
 type fetchReceipt struct {
+	Previous   bool   `json:"previous_stream,omitempty"`
 	Path       string `json:"path"`
 	Route      string `json:"route,omitempty"`
 	Bytes      int64  `json:"bytes"`
@@ -48,13 +49,18 @@ func (r fetchReceipt) print() {
 		fmt.Println("已清理 fetch 断点，保留已发布的对象。")
 		return
 	}
-	fmt.Printf("obs:%s  %s  下载 %s  上传 %s  复用 %s\nSHA-256  %s\n", r.Path, readableSize(r.Bytes), readableSize(r.Downloaded), readableSize(r.Uploaded), readableSize(r.Reused), r.SHA)
+	if r.Route == "stdin-to-obs" || r.Route == "command-to-obs" {
+		fmt.Printf("obs:%s  %s  SHA-256  %s\n", r.Path, readableSize(r.Bytes), r.SHA)
+	} else {
+		fmt.Printf("obs:%s  %s  下载 %s  上传 %s  复用 %s\nSHA-256  %s\n", r.Path, readableSize(r.Bytes), readableSize(r.Downloaded), readableSize(r.Uploaded), readableSize(r.Reused), r.SHA)
+	}
 	if r.Verified {
 		fmt.Println("OBS 回读校验通过")
 	}
 }
 
 type fetchMeter struct {
+	stream                                  bool
 	phase                                   atomic.Value
 	size, download, upload, reused, checked atomic.Int64
 }
@@ -85,7 +91,11 @@ func (m *fetchMeter) start(enabled bool) func() {
 			} else if size > reuse+up && up > 0 {
 				tail = fmt.Sprintf("  剩余约 %.0fs", seconds*float64(size-reuse-up)/float64(up))
 			}
-			fmt.Fprintf(os.Stderr, "\r\x1b[2K%s  下载 %s %.1f MiB/s  上传 %s %.1f MiB/s  复用 %s%s", phase, readableSize(down), float64(down)/(1<<20)/seconds, readableSize(up), float64(up)/(1<<20)/seconds, readableSize(reuse), tail)
+			reading := "下载"
+			if m.stream {
+				reading = "读取"
+			}
+			fmt.Fprintf(os.Stderr, "\r\x1b[2K%s  "+reading+" %s %.1f MiB/s  上传 %s %.1f MiB/s  复用 %s%s", phase, readableSize(down), float64(down)/(1<<20)/seconds, readableSize(up), float64(up)/(1<<20)/seconds, readableSize(reuse), tail)
 		}
 	}()
 	return func() { close(stop); <-done }

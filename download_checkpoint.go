@@ -11,6 +11,9 @@ import (
 // Keep the lock in the destination directory: separate users, state directories
 // and clients sharing this filesystem all coordinate on the same filename.
 func downloadLock(dir *os.Root, target string) (func(), error) {
+	return acquireDownload(dir, target, lockFile)
+}
+func acquireDownload(dir *os.Root, target string, acquire func(*os.File) error) (func(), error) {
 	id := digestID("download-lock", target)
 	name := ".bucketport-" + id + ".lock"
 	marker := "Bucketport download lock " + id + "\n"
@@ -26,7 +29,7 @@ func downloadLock(dir *os.Root, target string) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		if err = lockFile(f); err != nil {
+		if err = acquire(f); err != nil {
 			f.Close()
 			return nil, err
 		}
@@ -254,6 +257,9 @@ func cleanDownloadLocator(journalName string, index downloadState) error {
 		return err
 	}
 	defer unlock()
+	return removeDownloadPartial(dir, part, index)
+}
+func removeDownloadPartial(dir *os.Root, part string, index downloadState) error {
 	cp, err := readDownloadAt(dir, part+".resume")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

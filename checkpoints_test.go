@@ -16,7 +16,7 @@ func TestCheckpointScopeAndPurge(t *testing.T) {
 	unknown := filepath.Join(filepath.Dir(p), "123.json")
 	source := filepath.Join(t.TempDir(), "source")
 	for _, f := range []string{p, unknown, source} {
-		if err := writeAtomic(f, []byte("original"), 0600); err != nil {
+		if err := writeAtomic(f, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

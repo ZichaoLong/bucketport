@@ -89,6 +89,8 @@ def main():
             print(json.dumps({"first_race": True, "overwrite_race": True, "loser_retained": True,
                               "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))
         finally:
+            for leaf in ("bundle", "cancel"):
+                run("rm", "-r", root + "/" + leaf)
             run("rm", "-r", root)
 
 

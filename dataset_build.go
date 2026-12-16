@@ -588,15 +588,18 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		}
 		if o.b["abort"] {
 			if err == nil && published.Generation == j.ID {
+				if o.v["discard-id"] == j.ID {
+					return map[string]bool{"published": true}, finish(true)
+				}
 				return nil, fail("该版本已经发布，保留其数据")
 			}
-			if _, err = c.remove((dsManifest{Generation: j.ID}).storage(root), true); err != nil {
+			if _, err = c.removePrivateTree((dsManifest{Generation: j.ID}).storage(root)); err != nil {
 				return nil, err
 			}
 			space, done, err := c.dsWork(src, root, o)
 			if err == nil {
 				defer done(false)
-				if _, err = c.remove(space, true); err != nil {
+				if _, err = c.removePrivateTree(space); err != nil {
 					return nil, err
 				}
 				if err = done(true); err != nil {
@@ -743,7 +746,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 				}
 				defer finish(false)
 				cleanup = func() error {
-					if _, er := c.remove(space, true); er != nil {
+					if _, er := c.removePrivateTree(space); er != nil {
 						return er
 					}
 					return finish(true)
@@ -781,6 +784,34 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			temp = b.bytes
 		}
 		return map[string]any{"layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
+	}
+	if j.fresh && j.Revision > 0 && o.b["overwrite"] {
+		old, err := latestPublication(c, root)
+		if err != nil {
+			return nil, err
+		}
+		if old.Revision+1 != j.Revision {
+			return nil, fault("conflict", "发布版本已变更，请重试")
+		}
+		same, err := b.samePublication(root, old, shardMiB)
+		if err != nil {
+			return nil, err
+		}
+		if same {
+			if expected != "" && expected != old.Version {
+				return nil, fail("source contents differ from the sampling order")
+			}
+			if cleanup != nil {
+				if err = cleanup(); err != nil {
+					return nil, err
+				}
+			}
+			v, err := c.completeBuild(root, src, old, o, finish)
+			if err == nil {
+				v.(map[string]any)["unchanged"] = true
+			}
+			return v, err
+		}
 	}
 	probe := hexID()
 	if e = c.probeCreateOnly(path.Join(storage, datasetObjects, "probes", probe), probe); e != nil {

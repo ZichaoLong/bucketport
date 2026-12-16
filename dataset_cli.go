@@ -57,10 +57,8 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			return d.verify(o.b["checksum-data"])
 		}
 		summary := datasetReport(p, d.m)
-		if c.target.Profile == "system" && c.target.Host == "" {
-			if status, err := mountRequest(p, nil, false); err == nil && visibleDatasetMount(status.Mountpoint) {
-				summary["mount_path"] = filepath.Join(status.Mountpoint, filepath.FromSlash(p))
-			}
+		if m, err := c.matchMount(p, ""); err == nil {
+			summary["mount_path"] = filepath.Join(m.Dir, filepath.FromSlash(strings.TrimPrefix(p, m.Root)))
 		}
 		return datasetSummary(summary), nil
 	case "samples", "save-order":
@@ -75,10 +73,11 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		if len(a) < 2 {
 			return nil, fail("use prefetch ROOT PATH...")
 		}
-		if c.target.Profile != "system" || c.target.Host != "" {
-			return nil, fail("prefetch requires the local system mount")
-		}
 		root, e := c.path(a[1])
+		if e != nil {
+			return nil, e
+		}
+		m, e := c.matchMount(root, "")
 		if e != nil {
 			return nil, e
 		}
@@ -114,9 +113,9 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			if !found || e1 != nil || e2 != nil || n <= 0 || off < 0 || len(paths) != 1 || !safeRelative(paths[0]) {
 				return nil, fail("use prefetch ROOT FILE --range OFFSET,LENGTH")
 			}
-			return sendHint(dsHint{Root: root, Wait: o.b["wait"], Ranges: []dsHintRange{{Path: paths[0], Offset: off, Length: n}}})
+			return sendHintAt(m.Socket, dsHint{Root: root, Wait: o.b["wait"], Ranges: []dsHintRange{{Path: paths[0], Offset: off, Length: n}}})
 		}
-		return mountRequest(root, paths, o.b["wait"])
+		return requestAt(m.Socket, root, paths, o.b["wait"])
 	}
 	return nil, fail("unknown bundle action %q", a[0])
 }

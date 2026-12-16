@@ -1,5 +1,7 @@
 # Python 辅助包
 
+站点和[个人挂载](USER.md#挂载到自己的目录)使用相同的调用。把本地挂载目录传给 `prefetch` 或采样器，辅助包从当前进程可见的挂载中选择路径最具体的一项。个人挂载通过同一 UID 的运行记录取得虚拟根、预取套接字与 CLI 入口。无需把 SSH 别名写进训练代码。传入本地磁盘或 NFS 目录时 `prefetch` 返回 0。
+
 命令行、挂载读取和默认打包都可独立使用。需要生成布局或优化加载器时，在运行程序的机器执行 `bucketport help python`。它会显示安装目录、适合当前平台的环境命令、wheel 和示例路径。临时将 python 目录加入 PYTHONPATH，或把 wheel 安装到训练环境，任选一种。Python 3.9 及以上，仅用标准库。更换环境或升级后，确认实际加载的版本与位置。
 
 ```sh
@@ -22,7 +24,7 @@ after = bp.cache_stats(root)
 ```
 
 - root 是挂载内的数据目录或本地目录。路径相对 root，使用正斜杠。范围单位是字节。调用方自行确定范围，Parquet 通常先试原生的列和行组选择。普通对象与 bundle 都可提示。
-- 单次 prefetch 最多 4096 项，另受请求大小和缓存预算约束。默认异步，返回已接收数。wait 等待这次处理，但缓存仍可淘汰。大清单用 lookahead 分批提交。独立挂载可设 BUCKETPORT_PREFETCH_SOCKET。
+- 单次 prefetch 最多 4096 项，另受请求大小和缓存预算约束。默认异步，返回已接收数。wait 等待这次处理，但缓存仍可淘汰。大清单用 lookahead 分批提交。站点自定义挂载可设 BUCKETPORT_PREFETCH_SOCKET。个人挂载自动选择各自的套接字。
 - 本地盘和 NFS 上 prefetch 返回 0，cache_stats 返回 None，lookahead 透传。自定义容器须能看到站点的 FUSE 挂载和套接字。挂载统计由多人共享。比较前后 data_gets 和 downloaded_bytes 的差值时需考虑其他读者。
 - 每个输入批次仅取一次。首次提示覆盖当批和后续 ahead 批，再按窗口去重。ahead=0 关闭。采样器与增强若共用随机数发生器，提前选择可能改变随机序列。使用独立的种子或先记录选择结果。默认遇到预取 I/O 故障会警告并继续正常读取。可用 errors="raise" 检验，或 "ignore" 忽略提示失败。实际读文件的错误仍会传递。
 

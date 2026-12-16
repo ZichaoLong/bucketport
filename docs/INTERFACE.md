@@ -1,4 +1,4 @@
-# CLI 与协议 v2
+# CLI v3 与控制协议 v2
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -21,6 +21,9 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `put LOCAL OBS`、`get OBS LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
+| `put --exec obs:FILE -- PROGRAM [ARG...]` 或 `put --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
+| `pending`、`pending show ID` | 当前空间的本地任务数组。含 `id`、`kind`、`target`、`busy`、`next`，可有 `completed_bytes`。`discard ID` 只清理匹配代号的临时数据并返回说明字符串 |
+| `mount`、`mount obs:ROOT DIR` | Linux 个人挂载数组。每项含 `dir`、`root`、`target`、`realm`、`name`、`socket`。`unmount DIR` 只卸载匹配的个人挂载 |
 | `sync SOURCE DESTINATION [--dry-run] [--overwrite] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
@@ -66,6 +69,10 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 预演仅有冲突时退出码为 0。正式执行出现冲突，或任一模式遇到失败，退出码非零。已开始遍历时标准输出仍有摘要，标准错误含错误对象。参数、权限或入口检查失败可能只有标准错误。源数据并发变化时不保证整次同步的一致性。
 
 ## 传输与集成边界
+
+**程序输出**　所有 Bucketport 参数放在 `--` 前，后面的参数按原样传给程序。仅在系统终端运行。回执走 stdout，上游 stderr 原样透传，因此程序在 stderr 输出的日志不属于 JSON 错误协议。`--stdin` 没有上游退出状态，必须提供独立 SHA-256 或显式 `--trust-eof`。不接受空输入、递归、删除源和文件并发选项。只重传仍在内存中的分段。单段 8、16、32、64 MiB 分别用于第 1 至 1000、1001 至 2000、2001 至 3000、3001 至 10000 段。实际对象大小还受云端限制。详见[上传和恢复](USER.md#直接上传程序输出)。
+
+**处理不确定结果**　上游非零退出、输入损坏或校验失败时不请求合并。若已尝试合并但未收到结果，重跑时先检查分段和目标身份。已找不到分段但目标可能已发布时，完整回读匹配 SHA-256 后才认定成功。`pending discard` 对已发布的对象不作删除。断点不存原命令、输入流、下载链接或签名 URL。
 
 脚本在**启动进程**时为文件操作选择一个站点或个人 profile。显式选择优先，其次是当前用户在本机保存的默认入口，再其次是已安装的本机系统站点。没有入口或所选入口不可用时返回错误。shell 内的文件命令重新指定入口会报错。`config default --host SSH_ALIAS` 在本机保存 SSH 别名，站点运维通过 SSH 在目标机器上执行。查询站点数据名额用 `ssh obs-site 'bucketport site limits --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
 

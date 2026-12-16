@@ -96,6 +96,9 @@ func (j packJob) saveWork(key string, value any) error {
 func within(p, root string) bool { return p == root || strings.HasPrefix(p, root+"/") }
 
 func (c *Client) pack(source, target string, abort bool) (any, error) {
+	return c.trackedPack(source, target, abort, "")
+}
+func (c *Client) trackedPack(source, target string, abort bool, expected string) (result any, failure error) {
 	if !c.h.Pack {
 		return nil, fault("upgrade_required", "请升级提供此入口的 Bucketport 服务以使用 pack")
 	}
@@ -107,6 +110,22 @@ func (c *Client) pack(source, target string, abort bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	release, err := c.useCheckpoints()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	record := c.state("tar-runs", dst)
+	unlock, err := fileLockWith(lockPath(record), tryLockFile)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	defer func() {
+		if failure == nil {
+			failure = safeRemove(record)
+		}
+	}()
 	private := path.Join(c.h.Home, packSpace)
 	if source == "" || target == "" || strings.HasSuffix(target, "/") || src == "/" || src == "/home" ||
 		within(dst, src) || within(src, dst) || within(src, private) || within(dst, private) || protectedShard(dst) {
@@ -144,6 +163,9 @@ func (c *Client) pack(source, target string, abort bool) (any, error) {
 		if !found || !validDigest(run.Generation, 16) || !validID(run.Upload) || run.Target != dst {
 			return nil, fail("invalid pack run record")
 		}
+		if expected != "" && expected != run.Generation {
+			return nil, fail("打包代号已改变，未取消其他任务")
+		}
 		j := packJob{c, run, base}
 		var closed packReceipt
 		finished, err := c.packRecord(j.closed(), &closed)
@@ -159,6 +181,9 @@ func (c *Client) pack(source, target string, abort bool) (any, error) {
 			}
 			if abort {
 				return j.cancel()
+			}
+			if err = writeJSON(record, run); err != nil {
+				return nil, err
 			}
 			return j.resume()
 		}
@@ -228,6 +253,9 @@ func (c *Client) pack(source, target string, abort bool) (any, error) {
 		}
 	}
 	j := packJob{c, run, base}
+	if err = writeJSON(record, run); err != nil {
+		return nil, err
+	}
 	return j.resume()
 }
 

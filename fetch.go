@@ -82,7 +82,7 @@ func (c *Client) fetch(args []string, o options) (any, error) {
 	defer stop()
 	c.fetchContext = ctx
 	defer func() { c.fetchContext = nil; c.activity = nil }()
-	j := fetchJob{c: c, cp: fetchState{Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}, meter: &fetchMeter{}}
+	j := fetchJob{c: c, route: "https-to-client-to-obs", cp: fetchState{Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}, meter: &fetchMeter{}}
 	result, err := j.run(raw, abort, dry, !o.b["json"])
 	if err != nil && ctx.Err() != nil {
 		return nil, fault("interrupted", "已中断，重跑同一条 fetch 命令可检查并恢复进度")
@@ -118,7 +118,7 @@ func (j *fetchJob) load(abort bool) (bool, error) {
 		return false, fail("fetch 断点格式或目标有误")
 	}
 	if !abort && (cp.Expected != j.cp.Expected || cp.Overwrite != j.cp.Overwrite) {
-		return false, fail("请沿用创建断点时的 --sha256 和 --overwrite 选项，或用 fetch --abort 放弃断点")
+		return false, fail("请沿用创建断点时的 --sha256 和 --overwrite 选项，或用 pending 查看并放弃断点")
 	}
 	cp.Verify = cp.Verify || j.cp.Verify
 	j.cp = cp
@@ -158,7 +158,7 @@ func (j *fetchJob) checkDestination(current *Info, resume bool) error {
 	return nil
 }
 
-func (j *fetchJob) run(raw string, abort, dry, display bool) (any, error) {
+func (j *fetchJob) run(raw string, abort, dry, display bool) (result any, err error) {
 	c, s := j.c, &j.cp
 	if abort {
 		if _, err := c.s.Call(Request{Op: "allow-write", Path: s.Path}); err != nil {
@@ -186,7 +186,11 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (any, error) {
 			return nil, err
 		}
 		defer release()
-		j.journal = c.state("fetches", s.Path)
+		kind := "fetches"
+		if j.input != nil {
+			kind = "streams"
+		}
+		j.journal = c.state(kind, s.Path)
 		unlock, err := fileLockWith(lockPath(j.journal), tryLockFile)
 		if err != nil {
 			return nil, busyCheckpoint("fetch", err)
@@ -213,6 +217,9 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (any, error) {
 		defer j.meter.start(display)()
 	}
 	if resume {
+		if j.input != nil && display && s.SHA != "" {
+			fmt.Fprintln(os.Stderr, "正在核对上一次上传，本次不会再次运行程序或读取输入")
+		}
 		j.meter.reused.Store(s.Offset)
 		if s.Published != nil {
 			if current == nil || !current.same(*s.Published) {
@@ -237,7 +244,24 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (any, error) {
 	if err = j.checkDestination(current, resume); err != nil {
 		return nil, err
 	}
-	if s.SHA == "" {
+	if j.input != nil && s.SHA == "" {
+		if resume {
+			return nil, fail("有上次未清理的传输。用 pending 查看并放弃后再运行")
+		}
+		if dry {
+			return map[string]any{"dry_run": true, "path": s.Path, "route": j.route, "part_bytes": block, "max_buffer_bytes": 2 * maxFetchPart}, nil
+		}
+		defer func() {
+			if err != nil && !j.publishing && s.ID != "" {
+				if _, e := j.abort(); e != nil && !errors.Is(e, os.ErrNotExist) {
+					err = fmt.Errorf("%w。未合并，暂时无法回收分段，请用 pending 查看", err)
+				}
+			}
+		}()
+		if err = j.pipe(); err != nil {
+			return nil, err
+		}
+	} else if s.SHA == "" {
 		for attempt := 0; ; attempt++ {
 			if attempt > 0 {
 				j.meter.phase.Store("重试")
@@ -273,12 +297,19 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (any, error) {
 	if err = j.checkDestination(current, true); err != nil {
 		return nil, err
 	}
+	if err = c.fetchContext.Err(); err != nil {
+		return nil, err
+	}
+	j.publishing = true
 	if s.Offset == 0 {
 		_, err = c.send(Request{Op: "put", Path: s.Path, MD5: md5String(nil), SHA: s.SHA, Overwrite: s.Overwrite}, bytes.NewReader(nil), 0)
 	} else {
 		_, err = c.s.Call(Request{Op: "finish", Path: s.Path, ID: s.ID, Pieces: j.pieces, Overwrite: s.Overwrite})
 	}
 	if err != nil {
+		if isCode(err, "exists") || isCode(err, "denied") {
+			j.publishing = false
+		}
 		return nil, err
 	}
 	clear(c.pages)
@@ -363,6 +394,6 @@ func (j *fetchJob) confirm(i Info, uncertain bool) (any, error) {
 		}
 	}
 	j.meter.phase.Store("完成")
-	return fetchReceipt{Path: s.Path, Bytes: i.Size, SHA: s.SHA, ETag: i.ETag, Version: objectVersion(i.Version), Route: "https-to-client-to-obs", Verified: s.Verify,
+	return fetchReceipt{Previous: j.input != nil && j.meter.reused.Load() > 0, Path: s.Path, Bytes: i.Size, SHA: s.SHA, ETag: i.ETag, Version: objectVersion(i.Version), Route: j.route, Verified: s.Verify,
 		Downloaded: j.meter.download.Load(), Uploaded: j.meter.upload.Load(), Reused: j.meter.reused.Load()}, os.Remove(j.journal)
 }

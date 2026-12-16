@@ -188,20 +188,17 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		return page, nil
 	case "stat":
 		r := map[string]any{"local": p, "size": st.Size(), "directory": st.IsDir(), "mode": st.Mode().String()}
-		if c.target.Profile == "system" && c.target.Host == "" {
-			if status, err := mountRequest("/public", nil, false); err == nil && visibleDatasetMount(status.Mountpoint) {
-				if rel, err := filepath.Rel(status.Mountpoint, p); err == nil && filepath.IsLocal(rel) {
-					v := "/" + filepath.ToSlash(rel)
-					r["obs"] = "obs:" + v
-					r["mount"] = "只读挂载，管理文件请用 bucketport shell"
-					d, _, err := c.findDataset(v)
-					if err != nil {
-						return nil, err
-					}
-					if d != nil {
-						r["bundle"] = "obs:" + d.root
-						r["access"] = "bundle · 只读"
-					}
+		if status, err := c.matchMount("", p); err == nil {
+			if v := status.virtual(p); v != "" {
+				r["obs"] = "obs:" + v
+				r["mount"] = "只读挂载，管理文件请用 bucketport shell"
+				d, _, err := c.findDataset(v)
+				if err != nil {
+					return nil, err
+				}
+				if d != nil {
+					r["bundle"] = "obs:" + d.root
+					r["access"] = "bundle · 只读"
 				}
 			}
 		}

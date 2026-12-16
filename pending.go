@@ -1,0 +1,290 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// No URLs, program arguments, credentials or upload IDs in the public view.
+// Recompute the keyed journal name with this connection's realm before listing.
+type locator struct{ Source, Target, Realm, Tag, Version, Modified string }
+type movePlan struct {
+	Pending    locator
+	Generation string
+	Files      []string
+}
+type pendingItem struct {
+	Busy   bool   `json:"busy"`
+	Bytes  int64  `json:"completed_bytes,omitempty"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Advice string `json:"next"`
+	file   string
+	token  string
+	loc    locator
+}
+type pendingList []pendingItem
+
+func (l pendingList) print() {
+	if len(l) == 0 {
+		fmt.Println("当前入口没有未完成的任务记录")
+		return
+	}
+	for _, r := range l {
+		fmt.Printf("%s  %-8s  %s\n    %s\n", r.ID, r.Kind, r.Target, r.Advice)
+		if r.Bytes > 0 {
+			fmt.Printf("    已确认 %s\n", readableSize(r.Bytes))
+		}
+	}
+	fmt.Println("pending show ID   查看任务     pending discard ID   放弃任务")
+}
+func (c *Client) inspectPending(p string) (r pendingItem, err error) {
+	k := filepath.Base(filepath.Dir(p))
+	r.file = p
+	r.Advice = "重跑原命令可检查并恢复进度"
+	var args []string
+	var loc locator
+	switch k {
+	case "streams", "fetches":
+		var cp fetchState
+		if err = readJSON(p, &cp); err != nil {
+			return
+		}
+		args = []string{cp.Path}
+		r.Bytes = cp.Offset
+		r.token = cp.ID
+		if r.token == "" {
+			r.token = cp.Integrity
+		}
+		r.Kind = "fetch"
+		loc.Target = cp.Path
+		if k == "streams" {
+			r.Kind = "stream"
+			r.Advice = "流不可续读。放弃此记录并重新生成"
+		}
+		if cp.SHA != "" {
+			r.Advice = "已读完，发布或回读结果待核对。重跑原命令核对上次结果"
+		}
+		if cp.Published != nil {
+			r.Advice = "已发布，回读待确认。重跑原命令核对"
+		}
+	case "uploads":
+		var s uploadState
+		if err = readJSON(p, &s); err != nil {
+			return
+		}
+		loc = s.Pending
+		args = []string{loc.Source, loc.Target}
+		r.Kind = "put"
+		r.token = s.ID
+	case "downloads":
+		var s downloadState
+		if err = readJSON(p, &s); err != nil {
+			return
+		}
+		loc = s.Pending
+		args = []string{loc.Source, s.Target, loc.Tag, loc.Version, loc.Modified}
+		r.Kind = "get"
+		r.token = fmt.Sprint(s.ObjectID, s.Birth, s.Device, s.Inode)
+		r.Target = "local:" + s.Target
+		loc.Target = s.Target
+	case "moves", "tree-moves":
+		if k == "tree-moves" {
+			var s movePlan
+			if err = readJSON(p, &s); err != nil {
+				return
+			}
+			loc = s.Pending
+			r.token = s.Generation
+			args = []string{loc.Source, loc.Realm, loc.Target}
+		} else {
+			var s moveRecord
+			if err = readJSON(p, &s); err != nil {
+				return
+			}
+			loc = s.Pending
+			r.token = loc.Tag
+			args = []string{loc.Source, loc.Realm, loc.Target, ""}
+		}
+		r.Kind = "mv"
+		r.Advice += "。放弃记录不会回滚已经移动的文件"
+	case "bundle-builds":
+		var s buildJournal
+		if err = readJSON(p, &s); err != nil {
+			return
+		}
+		loc = s.Pending
+		r.token = s.ID
+		args = []string{loc.Target, loc.Source, loc.Tag}
+		r.Kind = "bundle"
+	case "tar-runs":
+		var s packRun
+		if err = readJSON(p, &s); err != nil {
+			return
+		}
+		loc = locator{Source: s.Source, Target: s.Target}
+		r.token = s.Generation
+		args = []string{s.Target}
+		r.Kind = "tar"
+	default:
+		return
+	}
+	if loc.Target != "" && r.token != "" && c.state(k, args...) == p {
+		r.ID = digestID(k, filepath.Base(p), r.token)[:12]
+		if r.Target == "" {
+			r.Target = "obs:" + loc.Target
+		}
+		r.loc = loc
+	}
+	return
+}
+func (c *Client) pending(a []string) (any, error) {
+	if len(a) != 0 && (len(a) != 2 || (a[0] != "show" && a[0] != "discard")) {
+		return nil, fail("用法 pending [show ID | discard ID]")
+	}
+	done, e := c.useCheckpoints()
+	if e != nil {
+		return nil, e
+	}
+	defer done()
+	files, e := checkpointFiles(c.checkpointBase(), false)
+	if e != nil {
+		return nil, e
+	}
+	list := pendingList{}
+	for _, p := range files {
+		r, e := c.inspectPending(p)
+		if errors.Is(e, os.ErrNotExist) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		if r.ID != "" && (len(a) == 0 || a[1] == r.ID) {
+			if r.Kind == "get" {
+				lock := filepath.Join(filepath.Dir(r.loc.Target), ".bucketport-"+digestID("download-lock", filepath.Base(r.loc.Target))+".lock")
+				if file, err := os.OpenFile(lock, os.O_RDWR, 0); err == nil {
+					if tryLockFile(file) != nil {
+						r.Busy = true
+						r.Advice = "下载任务正在运行"
+					}
+					file.Close()
+				}
+			} else {
+				done, err := fileLockWith(lockPath(p), tryLockFile)
+				if err != nil {
+					r.Busy = true
+					r.Advice = "任务或同组断点正在使用，请稍后查看"
+				} else {
+					done()
+				}
+			}
+			list = append(list, r)
+		}
+	}
+	if len(a) == 0 {
+		return list, nil
+	}
+	if len(list) != 1 {
+		return nil, fail("未找到唯一的任务，请重新查看 pending")
+	}
+	if a[0] == "show" {
+		return list, nil
+	}
+	r := list[0]
+	if r.Busy {
+		return nil, fail("任务正忙，未放弃传输")
+	}
+	if e = c.discardPending(r); e != nil {
+		return nil, e
+	}
+	return "已清理 " + r.ID + "，已发布的文件保持原状", nil
+}
+func (c *Client) discardPending(r pendingItem) error {
+	p, l := r.file, r.loc
+	switch r.Kind {
+	case "bundle":
+		_, err := c.buildDataset(l.Source, l.Target, options{b: map[string]bool{"abort": true}, v: map[string]string{"shard-mib": l.Tag, "discard-id": r.token}}, false)
+		return err
+	case "tar":
+		_, e := c.trackedPack(l.Source, l.Target, true, r.token)
+		return e
+	}
+	var done func()
+	var d *os.Root
+	var e error
+	if r.Kind == "get" {
+		var err error
+		d, err = os.OpenRoot(filepath.Dir(l.Target))
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		done, e = acquireDownload(d, filepath.Base(l.Target), tryLockFile)
+	} else {
+		done, e = fileLockWith(lockPath(p), tryLockFile)
+	}
+	if e != nil {
+		return busyCheckpoint("pending", e)
+	}
+	defer done()
+	now, e := c.inspectPending(p)
+	if e != nil {
+		return e
+	}
+	if now.ID != r.ID {
+		return fail("任务已改变，请重新查看 pending")
+	}
+	switch r.Kind {
+	case "stream", "fetch":
+		j := fetchJob{c: c, journal: p, cp: fetchState{Path: l.Target}}
+		ok, err := j.load(true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fail("传输记录已不存在")
+		}
+		_, e = j.abort()
+		return e
+	case "put":
+		_, e = c.s.Call(Request{Op: "abort", Path: l.Target, ID: r.token})
+		if e != nil && !isCode(e, "not_found") {
+			return e
+		}
+	case "get":
+		var cp downloadState
+		if e = readJSON(p, &cp); e != nil {
+			return e
+		}
+		part := ".bucketport-" + filepath.Base(p) + ".part"
+		if cp.Partial != filepath.Join(d.Name(), part) || !validDigest(cp.ObjectID, 32) {
+			return fail("下载记录不匹配，保留文件")
+		}
+		if e = removeDownloadPartial(d, part, cp); e != nil {
+			return e
+		}
+	case "mv":
+		if filepath.Base(filepath.Dir(p)) == "tree-moves" {
+			var plan movePlan
+			if e = readJSON(p, &plan); e != nil {
+				return e
+			}
+			for _, k := range plan.Files {
+				if e = safeRemove(c.state("moves", k, l.Realm, l.Target+strings.TrimPrefix(k, l.Source), plan.Generation)); e != nil {
+					return e
+				}
+			}
+			if e = safeRemove(c.state("tree-progress", l.Source, l.Realm, l.Target, plan.Generation)); e != nil {
+				return e
+			}
+		}
+	default:
+		return fail("未知任务")
+	}
+	return os.Remove(p)
+}

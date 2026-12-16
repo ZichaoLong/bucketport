@@ -1,5 +1,16 @@
 # 兼容性与传输验收
 
+## v3.0.0 程序输出、个人挂载与恢复
+
+| 场景 | 核验方法 |
+| --- | --- |
+| 生成程序及管道 | `go test -run 'Stream|Producer|Pending|CatPinned' .`。注入失败、错误摘要、响应丢失、短写、跨空间和过期任务 ID |
+| 真实镜像 | 在隔离的 rootless Docker 中创建独立测试镜像。直接保存到临时 OBS 对象，移除测试镜像后分别从 `cat` 和挂载路径导入，核对完整 ID。不能借用已有镜像缓存证明成功 |
+| 授权与传输 | `tests/live_transfer.py` 检查控制消息规模、中断恢复和并发目的文件。验证无可写 HOME 时的独立断点目录、跨 UID 拒绝和公共区只读 |
+| 个人挂载 | 同时挂载站点、个人空间和 bundle 子树，核对文件摘要、CLI 与 Python 预取。断开测试挂载的 SSH 子进程，验证新请求重连。确认拒绝非空目录、其他成员私有目录和非本程序的卸载目标 |
+| bundle | `tests/bundle_live.py` 与 `tests/publication_live.py`。重复发布应复用完全一致的版本，保持大小与时间戳改写内容必须发布新代。回归旧索引、损坏帧、非原子移动、恢复和按代回收 |
+| 性能 | 同一来源交错比较 1、4、8 路普通上传的峰值内存和吞吐。分别记录输出、挂载、下载，按冷暖记录小文件 GET，目录移动和删除按完整批次计时。测试后清理已核对的临时前缀 |
+
 ## v2.3.0 同步、恢复与分段
 
 - `go test -run 'Sync|UploadBoundaries|MultipartUpgrade|TransferLimits|PagedInventory|DelayedAndInterrupted' .` 覆盖同长度变更、缺少摘要时回读、预演、空目录、重复执行、旧断点、乱序校验和暂时性 HTTP 错误。

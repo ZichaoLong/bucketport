@@ -30,6 +30,9 @@ func (c *Client) readText(op, p string, d *dsRead, rel string, o options) (any, 
 	if e != nil {
 		return nil, e
 	}
+	if op == "cat" && !term.IsTerminal(int(os.Stdout.Fd())) && !o.b["json"] && i.Size > 256<<10 {
+		return streamedOutput{}, c.catObject(p, i, os.Stdout)
+	}
 	return display(op, i.Size, func(buf []byte, off int64) (int, error) {
 		e := c.readBlockInto(p, i, off, buf, nil)
 		return len(buf), e
@@ -131,4 +134,25 @@ func display(op string, size int64, read rangeReader, o options) (any, error) {
 		return streamedOutput{}, wait
 	}
 	return streamedOutput{}, streamText(op, size, read, lines, os.Stdout)
+}
+
+// Bound out-of-order data and only write complete, identity-checked ranges.
+func (c *Client) catObject(p string, i Info, out io.Writer) error {
+	type slot struct{ buf []byte }
+	reader := *c
+	reader.jobs = min(c.jobs, 8)
+	return pump(&reader, int((i.Size+block-1)/block), func(k int, s *slot) error {
+		n := min(i.Size-int64(k)*block, block)
+		if int64(cap(s.buf)) < n {
+			s.buf = make([]byte, n)
+		}
+		s.buf = s.buf[:n]
+		return nil
+	}, func(w *Client, k int, s *slot) error { return w.readBlockInto(p, i, int64(k)*block, s.buf, nil) }, func(_ int, s *slot) error {
+		n, e := out.Write(s.buf)
+		if e == nil && n != len(s.buf) {
+			return io.ErrShortWrite
+		}
+		return e
+	})
 }

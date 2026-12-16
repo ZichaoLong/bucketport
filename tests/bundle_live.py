@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory() as work:
         run("bundle","create",local,bundle,"--shard-mib","1","--dry-run")
         v = obj("bundle","create",local,bundle,"--shard-mib","1")
         print("published",v,flush=True)
+        again = obj("bundle","create",local,bundle,"--shard-mib","1","--overwrite")
+        assert again["unchanged"] and again["generation"] == v["generation"]
+        run("rm", "-r", root, reject=True)
         assert obj("bundle","verify",bundle,"--checksum-data")["verified_files"]==3
         assert any(i.get("bundle") for i in obj("ls",root)["entries"])
         f=bundle+"/info a.txt"
@@ -108,4 +111,6 @@ with tempfile.TemporaryDirectory() as work:
         assert not (src/"x").exists()
         print("bundle lifecycle, reads, restore, permissions, transfers and tar passed")
     finally:
+        for leaf in ("v1", "moved", "clone", "from-tar", "again", "removed", "order"):
+            run("rm", "-r", root+"/"+leaf)
         run("rm","-r",root)

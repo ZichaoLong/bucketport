@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "sync fetch status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail abort-put"
+const fileCommands = "sync fetch status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail pending"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
-const serverCommands = "service members site"
+const serverCommands = "service members site mount unmount"
 
 type shellToken struct {
 	value      string
@@ -280,7 +280,12 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	}
 	var items []string
 	var choices string
-	siteChoice := c == nil && (cmd == "" || sessionCommand(cmd) || docKey(pos) == "config default")
+	execMode := slices.Contains(before, "--exec")
+	stdinMode := slices.Contains(before, "--stdin")
+	if execMode && !flags {
+		return nil, false
+	}
+	siteChoice := c == nil && (cmd == "" || cmd == "mount" || cmd == "unmount" || sessionCommand(cmd) || docKey(pos) == "config default")
 	serviceChoice := c == nil && personalService(docKey(pos)) && user && !system
 	if value == "profile" && (!siteChoice && !serviceChoice || selected == "--host") {
 		return nil, false
@@ -293,6 +298,22 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 		if linuxService && value == "profile" && !serviceChoice {
 			items = append(items, "system", "user-service")
+		}
+	case value == "host" && selected != "--profile":
+		if home, err := os.UserHomeDir(); err == nil {
+			if data, err := os.ReadFile(filepath.Join(home, ".ssh", "config")); err == nil {
+				for _, line := range strings.Split(string(data), "\n") {
+					line, _, _ = strings.Cut(line, "#")
+					fields := strings.Fields(strings.Replace(line, "=", " ", 1))
+					if len(fields) > 1 && strings.EqualFold(fields[0], "host") {
+						for _, alias := range fields[1:] {
+							if validHost(alias) && !strings.ContainsAny(alias, "!*?[]") {
+								items = append(items, alias)
+							}
+						}
+					}
+				}
+			}
 		}
 	case value == "credential":
 		cfg, _ := loadConfig()
@@ -320,6 +341,23 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			}
 		}
 		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
+			if cmd == "put" {
+				if c != nil && slices.Contains([]string{"trust-eof", "sha256", "stdin", "exec", "verify"}, flag) {
+					continue
+				}
+				if (stdinMode || execMode) && (flag == "exec" || flag == "stdin" || flag == "remove-source" || flag == "recursive" || flag == "jobs") {
+					continue
+				}
+				if flag == "trust-eof" && (!stdinMode || slices.Contains(before, "--sha256")) || flag == "sha256" && slices.Contains(before, "--trust-eof") {
+					continue
+				}
+				if (recursive || slices.Contains(before, "--remove-source")) && (flag == "stdin" || flag == "exec") {
+					continue
+				}
+			}
+			if flag == "socket" && cmd == "mount" {
+				continue
+			}
 			if flag == "system" && !linuxService {
 				continue
 			}
@@ -334,6 +372,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			choices += " cd exit quit help view"
 		} else if selected != "" {
 			choices += " shell"
+			if linuxService {
+				choices += " mount unmount"
+			}
 			if linuxService && selected == "--profile" {
 				choices += " service serve"
 			}
@@ -348,6 +389,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			choices += " " + guideNames
 		}
 		for key := range commands {
+			if key == "abort-put" {
+				continue
+			}
 			parts := strings.Fields(key)
 			if len(pos) == len(parts) && slices.Equal(pos[1:], parts[:len(parts)-1]) {
 				choices += " " + parts[len(parts)-1]
@@ -355,6 +399,33 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 	case len(pos) == 1 && cmd == "view" && c != nil:
 		choices = "files shards"
+	case cmd == "pending":
+		if len(pos) == 1 {
+			choices = "show discard"
+		} else if len(pos) == 2 && (sub == "show" || sub == "discard") && c != nil {
+			if x, e := c.pending(nil); e == nil {
+				for _, v := range x.(pendingList) {
+					items = append(items, v.ID)
+				}
+			}
+		}
+	case cmd == "mount":
+		if len(pos) == 1 {
+			items, local = pathMatches(c, targetPath, word, true)
+		} else if len(pos) == 2 {
+			items = localEntries(word, true)
+			local = true
+		}
+	case cmd == "unmount" && len(pos) == 1:
+		for _, m := range ownMounts() {
+			items = append(items, m.Dir)
+		}
+	case cmd == "put" && (stdinMode || execMode):
+		if len(pos) == 1 {
+			items, local = pathMatches(c, targetPath, word, false)
+		} else if execMode && len(pos) == 2 {
+			choices = "--"
+		}
 	case cmd == "fetch":
 		if len(pos) == 2 && strings.HasPrefix(pos[1], "https://") || len(pos) == 1 && (slices.Contains(before, "--url-stdin") || slices.Contains(before, "--abort")) {
 			items, local = pathMatches(c, targetPath, word, false)

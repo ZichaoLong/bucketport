@@ -329,6 +329,10 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		if o.b["dry-run"] {
 			return map[string]any{"dry_run": true, "remove": "obs:" + p, "recursive": o.b["recursive"], "bundle": d != nil}, true, nil
 		}
+		if d != nil {
+			v, e := c.removePublication(d)
+			return v, true, e
+		}
 	}
 	if op == "get" {
 		v, e := c.downloadOrdinary(p, a[2], o, one)

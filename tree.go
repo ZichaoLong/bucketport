@@ -104,6 +104,30 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 			return nil, e
 		}
 	}
+	if recursive {
+		for _, k := range files {
+			if k != path.Join(p, orderMarker) {
+				continue
+			}
+			_, order, err := openOrder(c, p)
+			if err != nil {
+				return nil, err
+			}
+			allowed := map[string]bool{k: true}
+			for _, v := range order.Pages {
+				if !v.valid() {
+					return nil, fail("invalid order page")
+				}
+				allowed[dsBlobPath(p, "samples", v.Hash)] = true
+			}
+			for _, f := range files {
+				if !allowed[f] {
+					return nil, fail("采样清单目录还有其他对象，已保留")
+				}
+			}
+			return c.deleteKeys(files)
+		}
+	}
 	for _, k := range files {
 		if hiddenDatasetPath(k) || protectedShard(k) {
 			return nil, fail("目录中含 bundle，已保留。请单独处理该 bundle")
@@ -112,14 +136,81 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 			return nil, e
 		}
 	}
-	for n, f := range files {
-		i, er := c.stat(f)
-		if er != nil {
-			return nil, er
+	return c.deleteKeys(files)
+}
+
+// Only callers that proved ownership of the exact unpublished, retired,
+// or staging prefix may remove private storage. Ordinary rm keeps its guard.
+func (c *Client) removePrivateTree(p string) (any, error) {
+	if !hiddenDatasetPath(p) || path.Clean(p) != p {
+		return nil, fail("invalid internal prefix")
+	}
+	if _, err := c.s.Call(Request{Op: "allow-write", Path: p}); err != nil {
+		return nil, err
+	}
+	keys, e := c.walk(p)
+	if e != nil {
+		return nil, e
+	}
+	return c.deleteKeys(keys)
+}
+func (c *Client) removePublication(d *dsRead) (any, error) {
+	root := d.root
+	if _, e := c.s.Call(Request{Op: "allow-write", Path: root}); e != nil {
+		return nil, e
+	}
+	marker := publicationKey(root, 0)
+	files, e := c.walk(root)
+	if e != nil {
+		return nil, e
+	}
+	keys := make([]string, 0, len(files))
+	for _, key := range files {
+		if key == marker {
+			continue
 		}
-		if _, er = c.s.Call(Request{Op: "delete", Path: f, Expected: &i}); er != nil {
-			return nil, fail("removed %d objects: %w", n, er)
+		if !strings.HasPrefix(key, path.Join(root, datasetObjects)+"/") {
+			return nil, fail("bundle 同级还有其他对象，已保留")
 		}
+		keys = append(keys, key)
+	}
+	latest, e := latestPublication(c, root)
+	if e != nil {
+		return nil, e
+	}
+	if latest.id() != d.m.id() {
+		return nil, fault("conflict", "bundle 已改变，未删除")
+	}
+	i, e := c.stat(marker)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = c.s.Call(Request{Op: "delete", Path: marker, Expected: &i}); e != nil {
+		return nil, e
+	}
+	ret, e := c.deleteKeys(keys)
+	if e != nil {
+		return nil, fail("已撤下 bundle，仍有内部对象待清理。%w", e)
+	}
+	return map[string]int{"removed": ret["removed"] + 1}, nil
+}
+func (c *Client) deleteKeys(files []string) (map[string]int, error) {
+	var removed atomic.Int64
+	e := parallelParts(c, len(files), func(worker *Client, k int) error {
+		f := files[k]
+		i, err := worker.stat(f)
+		if err != nil {
+			return err
+		}
+		if _, err = worker.s.Call(Request{Op: "delete", Path: f, Expected: &i}); err != nil {
+			return err
+		}
+		removed.Add(1)
+		return nil
+	})
+	if e != nil {
+		clear(c.pages)
+		return nil, fail("removed %d objects: %w", removed.Load(), e)
 	}
 	clear(c.pages)
 	return map[string]int{"removed": len(files)}, nil
@@ -448,8 +539,9 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 
 type placement struct{ Region, Bucket, Key string }
 type moveRecord struct {
-	Source Info
-	Dest   *Info
+	Pending locator
+	Source  Info
+	Dest    *Info
 }
 
 func (c *Client) endpoint(input string) (*Client, string, func(), error) {
@@ -556,6 +648,9 @@ func copyOne(src *Client, sp string, dst *Client, dp string, move, ow bool, gene
 	e = readJSON(journal, &r)
 	resume := e == nil
 	if errors.Is(e, os.ErrNotExist) {
+		if generation == "" {
+			r.Pending = locator{Source: sp, Target: dp, Realm: dst.h.Realm, Tag: hexID()}
+		}
 		r.Source, e = src.stat(sp)
 		if e != nil {
 			return e
@@ -648,10 +743,7 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 		return nil, fail("source and destination overlap")
 	}
 	files := []string{sp}
-	var batch struct {
-		Generation string
-		Files      []string
-	}
+	var batch movePlan
 	plan := ""
 	var unlock func()
 	if recursive {
@@ -689,6 +781,7 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 				}
 			}
 			if plan != "" {
+				batch.Pending = locator{Source: sp, Target: dp, Realm: dst.h.Realm}
 				batch.Generation = hexID()
 				batch.Files = files
 				if e = writeJSON(plan, batch); e != nil {
@@ -724,33 +817,50 @@ func (c *Client) copyCommand(op, source, target string, ow, recursive bool) (any
 			return nil, e
 		}
 	}
-	for i := start; i < len(files); i++ {
-		key := files[i]
-		dest := dp + strings.TrimPrefix(key, sp)
-		if recursive {
-			if e = dst.writable(strings.TrimSuffix(dest, "/")); e != nil {
-				return nil, e
+	if start < 0 || start > len(files) {
+		return nil, fail("invalid move progress")
+	}
+	// A durable prefix only advances when every receipt in the batch is
+	// durable. Out-of-order completions replay through copyOne after a crash.
+	for first := start; first < len(files); {
+		stop := min(len(files), first+max(16, c.jobs*4))
+		err := parallelParts(c, stop-first, func(_ *Client, n int) error {
+			key := files[first+n]
+			dest := dp + strings.TrimPrefix(key, sp)
+			from, to := *src, *dst
+			from.pages = map[string]cachedPage{}
+			to.pages = map[string]cachedPage{}
+			if recursive {
+				if e := to.writable(strings.TrimSuffix(dest, "/")); e != nil {
+					return e
+				}
 			}
-		}
-		if e = dst.ordinaryObject(dest); e != nil {
-			return nil, e
-		}
-		if op == "mv" {
-			if hiddenDatasetPath(key) {
-				return nil, fail("目录内含有 bundle，请单独操作该 bundle 根目录")
+			if e := to.ordinaryObject(dest); e != nil {
+				return e
 			}
-			if e = src.ordinaryObject(key); e != nil {
-				return nil, e
+			if op == "mv" {
+				if hiddenDatasetPath(key) {
+					return fail("目录内含有 bundle，请单独操作该 bundle 根目录")
+				}
+				if e := from.ordinaryObject(key); e != nil {
+					return e
+				}
 			}
-		}
-		if e = copyOne(src, key, dst, dest, op == "mv", ow, batch.Generation); e != nil {
-			return nil, fail("%s stopped at %d/%d (%s): %w", op, i, len(files), key, e)
+			if e := copyOne(&from, key, &to, dest, op == "mv", ow, batch.Generation); e != nil {
+				return fmt.Errorf("%s: %w", key, e)
+			}
+			return nil
+		})
+		if err != nil {
+			clear(c.pages)
+			return nil, fail("%s stopped after durable prefix %d/%d: %w", op, first, len(files), err)
 		}
 		if progress != "" {
-			if e = writeJSON(progress, i+1); e != nil {
+			if e = writeJSON(progress, stop); e != nil {
 				return nil, e
 			}
 		}
+		first = stop
 	}
 	if plan != "" {
 		for _, key := range files {

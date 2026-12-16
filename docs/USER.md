@@ -42,6 +42,25 @@ exit
 
 `cat` 输出原始内容。长文本可用 `less`，交互翻页需安装该程序。跨空间 `cp`、`mv` 必须写出两端前缀。移动分步执行，过程中请暂停修改源与目标。预演不会锁定对象。挂载只读，Linux 写入操作会收到系统的只读或权限错误。用 `stat local:/mnt/bucketport/public/示例路径` 查看对应的 OBS 路径和 bundle 归属，再用上述命令管理。
 
+## 挂载到自己的目录
+
+在 Linux 系统终端选一行运行。安装 FUSE3，确认可以访问 `/dev/fuse` 并能执行 `fusermount3`。挂载点可自动创建，也可以使用已有空目录的真实路径。
+
+```sh
+bucketport --host obs-site mount obs:/ ~/obs
+bucketport --host obs-site mount obs:. ~/my-files
+bucketport --host obs-site mount obs:/public/datasets ~/datasets
+bucketport --profile east mount obs:. ~/east
+```
+
+- `obs:/` 展示站点的 `home/` 与 `public/`。`home/` 可以看到已绑定成员的名字，只有自己的目录可进入。`obs:.` 从个人目录开始。也可单独挂载一个 bundle 或其中的子目录。
+- 个人挂载默认只有发起者能用。文件可用 `ls`、`cat`、`cp` 读到本地。写入、删除和移动请用 `bucketport shell`。`stat local:/实际路径` 能帮助判断路径属于哪个 bundle。
+- 执行 `bucketport mount` 查看个人挂载。用完先退出该目录，关闭打开的文件，再执行 `bucketport unmount ~/obs`。替换客户端前请先卸载，升级后重新挂载。重启后按需重新挂载。
+- 使用 SSH 入口需预先完成主机身份确认和免交互登录。SSH 传递请求、元数据与短期票据，文件正文走客户机到 OBS 的 HTTPS。断线后读取会尝试重连，身份或授权空间变化时需要重新挂载。
+- 每个个人挂载默认使用 256 MiB 数据缓存、4 个预取线程。通过 `--cache-mib` 和 `--prefetch-jobs` 调整。索引、在途缓冲和内核缓存另计。不在磁盘保存整份文件。挂载不需要安装 Python。
+
+命令行预取使用同一连接入口，例如 `bucketport --host obs-site prefetch obs:/public/datasets README.md --wait`。多处挂载覆盖同一路径时优先选择范围最小的挂载。Python 辅助包直接按传入的本地挂载路径选择。见[训练读取](TRAINING.md)。
+
 ## 查看 OBS 目录大小
 
 在 `bucketport shell` 中运行 `du` 或 `du .` 查看当前目录的合计。要找出哪个子目录最大，可执行以下命令。
@@ -75,6 +94,47 @@ bucketport sync obs:runs obs:backup/runs
 - 不同内容默认保留目标，并在结束时报冲突。只有确认要用源替换目标时才加 `--overwrite`。目标独有文件始终保留。想清理本地源请另外核验后自行处理。
 - 仅同步普通文件和目录。会创建空目录。符号链接、类型冲突、bundle 和受保护路径会报错。取回整个 bundle 用 `get -r`。
 - 执行期间保持源和目标稳定。整棵目录没有事务或快照，部分失败时已完成的文件会保留。排除问题后重跑原命令即可。脚本应检查退出码及 `--json` 摘要。
+
+## 直接上传程序输出
+
+没有空间先写完整 tar 时，在系统终端运行下面的命令。
+
+```sh
+bucketport put --exec obs:images/env.tar -- docker save env:dev
+bucketport put --exec obs:archives/project.tar -- tar -cf - ./project
+```
+
+`--` 后写程序及参数。直接执行，不经过 shell。标准输出作为对象内容，标准错误显示在终端。生成程序退出码为 0、输入非空且预期摘要匹配后才申请合并。`--dry-run` 只检查目标。默认拒绝覆盖。`--verify` 会在发布后从 OBS 完整回读一次。不要在程序参数里放密钥。
+
+**恢复镜像**　以下任选一种。导入仍需 Docker 自己的存储空间。使用 Bash 时可启用 `pipefail` 以便发现读取错误。
+
+```sh
+set -o pipefail
+bucketport cat obs:images/env.tar | docker load
+docker load -i /path/to/mount/images/env.tar
+```
+
+**只能用已有管道时**　提供独立取得的预期 SHA-256。只有明确接受上游提前退出也可能生成截断文件的风险时，才用 `--trust-eof` 代替 `--sha256`。裸 `--stdin` 会拒绝上传。`pipefail` 能让调用者发现失败，无法让下游进程提前获知上游的退出状态。
+
+```sh
+generator | bucketport put --stdin --sha256 "$EXPECTED_SHA256" obs:file
+```
+
+在途分段可重试。正文使用两块缓冲，单块从 8 MiB 逐渐增长至 64 MiB。流无法倒带，程序中断通常需从头生成。上传成功的回执包含实际字节数、SHA-256 和对象身份。流的最终摘要通常无法提前写入 OBS 元数据，请保留回执。
+
+## 中断后怎么办
+
+```sh
+bucketport pending
+bucketport pending show ID
+bucketport pending discard ID
+```
+
+1. 回到原电脑和原入口。普通文件、直链和 bundle 先重跑原命令。目录操作可能有多个子任务，已完成的文件不会自动回滚。
+2. 程序失败或正常取消会尝试清理未发布的分段。若强制退出或清理失败，用 `pending` 找到记录。未读完的流先放弃旧记录，再从头生成。若已读完但发布结果不明，重跑原命令会先核对上次结果，可能直接完成上次任务。
+3. `discard` 可清理指定未完成任务的临时数据。它不会删除已发布的对象，也不会撤销已完成的移动。先核对 ID 和目标，等活动任务退出后再操作。
+
+这里只显示当前用户在此客户端、此空间有记录的任务。其他机器的断点、早期版本缺少路径信息的记录和没有本地记录的云端分段需另行处理。不要先清除断点再尝试取消分段。
 
 ## 直链存入 OBS
 
@@ -124,7 +184,7 @@ link exports/example.tar
 
 目标与源目录属于同一个站点或个人别名。选一个在源目录外、自己有写权限的文件名。成品是单个未压缩的 POSIX tar，成员从源目录的下一层开始，保留原始相对路径、文件内容、OBS 修改时间和空目录标记。下载后可用 `tar -tf example.tar` 浏览，用 `tar -xf example.tar` 解包。源目录中的对象保留。分享结束后用 `rm exports/example.tar` 回收这份副本。
 
-打包进程只使用内存和 OBS 空间。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site tar ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system tar /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east tar data exports/data.tar`。
+打包进程使用内存和 OBS 空间，另保存一份小型本地任务记录。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site tar ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system tar /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east tar data exports/data.tar`。
 
 每条 `tar` 复用一块上传缓冲，源文件按最多 8 MiB 的区间直接读进这块内存。分段通常为 8 MiB，随成品大小按需增加，上限为 64 MiB。例如 200 GiB 的 tar 使用 24 MiB 分段。进程总内存还包括 Go 运行时、网络连接、分页清单和分段收据。Linux ARM64 上打包 256 MiB 单文件时，实测打包进程峰值约 50 MiB。[实测记录](ACCEPTANCE.md#v080-目录容量与打包内存)
 
@@ -150,7 +210,7 @@ bucketport --host obs-site rm --recursive archived/weights
 站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
 
 - 默认保留上传源文件，已有目标需要 `--overwrite`。`put --remove-source LOCAL OBS` 会在上传完成后核对远端的大小和 SHA-256 元数据，并核对源文件的设备、inode、大小和时间戳，再删除本地源。用于稳定、已停止写入的源文件。
-- 大于 16 MiB 的普通文件分段上传，小于 128 MiB 时每段 8 MiB，从 128 MiB 起每段 16 MiB，从 512 MiB 起每段 32 MiB，超大文件按分段数量上限继续增大。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。彻底放弃某次分段上传可用 `abort-put LOCAL OBS`。
+- 大于 16 MiB 的普通文件分段上传，小于 128 MiB 时每段 8 MiB，从 128 MiB 起每段 16 MiB，从 512 MiB 起每段 32 MiB，超大文件按分段数量上限继续增大。下载以 8 MiB 为区间。断线后在原客户端、相同本地路径和远端目标重新执行原命令。上传可复用 OBS 已确认的分段。下载会重新验证已有部分，再取剩余区间。放弃任务见[中断后怎么办](#中断后怎么办)。
 - `get` 下载到目标盘的临时文件，完成校验后发布到目标路径。已有 SHA-256 元数据时校验整文件哈希。对外部工具写入的普通对象，结合 ETag、区间、长度和版本身份检查并输出计算出的 SHA-256。下载时需要容纳整份目标文件的本地空间。
 - `put -r` 上传普通文件，`get -r` 下载前缀下的文件。重复执行时可跳过已存在且内容可验证一致的目标。逐文件上传的空目录没有对应对象，保留空目录可使用 `bundle create`。路径使用 UTF-8，可包含中文。遇到旧编码名称时，请先给相应文件或目录改名。`put -r --remove-source` 先检查整棵源目录的名称及条目类型，再按文件核对并删除，出现错误时先前已完成的文件可能已移走。`rm -r` 逐对象删除。OBS 内的 `mv -r` 记录初始文件集合和进度，中断后在同一客户端以相同参数重试。
 - 普通 `cp` 和 `mv` 默认使用精确目标对象名。目标以 `/` 结尾时在其下使用源的末级名称。对目录使用 `--recursive`。`mv` 分为云端复制、验证、删除源三个步骤。操作中的其他读者可能同时看到两份文件。
@@ -240,4 +300,4 @@ bucketport --host obs-site cp east:/home/research/result.tar result.tar
 
 这些跨入口命令要求同区域，且执行 OBS 复制的个人身份对物理源有读权限、对物理目标有写权限。Bucketport 同时检查站点的虚拟路径权限。SSH 登录资格不会给个人 AK/SK 增加云端权限。只有站点身份能访问站点前缀时，可以在笔记本上从一个入口 `get` 到本地，再向另一个入口 `put`。两次文件传输都在该笔记本和 OBS 之间。跨区域同样可以显式取放。两个区域的别名独立管理，自动同步未实现。
 
-核验已上传的单个对象可用 `bucketport checksum OBS --json`。指定 `--etag ETAG` 或 `--version-id ID` 可约束读取的对象，SHA-256 按块计算。清理本人的断点可先用 `bucketport purge --user --checkpoints-only --dry-run` 检查，再去掉 `--dry-run` 执行。放弃上传时，先用 `abort-put` 或 `bundle abort` 回收相应的未完成数据。
+核验已上传的单个对象可用 `bucketport checksum OBS --json`。指定 `--etag ETAG` 或 `--version-id ID` 可约束读取的对象，SHA-256 按块计算。清理本人的断点可先用 `bucketport purge --user --checkpoints-only --dry-run` 检查，再去掉 `--dry-run` 执行。放弃上传时，先用 `pending discard ID` 回收相应的未完成数据。

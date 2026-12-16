@@ -48,6 +48,7 @@ type Client struct {
 	jobs             int
 	slots            chan struct{}
 	dataWindow       chan struct{}
+	buffers          chan []byte
 	progress         *progress
 	activity         *activity
 }
@@ -132,6 +133,29 @@ func (c *Client) send(r Request, body io.ReaderAt, n int64) (string, error) {
 	return "", last
 }
 
+// HTTP can close a failed request asynchronously. Disconnect its cursor
+// before handing the same storage back to another PUT or stream chunk.
+type uploadCursor struct {
+	mu sync.Mutex
+	r  io.Reader
+}
+
+func (b *uploadCursor) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.r == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return b.r.Read(p)
+}
+func (b *uploadCursor) detach() { b.mu.Lock(); b.r = nil; b.mu.Unlock() }
+func newUploadBuffers(jobs int) chan []byte {
+	pool := make(chan []byte, min(max(1, jobs), 8))
+	for range cap(pool) {
+		pool <- nil
+	}
+	return pool
+}
 func (c *Client) sendOnce(r Request, body io.Reader, n int64) (string, error) {
 	ctx, release, e := c.permit()
 	if e != nil {
@@ -148,7 +172,9 @@ func (c *Client) sendOnce(r Request, body io.Reader, n int64) (string, error) {
 	}
 	c.activity.stage("上传")
 	upload, finish := c.activity.track(io.LimitReader(body, n))
-	res, e := doData(ctx, *a.Ticket, "PUT", upload, n, nil)
+	cursor := &uploadCursor{r: upload}
+	defer cursor.detach()
+	res, e := doData(ctx, *a.Ticket, "PUT", cursor, n, nil)
 	if e == nil {
 		_, e = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
@@ -267,6 +293,7 @@ func parallelParts(c *Client, n int, send func(*Client, int) error) error {
 }
 
 type uploadState struct {
+	Pending   locator
 	ID, SHA   string
 	Size      int64
 	Overwrite bool
@@ -408,7 +435,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	e = readJSON(journal, &saved)
 	if e == nil {
 		if saved.SHA != sha || saved.Size != n || saved.Overwrite != overwrite {
-			return fail("upload checkpoint differs; use abort-put before replacing it")
+			return fail("upload checkpoint differs; see bucketport pending")
 		}
 		if final, er := c.stat(p); er == nil && verified(final, sha, n) {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: saved.ID})
@@ -420,7 +447,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		if er != nil {
 			return er
 		}
-		saved = uploadState{ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
+		saved = uploadState{Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
 		if er = writeJSON(journal, saved); er != nil {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
 			return er
@@ -463,7 +490,11 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		if length <= max(block, uploadWindow) {
 			// Each PUT (including retries) reads an immutable snapshot. The HTTP
 			// transport may still have the body after returning a transport error.
-			s.data = make([]byte, length)
+			if int64(cap(s.data)) < length {
+				s.data = make([]byte, length)
+			} else {
+				s.data = s.data[:length]
+			}
 			if _, err := io.ReadFull(r, s.data); err != nil {
 				return err
 			}
@@ -512,9 +543,27 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		return nil
 	}
 	if spans != nil {
-		e = parallelParts(c, len(pieces), func(w *Client, j int) error { return send(w, j, &sourcePart{}) })
+		pool := c.buffers
+		if pool == nil {
+			pool = newUploadBuffers(min(c.jobs, len(pieces)))
+		}
+		e = parallelParts(c, len(pieces), func(w *Client, j int) error {
+			if step > uploadWindow {
+				return send(w, j, &sourcePart{})
+			}
+			select {
+			case <-w.fetchContext.Done():
+				return w.fetchContext.Err()
+			case buf := <-pool:
+				part := sourcePart{data: buf}
+				defer func() { pool <- part.data[:0] }()
+				return send(w, j, &part)
+			}
+		})
 	} else {
-		e = pump(c, len(pieces), prepare, send, nil)
+		reader := *c
+		reader.jobs = min(reader.jobs, 8)
+		e = pump(&reader, len(pieces), prepare, send, nil)
 	}
 	if e != nil {
 		return e
@@ -651,6 +700,7 @@ func publishFile(dir *os.Root, part, local string, overwrite bool) error {
 }
 
 type downloadState struct {
+	Pending       locator
 	Birth         int64  `json:",omitempty"`
 	ObjectID      string `json:",omitempty"`
 	Target        string `json:",omitempty"`
@@ -708,7 +758,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	defer unlock()
 	part := ".bucketport-" + filepath.Base(journal) + ".part"
 	side := part + ".resume"
-	expected := downloadState{ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
+	expected := downloadState{Pending: locator{Source: p, Tag: i.ETag, Version: i.Version, Modified: i.Modified}, ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
 	// A crash can occur after publishing the verified payload and before removing
 	// its receipt. Only finalize a file with the recorded identity and full digest.
 	if _, err := dir.Lstat(name); err == nil {

@@ -46,12 +46,17 @@ func extendChain(prev string, p Piece) string {
 }
 
 type fetchJob struct {
-	c       *Client
-	cp      fetchState
-	journal string
-	meter   *fetchMeter
-	pieces  []Piece
-	extra   *Piece
+	beforeEOF  func() error
+	input      io.Reader
+	producer   []string
+	publishing bool
+	route      string
+	c          *Client
+	cp         fetchState
+	journal    string
+	meter      *fetchMeter
+	pieces     []Piece
+	extra      *Piece
 }
 
 func (j *fetchJob) listParts() error {
@@ -213,7 +218,10 @@ func (j *fetchJob) sendPart(buf []byte, h hash.Hash, last bool) error {
 }
 
 func (j *fetchJob) stream(ctx context.Context, cancel context.CancelFunc, src *sourceResponse) error {
-	r := fetchReader{src.body, cancel, j.meter, 90 * time.Second}
+	var r io.Reader = fetchReader{src.body, cancel, j.meter, 90 * time.Second}
+	if j.input != nil {
+		r = observedReader{src.body, func(n int64) { j.meter.download.Add(n) }}
+	}
 	h, err := j.prefix(r, src)
 	if err != nil {
 		return err
@@ -236,10 +244,34 @@ func (j *fetchJob) stream(ctx context.Context, cancel context.CancelFunc, src *s
 	go readFetchChunks(ctx, r, *s, size, free, chunks)
 	defer func() {
 		cancel()
+		if j.input != nil {
+			return
+		}
 		for range chunks {
 		}
 	}()
-	for chunk := range chunks {
+	for {
+		var chunk fetchChunk
+		select {
+		case <-ctx.Done():
+			if j.input != nil {
+				return ctx.Err()
+			}
+			return fault("source_retry", "下载中断")
+		case part, open := <-chunks:
+			if !open {
+				return fault("source_retry", "读取已中断")
+			}
+			chunk = part
+		}
+		if chunk.last && j.beforeEOF != nil {
+			if e := j.beforeEOF(); e != nil {
+				return e
+			}
+			if s.Offset == 0 && len(chunk.data) == 0 {
+				return fail("拒绝发布空输入，请检查程序输出")
+			}
+		}
 		if chunk.err != nil {
 			return chunk.err
 		}
@@ -248,7 +280,7 @@ func (j *fetchJob) stream(ctx context.Context, cancel context.CancelFunc, src *s
 		}
 		h.Write(chunk.data)
 		if chunk.last && s.Expected != "" && hex.EncodeToString(h.Sum(nil)) != s.Expected {
-			return fault("checksum_mismatch", "下载内容与 --sha256 不符，未发布。请检查链接，或用 fetch --abort 放弃断点")
+			return fault("checksum_mismatch", "内容与 --sha256 不符，未发布。请检查来源")
 		}
 		if len(chunk.data) > 0 {
 			if s.ID == "" {
@@ -261,7 +293,9 @@ func (j *fetchJob) stream(ctx context.Context, cancel context.CancelFunc, src *s
 				}
 				s.ID = a.ID
 				if e = j.save(); e != nil {
-					_, _ = j.c.s.Call(Request{Op: "abort", Path: s.Path, ID: s.ID})
+					if j.input == nil {
+						_, _ = j.c.s.Call(Request{Op: "abort", Path: s.Path, ID: s.ID})
+					}
 					return e
 				}
 			}
@@ -279,5 +313,4 @@ func (j *fetchJob) stream(ctx context.Context, cancel context.CancelFunc, src *s
 			return j.save()
 		}
 	}
-	return fault("source_retry", "下载已中断")
 }

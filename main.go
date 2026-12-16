@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,17 +20,18 @@ import (
 	"unicode/utf8"
 )
 
-const usage = `Bucketport ` + version + ` — OBS file manager
+const usage = `Bucketport ` + version + `   ·   OBS 文件管理
+
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
-  bucketport [--host SSH_ALIAS | --profile ALIAS] status | ls | du | put | get | sync | fetch | tar | link | checksum | cp | mv | rm
-  bucketport config default [--profile ALIAS | --host SSH_ALIAS]
-  bucketport help COMMAND                 bucketport help profile add
-  bucketport profile | credential | config | status | site | install | uninstall | purge | service | completion
-  local:./file   客户端路径       obs:/public   当前 OBS 空间
-  pwd ls cd stat du cat less head tail     浏览文件
-  put get sync fetch cp mv mkdir rmdir rm tar link    传输与管理
-  bucketport help bundle      大量小文件的存放与读取
-  bucketport help training    训练读取与 Python 辅助包
+  bucketport ls obs:.                       查看个人目录
+  bucketport put local:./file obs:file      上传文件
+  bucketport get obs:file local:./copy      下载文件
+  bucketport help put                       查看示例
+
+  local: 客户端路径   obs: 当前 OBS 空间   上传下载目录加 -r
+  help all      完整命令        help stream   直接上传程序输出
+  help mount    只读挂载        help bundle   存放大量小文件
+  help pending  中断与恢复      help training 训练读取与 Python
 `
 
 type options struct {
@@ -47,10 +49,13 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
+			if o.b["exec"] {
+				pos = append(pos, "--")
+			}
 			pos = append(pos, args[i+1:]...)
 			break
 		}
@@ -306,6 +311,9 @@ func emit(v any, machine bool) error {
 	}
 	if !machine {
 		switch r := v.(type) {
+		case interface{ print() }:
+			r.print()
+			return nil
 		case nil:
 			return nil
 		case string:
@@ -687,14 +695,17 @@ func clientOnly() error {
 	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")
 }
 func run(a []string) (err error) {
+	if len(a) > 0 && a[0] == "__client-mount" {
+		return mountWorker(a[1:])
+	}
 	if len(a) == 2 && a[0] == "__managed-checkpoint-cleanup" {
 		return managedCheckpointWorker(a[1])
 	}
 	if len(a) > 1 && (a[0] == "__complete" || a[0] == "__complete-bash") && strings.HasPrefix(a[1], "@") {
 		var remote *Client
 		// External shells opt in to remote lookups with an explicit obs: prefix.
-		if strings.HasPrefix(a[1], "@obs:") {
-			if o, pos, e := parse(a[2:]); e == nil && (pathAt(pos) != noPath || len(pos) > 0 && pos[0] == "fetch") {
+		if strings.HasPrefix(a[1], "@obs:") || slices.Contains(a[2:], "pending") {
+			if o, pos, e := parse(a[2:]); e == nil && (pathAt(pos) != noPath || len(pos) > 0 && (pos[0] == "fetch" || pos[0] == "mount" || pos[0] == "pending")) {
 				remote, _ = openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
 				if remote != nil {
 					defer remote.s.Close()
@@ -732,8 +743,8 @@ func run(a []string) (err error) {
 		return clientOnly()
 	}
 	switch cmd {
-	case "mount":
-		return runDatasetMount(args[1:], o)
+	case "mount", "unmount":
+		return mountCommand(args, o, a)
 	case "completion":
 		if len(args) != 2 {
 			return fail("usage: bucketport completion bash|zsh|powershell")
@@ -856,6 +867,9 @@ func main() {
 	if e := run(os.Args[1:]); e != nil {
 		machine := false
 		for _, s := range os.Args[1:] {
+			if s == "--" {
+				break
+			}
 			machine = machine || s == "--json"
 		}
 		if machine {

@@ -23,6 +23,8 @@ import (
 )
 
 type dsMount struct {
+	personal      *mountRecord
+	session       *Client
 	mountpoint    string
 	homeMu        sync.Mutex
 	homeOwners    map[string]uint32
@@ -45,6 +47,18 @@ type dsMount struct {
 func (m *dsMount) client(id owner) (*Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.personal != nil {
+		if id.uid != uint32(os.Getuid()) {
+			return nil, syscall.EACCES
+		}
+		if m.session == nil {
+			return nil, syscall.EIO
+		}
+		v := *m.session
+		v.pages = map[string]cachedPage{}
+		v.delegate = nil
+		return &v, nil
+	}
 	base := m.users[id.uid]
 	if base != nil {
 		w := base.s.(*wire)
@@ -96,6 +110,14 @@ func (m *dsMount) homes(c *Client) (map[string]uint32, error) {
 			return nil, err
 		}
 		for _, entry := range page.Entries {
+			if m.personal != nil {
+				if path.Join("/home", entry.Key) == c.h.Home {
+					owners[entry.Key] = uint32(os.Getuid())
+				} else {
+					owners[entry.Key] = 65534
+				}
+				continue
+			}
 			if entry.UID == nil {
 				return nil, fail("station did not provide member ownership")
 			}
@@ -121,7 +143,7 @@ func mountScope(c *Client, p string) string {
 }
 func privatePath(p string) bool { return strings.HasPrefix(p, "/home/") }
 func mountAllowed(c *Client, p string) bool {
-	return p == "/" || p == "/home" || within(p, "/public") || within(p, c.h.Home)
+	return p == "/" || p == "/home" || c.h.Site && within(p, "/public") || within(p, c.h.Home)
 }
 func hiddenComponent(n string) bool {
 	return n == datasetMarker || n == orderMarker || n == datasetObjects || n == ".bucketport-work"
@@ -257,7 +279,11 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 	}
 	v := &mountNode{m: n.m, p: p}
 	if privatePath(p) {
-		v.uid = c.delegate.uid
+		if n.m.personal != nil {
+			v.uid = uint32(os.Getuid())
+		} else {
+			v.uid = c.delegate.uid
+		}
 	}
 	switch {
 	case n.manifest != nil:
@@ -483,6 +509,14 @@ func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.Rea
 		}
 		return fuse.ReadResultData(data), 0
 	}
+	// One GET for small objects accessed from the beginning. Explicit ranges and sparse reads above retain their bounds.
+	if off == 0 && h.raw.Size <= 512<<10 && end >= min(h.raw.Size, 64<<10) {
+		data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, 0, h.raw.Size)
+		if e != nil {
+			return nil, mountErr(e)
+		}
+		return fuse.ReadResultData(data), 0
+	}
 	start, stop, ahead := h.stream.windows(off, end, h.raw.Size)
 	if ahead > stop {
 		budget := min(ahead-stop, n.m.cache.Budget/4)
@@ -531,7 +565,11 @@ func (m *dsMount) listenHints(socket string) (net.Listener, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = os.Chmod(socket, 0666); e != nil {
+	perm := os.FileMode(0666)
+	if m.personal != nil {
+		perm = 0600
+	}
+	if e = os.Chmod(socket, perm); e != nil {
 		l.Close()
 		return nil, e
 	}
@@ -565,7 +603,7 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 		result.Error = "invalid prefetch request"
 		return
 	}
-	if !mountAllowed(c, h.Root) || path.Clean(h.Root) != h.Root {
+	if !mountAllowed(c, h.Root) || path.Clean(h.Root) != h.Root || m.personal != nil && !covers(m.personal.Root, h.Root) {
 		result.Error = "access denied"
 		return
 	}
@@ -835,14 +873,19 @@ func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned, explicit bool) error {
 	wg.Wait()
 	return first
 }
-func runDatasetMount(args []string, o options) error {
+func runDatasetMount(args []string, o options) error { return serveMount(args, o, nil, nil, nil) }
+func serveMount(args []string, o options, rec *mountRecord, remote *Client, report func() error) error {
 	if len(args) != 1 || !filepath.IsAbs(args[0]) {
 		return fail("use mount ABSOLUTE_DIRECTORY")
 	}
-	if os.Geteuid() != 0 {
+	if rec == nil && os.Geteuid() != 0 {
 		return rootRequired()
 	}
-	mb, e := intOpt(o, "cache-mib", 1024, 16, 1<<20)
+	budget := 1024
+	if rec != nil {
+		budget = 256
+	}
+	mb, e := intOpt(o, "cache-mib", budget, 16, 1<<20)
 	if e != nil {
 		return e
 	}
@@ -858,12 +901,48 @@ func runDatasetMount(args []string, o options) error {
 		return fail("mount point must be empty")
 	}
 	m := &dsMount{mountpoint: filepath.Clean(args[0]), aheadSlots: make(chan struct{}, min(8, workers)), prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
-	if _, err := m.client(owner{}); err != nil {
-		return fail("station mount reader: %w", err)
-	}
 	r := &mountNode{m: m, p: "/", dir: true}
+	name := "bucketport"
+	if rec == nil {
+		if _, err := m.client(owner{}); err != nil {
+			return fail("station mount reader: %w", err)
+		}
+	} else {
+		m.personal = rec
+		m.session = remote
+		name = rec.Name
+		r.p = rec.Root
+		r.uid = uint32(os.Getuid())
+		if r.p != "/" && r.p != "/home" && r.p != "/public" && r.p != remote.h.Home {
+			d, rel, err := remote.findDataset(r.p)
+			if err != nil {
+				return err
+			}
+			if d != nil {
+				if rel != "" {
+					f, err := d.lookup(rel)
+					if err != nil {
+						return err
+					}
+					if !f.Dir {
+						return fail("挂载源必须是目录")
+					}
+				}
+				r.manifest = &d.m
+				r.root = d.root
+			} else {
+				pg, err := remote.list(r.p, "", 1, true)
+				if err != nil {
+					return err
+				}
+				if len(pg.Entries) == 0 && !pg.MarkerObject {
+					return fail("未找到可读的 OBS 目录")
+				}
+			}
+		}
+	}
 	life := time.Second
-	server, e := fs.Mount(args[0], r, &fs.Options{MountOptions: fuse.MountOptions{AllowOther: true, Name: "bucketport", FsName: "bucketport", Options: []string{"ro", "nosuid", "nodev", "noexec", "default_permissions"}, DirectMount: true, MaxWrite: 128 << 10}, AttrTimeout: &life, EntryTimeout: &life, NullPermissions: true})
+	server, e := fs.Mount(args[0], r, &fs.Options{MountOptions: fuse.MountOptions{AllowOther: rec == nil, Name: "bucketport", FsName: name, Options: []string{"ro", "nosuid", "nodev", "noexec", "default_permissions"}, DirectMount: rec == nil, MaxWrite: 128 << 10}, AttrTimeout: &life, EntryTimeout: &life, NullPermissions: true})
 	if e != nil {
 		return e
 	}
@@ -877,7 +956,12 @@ func runDatasetMount(args []string, o options) error {
 		return e
 	}
 	defer listener.Close()
-	if e = notifyReady(); e != nil {
+	if rec != nil {
+		e = report()
+	} else {
+		e = notifyReady()
+	}
+	if e != nil {
 		server.Unmount()
 		return e
 	}

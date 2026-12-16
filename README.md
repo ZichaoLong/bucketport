@@ -50,6 +50,30 @@ link exports/example.tar
 
 打包的目标文件名须在源目录外。打包进程复用一个最大 64 MiB 的数据分段。在笔记本运行 `bucketport --host obs-site tar ...` 时，由笔记本提供内存并通过 HTTPS 从 OBS 读、向 OBS 写。中断后重复同一条 `tar` 续传，放弃时在原命令末尾加 `--abort`。下载期限从执行 `link` 时开始。[打包、续传与清理](docs/USER.md#将-obs-目录打成单个-tar)
 
+## 直接上传程序输出
+
+在运行 Docker 的机器上执行下列命令。Bucketport 读取标准输出，确认程序成功退出后才发布。恢复时 Docker 仍需要镜像和临时空间。
+
+```sh
+bucketport put --exec obs:images/env.tar -- docker save env:dev
+bucketport put --exec obs:archives/project.tar -- tar -cf - ./project
+bucketport cat obs:images/env.tar | docker load
+```
+
+[管道、校验和中断](docs/USER.md#直接上传程序输出) · `bucketport help stream` · `bucketport pending`
+
+## Linux 客户端挂载
+
+```sh
+bucketport --host obs-site mount obs:/ ~/obs
+bucketport --profile east mount obs:. ~/east
+bucketport mount
+bucketport unmount ~/obs
+bucketport unmount ~/east
+```
+
+选用已配置的入口即可。挂载需要 FUSE3 和空目录，使用站点时需要可免交互登录的 SSH 别名。站点验证登录身份，文件正文由客户机直连 OBS 读取。[挂载与权限](docs/USER.md#挂载到自己的目录)
+
 ## 大量小文件与训练
 
 - `bucketport help bundle` 查看保存与恢复。默认按自然顺序打包，读取时保留原目录。
@@ -73,7 +97,7 @@ link exports/example.tar
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v2.3.0-darwin-arm64
+package=bucketport-v3.0.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -83,7 +107,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v2.3.0-windows-amd64'
+$package = 'bucketport-v3.0.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -212,11 +236,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v2.3.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/bucketport-v2.3.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v2.3.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v3.0.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/bucketport-v3.0.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v3.0.0/SHA256SUMS

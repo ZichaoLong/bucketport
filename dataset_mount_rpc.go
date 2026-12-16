@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -36,25 +38,83 @@ func hintSocket() string {
 	}
 	return "/run/bucketport-mount/prefetch.sock"
 }
-func visibleDatasetMount(p string) bool {
+
+type mountRecord struct {
+	Name   string `json:"name"`
+	Dir    string `json:"dir"`
+	Target entry  `json:"target"`
+	Realm  string `json:"realm"`
+	Root   string `json:"root"`
+	Socket string `json:"socket"`
+}
+type mountList []mountRecord
+
+func (l mountList) print() {
+	if len(l) == 0 {
+		fmt.Println("没有个人挂载。示例  bucketport --host my-site mount obs:/ ~/obs")
+	}
+	for _, r := range l {
+		fmt.Printf("%s   obs:%s  →  %s  (只读)\n", r.Target.label(), r.Root, r.Dir)
+	}
+}
+func covers(root, p string) bool { return root == "/" || within(p, root) }
+func (c *Client) matchMount(v, local string) (mountRecord, error) {
+	var best mountRecord
+	for _, m := range ownMounts() {
+		if m.Target != c.target || m.Realm != c.h.Realm {
+			continue
+		}
+		if local != "" {
+			if covers(m.Dir, local) && len(m.Dir) > len(best.Dir) {
+				best = m
+			}
+		} else if covers(m.Root, v) && len(m.Root) > len(best.Root) {
+			best = m
+		}
+	}
+	if best.Dir != "" {
+		return best, nil
+	}
+	if c.target.Profile == "system" && c.target.Host == "" {
+		s, e := mountRequest("/public", nil, false)
+		if e == nil && visibleDatasetMount(s.Mountpoint) {
+			return mountRecord{Dir: s.Mountpoint, Root: "/", Socket: hintSocket()}, nil
+		}
+	}
+	return best, fail("没有匹配当前入口和路径的挂载，请用 bucketport mount 查看")
+}
+func (m mountRecord) virtual(local string) string {
+	rel, err := filepath.Rel(m.Dir, local)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return path.Join(m.Root, filepath.ToSlash(rel))
+}
+func visibleDatasetMount(p string) bool { return mountedSource(p) != "" }
+func mountedSource(p string) string {
 	if !filepath.IsAbs(p) {
-		return false
+		return ""
 	}
 	table, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return false
+		return ""
 	}
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, "\\")
 	for _, line := range strings.Split(string(table), "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		fields := strings.Fields(left)
 		if ok && strings.HasPrefix(right, "fuse.bucketport ") && len(fields) > 4 && unescape.Replace(fields[4]) == p {
-			return true
+			if v := strings.Fields(right); len(v) > 1 {
+				return v[1]
+			}
 		}
 	}
-	return false
+	return ""
 }
 func mountRequest(root string, paths []string, wait bool) (*dsHintResult, error) {
+	return requestAt(hintSocket(), root, paths, wait)
+}
+func requestAt(socket, root string, paths []string, wait bool) (*dsHintResult, error) {
 	h := dsHint{Root: root, Wait: wait, Stats: len(paths) == 0}
 	for _, name := range paths {
 		if dir, ok := strings.CutSuffix(name, "/"); ok {
@@ -63,10 +123,13 @@ func mountRequest(root string, paths []string, wait bool) (*dsHintResult, error)
 			h.Paths = append(h.Paths, name)
 		}
 	}
-	return sendHint(h)
+	return sendHintAt(socket, h)
 }
 func sendHint(h dsHint) (*dsHintResult, error) {
-	c, e := net.DialTimeout("unix", hintSocket(), 2*time.Second)
+	return sendHintAt(hintSocket(), h)
+}
+func sendHintAt(socket string, h dsHint) (*dsHintResult, error) {
+	c, e := net.DialTimeout("unix", socket, 2*time.Second)
 	if e != nil {
 		return nil, e
 	}

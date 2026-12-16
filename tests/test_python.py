@@ -1,3 +1,4 @@
+import os
 import gzip
 import json
 from pathlib import Path
@@ -78,6 +79,32 @@ class Tests(unittest.TestCase):
         for args in [(["../bad"], [], []), (["d"], ["d"], []), ([], [], [("data", -1, 2)])]:
             with self.assertRaises(ValueError):
                 bp._hints(*args)
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "Linux mount registry")
+    def test_private_mount_routing(self):
+        uid = os.getuid()
+        records = self.work / f"bucketport-mounts-{uid}"
+        records.mkdir(mode=0o700)
+        name = "bucketport-abcdef"
+        mount = self.root.resolve()
+        metadata = dict(name=name, dir=str(mount), target={"host": "site"},
+                        root="/home/person/data", socket=str(records/(name+".sock")))
+        record = records / (name+".json")
+        record.write_text(json.dumps(metadata))
+        table = f"1 0 0:1 / {mount} ro - fuse.bucketport {name} ro\n"
+        table += f"2 0 0:2 / {self.work.resolve()} ro - fuse.bucketport bucketport ro\n"
+        read_text = Path.read_text
+        def read(p, *a, **k):
+            return table if str(p) == "/proc/self/mountinfo" else read_text(p, *a, **k)
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.work)), mock.patch.object(Path, "read_text", read):
+            self.assertEqual(bp._virtual(self.root/"example"), "/home/person/data/example")
+            self.assertEqual(bp._entry(self.root), ["--host", "site"])
+            self.assertEqual(bp._socket(self.root), metadata["socket"])
+            self.assertEqual(bp._entry(self.work), ["--profile", "system"])
+            metadata["name"] = "stale"
+            record.write_text(json.dumps(metadata))
+            with self.assertRaises(OSError):
+                bp._virtual(mount)
 
     def test_buffered(self):
         seen = []

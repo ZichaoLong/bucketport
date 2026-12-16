@@ -25,7 +25,9 @@ def main():
         env = dict(os.environ, PATH=str(work) + os.pathsep + os.environ["PATH"],
                    BUCKETPORT_TEST_METER=str(meter), XDG_STATE_HOME=str(work / "state"))
         def run(*cmd, drop="", succeeds=True):
-            result = subprocess.run([binary, "--host", args.host, *cmd, "--json"],
+            # Force a deterministic prefix before injected faults. Parallel dispatch is covered separately.
+            flags = ["--jobs", "1"] if cmd[0] in ("get", "put") else []
+            result = subprocess.run([binary, "--host", args.host, *cmd, *flags, "--json"],
                                     env=dict(env, BUCKETPORT_TEST_DROP=drop),
                                     text=True, capture_output=True)
             if (result.returncode == 0) != succeeds:
@@ -67,8 +69,9 @@ def main():
                               "upload_resume": True, "download_resume_after_checkpoint_loss": True, "shared_destination": True, "move_resume": True,
                               "sha256_match": True}))
         finally:
-            subprocess.run([binary, "--host", args.host, "abort-put", payload, key], env=env,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for row in json.loads(subprocess.check_output([binary, "--host", args.host, "pending", "--json"], env=env)):
+                if row["kind"] == "put" and row["target"].endswith("/" + key):
+                    subprocess.run([binary, "--host", args.host, "pending", "discard", row["id"]], env=env, check=True)
             run("rm", "-r", target)
 
 if __name__ == "__main__":

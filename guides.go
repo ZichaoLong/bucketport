@@ -7,9 +7,23 @@ import (
 	"strings"
 )
 
-const guideNames = "training python layout sampling"
+const guideNames = "all stream training python layout sampling"
 
 var guides = map[string]string{
+	"stream": `上传程序输出 · 在系统终端执行
+  bucketport put --exec obs:images/env.tar -- docker save env:dev
+  bucketport put --exec obs:backup.tar -- tar -cf - ./project
+  bucketport cat obs:images/env.tar | docker load
+
+  -- 后直接写程序和参数。退出成功且输出非空才发布，错误输出保留在终端。
+  只缓存在途分段。中断后从头生成。--verify 发布后从 OBS 回读一次。
+  多级管道可显式运行 bash -o pipefail -c '命令 | 命令'。
+
+已有标准输入
+  generator | bucketport put --stdin --sha256 "$EXPECTED_SHA256" obs:file
+  仅在能接受截断风险时用 --trust-eof 替代 --sha256。管道结束不能证明上游成功。
+  异常退出或结果不明时，运行 bucketport pending。
+`,
 	"bundle": `bundle · 大量小文件合并存储，保留目录结构
 
   @bundle create local:./images obs:images     创建
@@ -91,11 +105,11 @@ func showGuide(w io.Writer, key string, inShell bool) (bool, error) {
 		return false, nil
 	}
 	prefix := "bucketport "
-	if inShell {
+	if inShell && key != "stream" {
 		prefix = ""
 	}
 	_, e := fmt.Fprint(w, strings.ReplaceAll(body, "@", prefix))
-	if e == nil && key != "bundle" {
+	if e == nil && key != "bundle" && key != "stream" {
 		_, e = fmt.Fprintln(w, "详细手册  "+filepath.Join(installedRoot(), "docs", map[string]string{"layout": "LAYOUT.md", "training": "TRAINING.md", "sampling": "PYTHON.md", "prefetch": "PYTHON.md"}[key]))
 	}
 	return true, e

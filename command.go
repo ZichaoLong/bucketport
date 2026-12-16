@@ -66,6 +66,17 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if o.v == nil {
 		o.v = map[string]string{}
 	}
+	if args[0] == "pending" {
+		return c.pending(args[1:])
+	}
+	if args[0] == "put" {
+		if o.b["exec"] || o.b["stdin"] {
+			return c.streamPut(args[1:], o, os.Stdin)
+		}
+		if _, ok := o.v["sha256"]; ok || o.b["trust-eof"] || o.b["verify"] {
+			return nil, fail("流式选项需要 --exec 或 --stdin")
+		}
+	}
 	if args[0] == "fetch" {
 		return c.fetch(args[1:], o)
 	}
@@ -114,12 +125,14 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		defer release()
 	}
 	transfer := slices.Contains([]string{"put", "get", "checksum", "pack", "sync"}, op)
-	if op == "sync" || op == "put" || op == "get" || op == "status" || op == "pack" || op == "cp" {
+	if op == "sync" || op == "put" || op == "get" || op == "cat" || op == "mv" || op == "rm" || op == "status" || op == "pack" || op == "cp" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
 			return nil, err
 		}
 		c.jobs = policy.Jobs
+		c.buffers = newUploadBuffers(c.jobs)
+		defer func() { c.buffers = nil }()
 		if op == "status" {
 			if len(args) != 1 {
 				return nil, fail("usage: status")

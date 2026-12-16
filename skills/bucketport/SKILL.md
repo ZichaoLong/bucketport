@@ -7,6 +7,12 @@ description: Manage OBS files with Bucketport, design and verify small-file bund
 
 Check `bucketport version`, `bucketport help bundle` and the selected station or personal profile. Keep commands scoped to the user's authorized data and requested effects. An OBS path in this tool is relative to that profile or station. A physical object for OMS and a logical member of a bundle have different identities. Never expose a credential, signed URL or unrelated filenames in reports.
 
+## Streams and local mounts
+
+- For generated output, run `bucketport put --exec obs:images/env.tar -- docker save env:dev` in the system terminal. Keep stdout binary. For external stdin require a known `--sha256`. Only select `--trust-eof` with explicit acceptance of truncation risk. See `bucketport help stream`. Verify the archive and restored image identity before removing any originals.
+- Run `bucketport pending` in the original environment. Check the target and job ID before discarding temporary state. A previous stream may already be published. Never infer producer success from an EOF or assume that a pipe can resume at an offset.
+- On Linux use `bucketport --host my-site mount obs:/ ~/obs` or `bucketport --profile east mount obs:. ~/east` with an empty directory. Use `bucketport mount --json` to check the source. Direct writes use the CLI. Keep mount ownership and SSH authorization separate. Do not copy station keys or ticket URLs. Unmount only paths created for this task.
+
 ## Save an HTTPS file without staging it
 
 - Run `fetch --url-stdin obs:DEST` on the machine whose network should carry the data. Use a protected pipe or a hidden terminal prompt for a signed link. Never echo it or paste it into command arguments. `--dry-run` performs a real GET and can consume a single-use link.
