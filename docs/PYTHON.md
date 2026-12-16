@@ -26,6 +26,40 @@ after = bp.cache_stats(root)
 - 本地盘和 NFS 上 prefetch 返回 0，cache_stats 返回 None，lookahead 透传。自定义容器须能看到站点的 FUSE 挂载和套接字。挂载统计由多人共享。比较前后 data_gets 和 downloaded_bytes 的差值时需考虑其他读者。
 - 每个输入批次仅取一次。首次提示覆盖当批和后续 ahead 批，再按窗口去重。ahead=0 关闭。采样器与增强若共用随机数发生器，提前选择可能改变随机序列。使用独立的种子或先记录选择结果。默认遇到预取 I/O 故障会警告并继续正常读取。可用 errors="raise" 检验，或 "ignore" 忽略提示失败。实际读文件的错误仍会传递。
 
+### 预热目录和初始化文件
+
+如果加载器会枚举目录、读取第一帧或标定文件，提前提示这些输入。目录只准备目录项，普通目录最多预取第一页。需要正文的文件仍单独列出。下面的回调也可直接用于 `lookahead`。
+
+```python
+def hints(batch):
+    return {"paths": [*files_for(batch), "camera.json"],
+            "directories": ["frames"],
+            "ranges": [("features.bin", batch.offset, batch.length)]}
+
+bp.prefetch(root, ["camera.json"], directories=["frames"], wait=True)
+for batch in bp.lookahead(batches, root, hints, ahead=3):
+    train(load(batch))
+```
+
+终端可用 `bucketport prefetch obs:images frames/ camera.json --wait` 预热，或用 `bucketport prefetch obs:images features.bin --range 0,65536` 提示前 64 KiB。路径以数据根为基准。仅提示实际会访问的文件和范围。
+
+### 解码仍在等待时
+
+已有 DataLoader worker 时先调框架的并发与缓冲。简单的同步循环也可用 `bp.buffered(batches, load, ahead=3, workers=2)` 按原顺序获得加载结果。适合 I/O 或释放 GIL 的 CPU 解码，支持本地盘、NFS 和挂载。默认单个工作线程。多线程时加载器必须线程安全，随机选择要预先固定。最多同时准备 ahead 批，再加调用方持有的当前批。内存按批次实际大小估算。遇到加载错误时按输入顺序抛出。
+
+### 挂载计数
+
+用 `bucketport prefetch obs:/public --json` 或 `bp.cache_stats(root)` 比较同一挂载前后差值。以下计数只反映经过挂载服务的请求。内核直接返回的缓存数据不在其中。
+
+| 字段 | 含义 |
+| --- | --- |
+| `data_gets`、`downloaded_bytes`、`data_errors` | 数据区间加载次数、成功下载字节与失败次数。单个区间内部的传输重试不单列 |
+| `demand_bytes`、`resident_read_bytes`、`joined_bytes` | 前台请求的字节，其中已驻留、等待在途请求的字节 |
+| `prefetched_bytes`、`prefetch_used_blocks`、`prefetch_unused_evicted_bytes` | 自动与显式预取下载量，至少被前台使用过一次的预取块数，以及完全未用就淘汰的字节。命中一个字节也算使用该块 |
+| `metadata_requests`、`metadata_hits`、`metadata_joined` | 文件身份、目录页与 bundle 描述的查询、命中和合并数。一次查询可能触发多个 OBS 操作，无法直接据此计费 |
+
+### 常见接法
+
 | 已有代码 | 接入位置 |
 | --- | --- |
 | 按索引随机访问 | 包装原 batch_sampler，传给 DataLoader。避免再传 shuffle 或 batch_size |

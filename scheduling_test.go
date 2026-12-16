@@ -103,10 +103,12 @@ func TestProgressReusedAndRetryAccounting(t *testing.T) {
 	p.discover(60)
 	a := p.start("resumed", 100)
 	a.credited(30)
-	a.attemptBytes(12)
-	a.finishAttempt(false)
-	a.attemptBytes(70)
-	a.finishAttempt(true)
+	first, second := &attemptProgress{a: a}, &attemptProgress{a: a}
+	first.add(12)
+	second.add(70)
+	first.finish(false)
+	first.add(30) // late bytes cannot affect another request
+	second.finish(true)
 	a.end(true, false)
 	p.start("unchanged", 60).end(true, true)
 	if p.accepted != 70 || p.reused != 90 || p.done != 2 || p.skipped != 1 || p.accepted+p.reused != p.bytes {

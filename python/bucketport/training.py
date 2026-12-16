@@ -1,5 +1,6 @@
 """Path-only training helpers. No imports from a training framework."""
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import gzip
 import hashlib
@@ -13,7 +14,7 @@ import subprocess
 import warnings
 import time
 
-from . import _virtual, prefetch
+from . import _virtual, _hints, prefetch
 from .layout import _safe
 
 
@@ -23,6 +24,16 @@ def _paths(names):
     return tuple(dict.fromkeys(_safe(Path(p).as_posix()) for p in names))
 
 
+def _batch_hints(value):
+    if not isinstance(value, dict):
+        return _paths(value)
+    if set(value) - {"paths", "directories", "ranges"}:
+        raise ValueError("expected paths, directories and/or ranges")
+    files, dirs, spans = _hints(value.get("paths", ()), value.get("directories", ()),
+                                 value.get("ranges", ()))
+    return tuple(files) + tuple((d,) for d in dirs) + tuple(spans)
+
+
 def _send(root, paths, errors):
     if errors not in ("warn", "raise", "ignore"):
         raise ValueError("choose warn, raise or ignore")
@@ -30,7 +41,13 @@ def _send(root, paths, errors):
         try:
             for attempt in range(7):
                 try:
-                    prefetch(root, chunk)
+                    files = [p for p in chunk if isinstance(p, str)]
+                    dirs = [p[0] for p in chunk if isinstance(p, tuple) and len(p) == 1]
+                    spans = [p for p in chunk if isinstance(p, tuple) and len(p) == 3]
+                    if dirs or spans:
+                        prefetch(root, files, directories=dirs, ranges=spans)
+                    else:
+                        prefetch(root, files)
                     break
                 except OSError as err:
                     if "queue full" not in str(err) or attempt == 6:
@@ -43,7 +60,7 @@ def _send(root, paths, errors):
                 warnings.warn(f"prefetch skipped: {err}", RuntimeWarning, stacklevel=3)
     chunk, size = [], 0
     for name in paths:
-        n = len(json.dumps(name)) + 2
+        n = len(json.dumps(name)) + 48
         if chunk and (len(chunk) >= 4096 or size + n > 900000):
             submit(chunk)
             chunk, size = [], 0
@@ -74,7 +91,7 @@ class _Ahead:
         queue, pending = collections.deque(), collections.Counter()
         initial = True
         for item in self.source:
-            names = _paths(self.resolve(item))
+            names = _batch_hints(self.resolve(item))
             if not initial:
                 _send(self.root, (p for p in names if not pending[p]), self.errors)
             pending.update(names)
@@ -98,6 +115,28 @@ class _Ahead:
 def lookahead(batches, root, paths_for, ahead=3, *, errors="warn"):
     """Evaluate the producer once, hint future batches and preserve its order."""
     return _Ahead(batches, root, paths_for, ahead, errors)
+
+
+def buffered(batches, load, *, ahead=3, workers=1):
+    """Map a thread-safe CPU loader in input order. At most ahead batches are pending."""
+    if type(ahead) is not int or type(workers) is not int or ahead < 1 or workers < 1:
+        raise ValueError("ahead and workers must be positive integers")
+    source = iter(batches)
+    with ThreadPoolExecutor(max_workers=min(ahead, workers)) as pool:
+        pending = collections.deque()
+        try:
+            for item in itertools.islice(source, ahead):
+                pending.append(pool.submit(load, item))
+            while pending:
+                value = pending.popleft().result()
+                for item in source:
+                    pending.append(pool.submit(load, item))
+                    break
+                yield value
+                del value
+        finally:
+            for future in pending:
+                future.cancel()
 
 
 def cache_stats(root):

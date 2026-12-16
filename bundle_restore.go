@@ -121,6 +121,7 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 		return nil, e
 	}
 	d.cache = newDatasetCache(256 << 20)
+	d.cache.flightLimit = 64 << 20
 	d.reorder = true
 	write := func(name string, v dsFile) error {
 		if v.Dir {
@@ -195,6 +196,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 		i       Info
 	}
 	var files []item
+	var downloads treePlan
 	add := func(k string, i Info) error {
 		if hiddenDatasetPath(k) {
 			return fail("目录中含 bundle，请单独对该 bundle 使用 get -r 或 cp -r")
@@ -213,6 +215,11 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 				i.Dir = true
 			}
 			files = append(files, item{k, name, i})
+		}
+		if recursive && !o.b["dry-run"] {
+			if e := downloads.add(p, k, i); e != nil {
+				return e
+			}
 		}
 		return plan.add(name, i.Size, i.Dir)
 	}
@@ -236,7 +243,7 @@ func (c *Client) downloadOrdinary(p, local string, o options) (any, error) {
 	}
 	var v any
 	if recursive {
-		v, e = c.getTree(p, local, o.b["overwrite"])
+		v, e = c.downloadTree(downloads, local, o.b["overwrite"])
 	} else {
 		v, e = c.get(p, local, o.b["overwrite"])
 	}

@@ -63,6 +63,38 @@ class Tests(unittest.TestCase):
             self.assertEqual(resolved,list(range(6)))
             self.assertEqual(calls.count("same"),1)
 
+    def test_structured_hints(self):
+        def hints(i):
+            return dict(paths=[str(i), "meta", "meta"], directories=["d", "d"],
+                        ranges=[("text", i, 16), ("text", i, 16)])
+        with mock.patch("bucketport.training._virtual", return_value="/public/x"), \
+                mock.patch("bucketport.training.prefetch") as send:
+            self.assertEqual(list(bp.lookahead(range(3), self.root, hints, 1)), [0, 1, 2])
+            send.assert_has_calls([
+                mock.call(self.root, ["0", "meta", "1"], directories=["d"],
+                          ranges=[("text", 0, 16), ("text", 1, 16)]),
+                mock.call(self.root, ["2"], directories=[], ranges=[("text", 2, 16)])])
+        self.assertEqual(bp.prefetch(self.root, directories=["folder"]), 0)
+        for args in [(["../bad"], [], []), (["d"], ["d"], []), ([], [], [("data", -1, 2)])]:
+            with self.assertRaises(ValueError):
+                bp._hints(*args)
+
+    def test_buffered(self):
+        seen = []
+        def source():
+            for i in range(7):
+                seen.append(i)
+                yield i
+        stream = bp.buffered(source(), lambda x: x * 2, workers=2, ahead=3)
+        self.assertEqual(next(stream), 0)
+        self.assertEqual(seen, [0, 1, 2, 3])
+        self.assertEqual(list(stream), list(range(2, 14, 2)))
+        self.assertEqual(list(bp.buffered([], int)), [])
+        with self.assertRaises(ZeroDivisionError):
+            list(bp.buffered([1, 0, 3], lambda x: 1 / x))
+        with self.assertRaises(ValueError):
+            list(bp.buffered([], int, ahead=0))
+
     def test_analyze(self):
         r=bp.analyze(self.root,["shared.txt","shared.txt","example/0.jpg"],index=self.idx)
         self.assertEqual((r["useful_bytes"],r["shards"]),(13,3))

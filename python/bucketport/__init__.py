@@ -23,27 +23,45 @@ def _virtual(root):
             continue
         mount = Path(left.split()[4].replace(r"\040", " ").replace(r"\134", "\\"))
         try:
-            return "/" + root.relative_to(mount).as_posix().strip("/")
+            return "/" + "/".join(root.relative_to(mount).parts)
         except ValueError:
             continue
     return None
 
 
-def prefetch(root, relative_paths=(), *, ranges=(), wait=False):
-    """Hint whole paths or (relative_path, byte_offset, byte_length) tuples."""
+def _hints(relative_paths, directories, ranges):
+    from .layout import _safe
+    def names(values):
+        if isinstance(values, (str, os.PathLike)):
+            values = [values]
+        return list(dict.fromkeys(_safe(Path(p).as_posix()) for p in values))
+    paths, dirs = names(relative_paths), names(directories)
+    byte_ranges = {}
+    for path, offset, length in ranges:
+        if (type(offset) is not int or type(length) is not int or offset < 0
+                or length <= 0 or offset + length >= 2**63):
+            raise ValueError("expected a nonnegative byte offset and a positive length")
+        path = _safe(Path(path).as_posix())
+        byte_ranges[path, offset, length] = None
+    if set(dirs).intersection(paths) or set(dirs).intersection(r[0] for r in byte_ranges):
+        raise ValueError("choose either a directory or a file for each path")
+    return paths, dirs, list(byte_ranges)
+
+
+def prefetch(root, relative_paths=(), *, directories=(), ranges=(), wait=False):
+    """Hint whole files, directory metadata or (path, byte offset, length)."""
     target = _virtual(root)
     if target is None:
         return 0
-    paths = list(dict.fromkeys(Path(p).as_posix() for p in relative_paths))
-    byte_ranges = []
-    for path, offset, length in ranges:
-        if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
-            raise ValueError("expected a nonnegative byte offset and a positive length")
-        byte_ranges.append(dict(path=os.fspath(path), offset=offset, length=length))
-    if not paths and not byte_ranges:
+    paths, dirs, spans = _hints(relative_paths, directories, ranges)
+    byte_ranges = [dict(path=p, offset=o, length=n) for p, o, n in spans]
+    count = len(paths) + len(dirs) + len(spans)
+    if not count:
         return 0
     address = os.environ.get("BUCKETPORT_PREFETCH_SOCKET", "/run/bucketport-mount/prefetch.sock")
-    message = json.dumps(dict(root=target, paths=paths, ranges=byte_ranges, wait=wait)).encode()
+    message = json.dumps(dict(root=target, paths=paths, directories=dirs, ranges=byte_ranges, wait=wait)).encode()
+    if count > 4096 or len(message) >= 1 << 20:
+        raise ValueError("prefetch accepts up to 4096 hints and 1 MiB per call")
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(None if wait else 10)
         conn.connect(address)
@@ -52,7 +70,7 @@ def prefetch(root, relative_paths=(), *, ranges=(), wait=False):
             reply = json.load(stream)
     if reply.get("error"):
         raise OSError(reply["error"])
-    if reply.get("accepted") != len(paths) + len(byte_ranges):
+    if reply.get("accepted") != count:
         raise OSError("the mount did not accept all prefetch hints")
     return reply["accepted"]
 
@@ -119,6 +137,6 @@ def trace(filename, data_version):
     return record_order(filename, data_version)
 
 
-from .training import analyze, cache_stats, lookahead, shard_batches
+from .training import analyze, buffered, cache_stats, lookahead, shard_batches
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

@@ -44,7 +44,9 @@ bucketport site limits --json
 
 本站本机的 `--profile system` 使用这组数据名额。`--per-command` 限制每条命令，`--per-user` 汇总同一 Linux UID 的进程，`--total` 限制所有 UID 合计占用。设置须满足 `1 ≤ per-command ≤ per-user ≤ total`，单命令上限为 256，总上限为 65536。用户显式请求超过单命令上限时会得到错误。合法请求从 `/run/bucketport/limits.sock` 按内核提供的 UID、PID 取得名额。多名用户排队时，优先分给当前占用更少且尚可获准的 UID。连接关闭或进程退出会释放名额。
 
-通过 SSH 使用本站时，发起命令的客户机直接连接 OBS，在自己的机器上用 `config jobs N` 或 `put/get --jobs N` 设置文件并发。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名、分段等控制请求，默认 16、128。不同 SSH 会话按站点 UID 汇总。本站用户的个人 profile 同样使用客户机并发设置，签名使用个人绑定的 AK/SK。
+通过 SSH 使用本站时，发起命令的客户机直接连接 OBS，在自己的机器上用 `config jobs N` 或 `put/get --jobs N` 设置文件与分段共用的并发上限。站点的 `control_per_uid` 与 `control_total` 分别限制同时处理的浏览、签名、分段等控制请求，默认 16、128。不同 SSH 会话按站点 UID 汇总。本站用户的个人 profile 同样使用客户机并发设置，签名使用个人绑定的 AK/SK。
+
+普通文件传输和整包下载最多同时处理 16 份数据。常规分段每份 8 MiB，进程还需要哈希、网络连接、运行时、目录索引等空间。站点上限大于 16 时，传输仍受该窗口限制。下载的已确认前缀需要先同步落盘。降级前请完成在途传输，旧版只接受最多 8 MiB 的未确认尾部。
 
 用 `XDG_STATE_HOME` 可以给特定的 Bucketport 会话安排私有暂存目录。需要跨重启保留断点或清理收据时应分配持久的小额状态空间。为并行发布者选用不同的目标路径，清理与发布错开。
 
@@ -174,5 +176,9 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 Linux 站点可在 /etc/bucketport/client.json 指定 `"bundle_scratch":"/tmp"`，与已有 checkpoint_root 共存。设置环境变量 BUCKETPORT_BUNDLE_TMPDIR 可覆盖这一选择。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
 
 挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
+
+挂载用目录页中的属性回答遍历，打开普通对象时获取带版本的身份。普通属性和目录页在服务内保留约 2 秒，找不到对象或 bundle 的结果保留约 1 秒，bundle 描述保留约 10 秒。内核另有属性和页缓存。写入后若需立即判断最新版本，请通过 CLI 执行 `object stat` 和带身份的 `object checksum`。每个访问者先按 UID 获得授权，公共数据共享缓存，私有数据按空间隔离。
+
+连续读取普通对象时，单个句柄最多提前发起六段，每段不超过 8 MiB。全挂载预测读取同时最多八段，与显式预取共享后台上限，再受站点调度。跳读恢复按需取数，已经在途的预读可能完成。检查效果见[挂载计数](PYTHON.md#挂载计数)。
 
 卸载先结束读取作业，执行 systemctl disable --now bucketport-mount，确认 findmnt --mountpoint /mnt/bucketport 无记录，再由 uninstall --system 移除受管 unit 和配套资源，专用 drop-in 由管理员自行保管。只停用挂载时可保留控制服务。回退需恢复配套的二进制、收据、资源和 unit 后重启服务，避免使用不匹配的安装收据。回退前后的 OBS 数据均保留。

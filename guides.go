@@ -61,7 +61,12 @@ dataset.paths_for(i) 返回该样本已确定的相对路径。首次需读取�
 `,
 	"prefetch": `提前预取 · 在 Linux 站点挂载所在机器执行
   @prefetch obs:images --files-from local:paths.txt --wait
-  @prefetch obs:images scene/1.jpg scene/2.jpg
+  @prefetch obs:images scene/ scene/1.jpg scene/2.jpg
+  @prefetch obs:images data.bin --range 0,65536
+  @prefetch obs:images --json
+
+目录以 / 结尾，只预热目录项。--range 指定起点和长度，单位为字节。
+省略路径可看挂载范围内的累计统计。
 
 清单每行一个相对路径。--wait 等待本次读取完成，缓存仍可能被淘汰。
 Python 使用挂载目录作为 root。执行 @help python 查看加载方式。
@@ -72,6 +77,7 @@ Python 使用挂载目录作为 root。执行 @help python 查看加载方式。
       train(load(batch))
 
 paths_for(batch) 返回这批将打开的相对路径。保留原批次顺序。
+需同时提示目录或字节范围时，可返回含 paths、directories、ranges 的字典。
 `,
 }
 

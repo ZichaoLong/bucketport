@@ -15,11 +15,12 @@ type dsHintRange struct {
 	Length int64  `json:"length"`
 }
 type dsHint struct {
-	Ranges []dsHintRange `json:"ranges,omitempty"`
-	Root   string        `json:"root"`
-	Paths  []string      `json:"paths"`
-	Wait   bool          `json:"wait"`
-	Stats  bool          `json:"stats,omitempty"`
+	Directories []string      `json:"directories,omitempty"`
+	Ranges      []dsHintRange `json:"ranges,omitempty"`
+	Root        string        `json:"root"`
+	Paths       []string      `json:"paths"`
+	Wait        bool          `json:"wait"`
+	Stats       bool          `json:"stats,omitempty"`
 }
 type dsHintResult struct {
 	Mountpoint string           `json:"mountpoint,omitempty"`
@@ -54,12 +55,23 @@ func visibleDatasetMount(p string) bool {
 	return false
 }
 func mountRequest(root string, paths []string, wait bool) (*dsHintResult, error) {
+	h := dsHint{Root: root, Wait: wait, Stats: len(paths) == 0}
+	for _, name := range paths {
+		if dir, ok := strings.CutSuffix(name, "/"); ok {
+			h.Directories = append(h.Directories, dir)
+		} else {
+			h.Paths = append(h.Paths, name)
+		}
+	}
+	return sendHint(h)
+}
+func sendHint(h dsHint) (*dsHintResult, error) {
 	c, e := net.DialTimeout("unix", hintSocket(), 2*time.Second)
 	if e != nil {
 		return nil, e
 	}
 	defer c.Close()
-	if e = json.NewEncoder(c).Encode(dsHint{Root: root, Paths: paths, Wait: wait, Stats: len(paths) == 0}); e != nil {
+	if e = json.NewEncoder(c).Encode(h); e != nil {
 		return nil, e
 	}
 	var out dsHintResult

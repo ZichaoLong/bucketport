@@ -21,6 +21,7 @@ import (
 )
 
 const block int64 = 8 << 20
+const downloadSync = 4 * block
 
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
@@ -43,6 +44,7 @@ type Client struct {
 	cwd              string
 	pages            map[string]cachedPage
 	jobs             int
+	slots            chan struct{}
 	progress         *progress
 	activity         *activity
 }
@@ -98,13 +100,12 @@ func verified(i Info, sha string, size int64) bool { return i.Size == size && i.
 func retryData(e error) bool {
 	return isCode(e, "data_transport") || isCode(e, "data_http") || errors.Is(e, io.ErrUnexpectedEOF)
 }
-func (c *Client) send(r Request, body io.ReadSeeker, n int64) (string, error) {
+func (c *Client) send(r Request, body io.ReaderAt, n int64) (string, error) {
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
-		if _, e := body.Seek(0, 0); e != nil {
-			return "", e
-		}
-		et, e := c.sendOnce(r, body, n)
+		// A retry gets an independent cursor even if the HTTP transport
+		// is still closing a failed request body.
+		et, e := c.sendOnce(r, io.NewSectionReader(body, 0, n), n)
 		if e == nil {
 			return et, nil
 		}
@@ -132,12 +133,13 @@ func (c *Client) sendOnce(r Request, body io.Reader, n int64) (string, error) {
 		return "", fail("missing upload ticket")
 	}
 	c.activity.stage("上传")
-	res, e := doData(ctx, *a.Ticket, "PUT", observe(io.LimitReader(body, n), c.activity, false), n, nil)
+	upload, finish := c.activity.track(io.LimitReader(body, n))
+	res, e := doData(ctx, *a.Ticket, "PUT", upload, n, nil)
 	if e == nil {
 		_, e = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 	}
-	c.activity.finishAttempt(e == nil)
+	finish(e == nil)
 	if e != nil {
 		var f *Fault
 		if r.Op == "put" && !r.Overwrite && errors.As(e, &f) && f.Code == "data_http" && (f.Message == "409" || f.Message == "412") {
@@ -191,7 +193,15 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 		return result, e
 	}
 	c.activity.stage("计算本地哈希")
-	sha, md, n, e := checksum(observe(f, c.activity, true))
+	var sha, md string
+	var n int64
+	if original.Size > 2*block {
+		h := sha256.New()
+		n, e = io.Copy(h, observeHash(f, c.activity))
+		sha = hex.EncodeToString(h.Sum(nil))
+	} else {
+		sha, md, n, e = checksum(observeHash(f, c.activity))
+	}
 	if e != nil {
 		return result, e
 	}
@@ -210,7 +220,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 			}
 			defer release()
 		}
-		e = c.uploadMulti(f, lp, p, sha, n, overwrite)
+		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original)
 	}
 	if e != nil {
 		return result, e
@@ -241,7 +251,7 @@ func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
 	clear(c.pages)
 	return result, nil
 }
-func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool) error {
+func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark) error {
 	journal := c.state("uploads", lp, p)
 	unlock, e := checkpointLock(journal)
 	if e != nil {
@@ -280,36 +290,77 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	for _, part := range existing.Pieces {
 		have[part.Number] = part
 	}
-	var pieces []Piece
 	step := partSize(n)
+	pieces := make([]Piece, (n+step-1)/step)
 	sentHash := sha256.New()
-	for start := int64(0); start < n; start += step {
+	type sourcePart struct {
+		data   []byte
+		reader io.ReaderAt
+		size   int64
+		md     string
+	}
+	prepare := func(j int, s *sourcePart) error {
+		start := int64(j) * step
 		length := min(step, n-start)
-		number := len(pieces) + 1
 		r := io.NewSectionReader(f, start, length)
+		s.size = length
+		if length <= block {
+			// Each PUT (including retries) reads an immutable snapshot. The HTTP
+			// transport may still have the body after returning a transport error.
+			s.data = make([]byte, length)
+			if _, err := io.ReadFull(r, s.data); err != nil {
+				return err
+			}
+			sentHash.Write(s.data)
+			s.reader = bytes.NewReader(s.data)
+			return nil
+		}
+		// Files requiring larger OBS parts still use bounded working memory.
 		m := md5.New()
-		count, er := io.Copy(io.MultiWriter(m, sentHash), r)
-		if er != nil {
-			return er
+		count, err := io.Copy(io.MultiWriter(m, sentHash), r)
+		if err != nil {
+			return err
 		}
 		if count != length {
 			return fail("source shortened during upload")
 		}
-		md := base64.StdEncoding.EncodeToString(m.Sum(nil))
-		part, found := have[number]
-		if !found || part.Size != length || !strings.EqualFold(part.ETag, md5Hex(md)) {
-			et, er := c.send(Request{Op: "part", Path: p, ID: saved.ID, Number: number, MD5: md}, r, length)
-			if er != nil {
-				return er
-			}
-			part = Piece{number, et, length}
-		} else {
-			c.activity.credited(length)
+		s.md = base64.StdEncoding.EncodeToString(m.Sum(nil))
+		s.reader = r
+		return nil
+	}
+	send := func(worker *Client, j int, s *sourcePart) error {
+		number := j + 1
+		md := s.md
+		if s.data != nil {
+			md = md5String(s.data)
 		}
-		pieces = append(pieces, part)
+		part, found := have[number]
+		if !found || part.Size != s.size || !strings.EqualFold(part.ETag, md5Hex(md)) {
+			et, err := worker.send(Request{Op: "part", Path: p, ID: saved.ID, Number: number, MD5: md}, s.reader, s.size)
+			if err != nil {
+				return err
+			}
+			part = Piece{number, et, s.size}
+		} else {
+			worker.activity.credited(s.size)
+		}
+		pieces[j] = part
+		return nil
+	}
+	if e = pump(c, len(pieces), prepare, send, nil); e != nil {
+		return e
 	}
 	if hex.EncodeToString(sentHash.Sum(nil)) != sha {
 		return fail("source changed; multipart was not committed")
+	}
+	if original != nil {
+		after, err := pathIdentity(lp)
+		if err != nil {
+			return err
+		}
+		if *original != after {
+			return fail("source changed; multipart was not committed")
+		}
 	}
 	_, e = c.s.Call(Request{Op: "finish", Path: p, ID: saved.ID, Pieces: pieces, Overwrite: overwrite})
 	if e != nil {
@@ -393,7 +444,7 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 	}
 	if actual != nil {
 		version := res.Header.Get("x-obs-version-id")
-		if objectVersion(version) != objectVersion(i.Version) {
+		if !actual.listed && objectVersion(version) != objectVersion(i.Version) {
 			return fault("conflict", "GET returned a different object version")
 		}
 		actual.ETag, actual.Version = etag, version
@@ -406,11 +457,12 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 		}
 		return nil
 	}
-	n, e := io.CopyN(w, observe(res.Body, c.activity, false), to-from+1)
+	download, finish := c.activity.track(res.Body)
+	n, e := io.CopyN(w, download, to-from+1)
 	if c.fetchVerified != nil && e == nil {
 		c.fetchVerified.Add(n)
 	}
-	c.activity.finishAttempt(e == nil && n == to-from+1)
+	finish(e == nil && n == to-from+1)
 	if e == io.EOF || n != to-from+1 && e == nil {
 		return io.ErrUnexpectedEOF
 	}
@@ -528,7 +580,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if cp.Device != id.Device || cp.Inode != id.Inode || cp.Birth != 0 && cp.Birth != downloadBirth(f, st) {
 		return result, fail("partial download was replaced")
 	}
-	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > block {
+	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > downloadSync {
 		return result, fail("invalid partial download")
 	}
 	sha := sha256.New()
@@ -554,23 +606,44 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 		}
 	}
 	c.activity.credited(cp.Size)
-	buf := make([]byte, min(block, i.Size))
-	for start := cp.Size; start < i.Size; start += block {
-		chunk := buf[:min(block, i.Size-start)]
-		if e = c.readBlockInto(p, i, start, chunk, nil); e != nil {
-			return result, e
+	start := cp.Size
+	last := start
+	syncPrefix := func() error {
+		if err := f.Sync(); err != nil {
+			return err
 		}
-		if _, e = io.MultiWriter(f, sha).Write(chunk); e != nil {
-			return result, e
-		}
-		if e = f.Sync(); e != nil {
-			return result, e
-		}
-		cp.Size = start + int64(len(chunk))
 		cp.PrefixSHA = hex.EncodeToString(sha.Sum(nil))
-		if e = saveDownloadAt(dir, side, cp); e != nil {
-			return result, e
+		if err := saveDownloadAt(dir, side, cp); err != nil {
+			return err
 		}
+		last = cp.Size
+		return nil
+	}
+	read := func(worker *Client, j int, b *[]byte) error {
+		at := start + int64(j)*block
+		n := min(block, i.Size-at)
+		if *b == nil {
+			*b = make([]byte, n)
+		}
+		*b = (*b)[:n]
+		return worker.readBlockInto(p, i, at, *b, nil)
+	}
+	commit := func(_ int, b *[]byte) error {
+		if _, err := io.MultiWriter(f, sha).Write(*b); err != nil {
+			return err
+		}
+		cp.Size += int64(len(*b))
+		if cp.Size == i.Size || cp.Size-last >= downloadSync || c.jobs <= 1 {
+			return syncPrefix()
+		}
+		return nil
+	}
+	if e = pump(c, int((i.Size-start+block-1)/block), nil, read, commit); e != nil {
+		// Flush a contiguous prefix even when a later Range failed.
+		if cp.Size > last {
+			_ = syncPrefix()
+		}
+		return result, e
 	}
 	result.SHA = hex.EncodeToString(sha.Sum(nil))
 	result.Size = i.Size

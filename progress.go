@@ -97,22 +97,40 @@ func (a *activity) read(n int64) {
 		a.p.mu.Unlock()
 	}
 }
-func (a *activity) attemptBytes(n int64) {
-	if a != nil {
-		a.p.mu.Lock()
+
+// A failed range rolls back only its own tentative progress. The HTTP
+// transport can finish reading a request body asynchronously after an error.
+type attemptProgress struct {
+	a    *activity
+	n    int64
+	done bool
+}
+
+func (a *activity) track(r io.Reader) (io.Reader, func(bool)) {
+	if a == nil {
+		return r, func(bool) {}
+	}
+	t := &attemptProgress{a: a}
+	return observedReader{r, t.add}, t.finish
+}
+func (t *attemptProgress) add(n int64) {
+	a := t.a
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	if !t.done {
+		t.n += n
 		a.attempt += n
-		a.p.mu.Unlock()
 	}
 }
-func (a *activity) finishAttempt(ok bool) {
-	if a != nil {
-		a.p.mu.Lock()
-		if ok {
-			a.committed += a.attempt
-		}
-		a.attempt = 0
-		a.p.mu.Unlock()
+func (t *attemptProgress) finish(ok bool) {
+	a := t.a
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	t.done = true
+	if ok {
+		a.committed += t.n
 	}
+	a.attempt -= t.n
 }
 func (a *activity) credited(n int64) {
 	if a != nil {
@@ -184,14 +202,11 @@ func (r observedReader) Read(b []byte) (int, error) {
 	r.observe(int64(n))
 	return n, e
 }
-func observe(r io.Reader, a *activity, hash bool) io.Reader {
+func observeHash(r io.Reader, a *activity) io.Reader {
 	if a == nil {
 		return r
 	}
-	if hash {
-		return observedReader{r, a.read}
-	}
-	return observedReader{r, a.attemptBytes}
+	return observedReader{r, a.read}
 }
 
 // Only the local system entry shares the station's data slots. Holding the

@@ -22,16 +22,17 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
-type mountDescriptor struct {
-	manifest dsManifest
-	expires  time.Time
-}
 type dsMount struct {
 	mountpoint    string
 	homeMu        sync.Mutex
 	homeOwners    map[string]uint32
 	homesUntil    time.Time
-	descriptors   map[string]mountDescriptor
+	heads         metaCache[Info]
+	dirs          metaCache[Page]
+	bundles       metaCache[dsManifest]
+	rowsMu        sync.Mutex
+	rows          map[string]listAttribute
+	aheadSlots    chan struct{}
 	prefetchSlots chan struct{}
 	cache         *dsCache
 	pages         *dsPageCache
@@ -78,36 +79,6 @@ func (m *dsMount) client(id owner) (*Client, error) {
 	c.pages = map[string]cachedPage{}
 	c.delegate = &id
 	return &c, nil
-}
-func (m *dsMount) dataset(c *Client, root string) (*dsRead, error) {
-	if !mountAllowed(c, root) {
-		return nil, fault("denied", "access denied")
-	}
-	scope := mountScope(c, root)
-	key := scope + "\x00" + root
-	m.mu.Lock()
-	cached, ok := m.descriptors[key]
-	m.mu.Unlock()
-	if ok && time.Now().Before(cached.expires) {
-		return &dsRead{root: root, m: cached.manifest, client: c, scope: scope, cache: m.cache, pages: m.pages}, nil
-	}
-	d, e := openDataset(c, root, m.cache, m.pages)
-	if e != nil {
-		return nil, e
-	}
-	// File reads only need the root of the member index. Large sampling catalogs
-	// are streamed by dataset samples and never occupy the descriptor cache.
-	d.m.SamplePages = nil
-	m.mu.Lock()
-	if len(m.descriptors) >= 256 {
-		for k := range m.descriptors {
-			delete(m.descriptors, k)
-			break
-		}
-	}
-	m.descriptors[key] = mountDescriptor{d.m, time.Now().Add(10 * time.Second)}
-	m.mu.Unlock()
-	return d, nil
 }
 
 // The member list is shared metadata. File operations still authorize the calling UID.
@@ -311,7 +282,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		v.dir = true
 	default:
-		i, e := c.stat(p)
+		i, e := n.m.object(c, p, true)
 		if e == nil {
 			v.raw = i
 			break
@@ -329,7 +300,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		if !isCode(e, "not_found") {
 			return nil, mountErr(e)
 		}
-		pg, e := c.list(p, "", 1, true)
+		pg, e := n.m.listing(c, p, "")
 		if e != nil {
 			return nil, mountErr(e)
 		}
@@ -369,7 +340,7 @@ func (n *mountNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	default:
 		cursor := ""
 		for {
-			pg, e := c.list(n.p, cursor, 1000, true)
+			pg, e := n.m.listing(c, n.p, cursor)
 			if e != nil {
 				return nil, mountErr(e)
 			}
@@ -403,26 +374,59 @@ func (s *sequentialReads) windows(off, end, total int64) (int64, int64, int64) {
 	switch {
 	case off >= s.start && end <= s.end:
 		// Includes out-of-order kernel reads of a window already in flight.
-	case off == s.next && off != 0:
-		s.size = min(8<<20, max(256<<10, 2*s.size, end-off))
+	case (off == s.next || off == s.end) && off != 0:
+		s.size = min(8<<20, max(512<<10, 2*s.size, end-off))
 		s.start, s.end = off, off+min(s.size, total-off)
 	default:
-		s.start, s.end, s.size, s.hinted = off, end, 0, 0
+		s.start, s.end, s.size, s.hinted, s.next = off, end, 0, 0, end
 	}
-	s.next = end
-	ahead := s.end
-	if s.size > 0 && end >= s.end-s.size/2 && s.hinted <= s.end {
-		ahead = s.end + min(total-s.end, min(8<<20, 2*s.size))
-		s.hinted = ahead
+	s.next = max(s.next, end)
+	// Grow from one prediction to a rolling set of independent windows.
+	// Once reservations are made the next kernel read starts at the first
+	// unreserved byte. It never spends all lanes rejoining earlier requests.
+	var bytes int64
+	switch {
+	case s.size >= block:
+		bytes = 6 * block
+	case s.size >= 4<<20:
+		bytes = 4 * block
+	case s.size >= 2<<20:
+		bytes = 4<<20 + block
+	case s.size > 0 && end >= s.end-s.size/2:
+		bytes = 2 * s.size
 	}
-	return s.start, s.end, ahead
+	return s.start, s.end, s.end + min(total-s.end, bytes)
+}
+
+func (s *sequentialReads) reserve(stop, until int64, submit func(int64, int64) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if stop != s.end {
+		return
+	}
+	s.hinted = max(s.hinted, stop)
+	for s.hinted < until {
+		width := block
+		if s.hinted == stop {
+			width = min(width, s.size*2)
+		}
+		if width == 0 {
+			return
+		}
+		end := s.hinted + min(width, until-s.hinted)
+		if !submit(s.hinted, end) {
+			return
+		}
+		s.hinted = end
+	}
 }
 
 type mountHandle struct {
 	n          *mountNode
 	c          *Client
 	stream     sequentialReads
-	background atomic.Bool
+	background atomic.Int32
+	raw        Info
 }
 
 func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
@@ -437,7 +441,18 @@ func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 	if n.manifest != nil {
 		opts = fuse.FOPEN_KEEP_CACHE
 	}
-	return &mountHandle{n: n, c: c}, opts, 0
+	i := n.raw
+	if n.manifest == nil && i.Key != "" {
+		fresh, err := n.m.object(c, n.p, false)
+		if err != nil {
+			return nil, 0, mountErr(err)
+		}
+		if i.Size != fresh.Size || i.ETag != fresh.ETag || i.Modified != fresh.Modified {
+			return nil, 0, syscall.ESTALE
+		}
+		i = fresh
+	}
+	return &mountHandle{n: n, c: c, raw: i}, opts, 0
 }
 func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	n, c := h.n, h.c
@@ -461,20 +476,33 @@ func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.Rea
 	}
 	scope := mountScope(c, n.p)
 	end := off + size
-	start, stop, ahead := h.stream.windows(off, end, n.raw.Size)
-	data, e := storedRange(c, n.m.cache, scope, n.p, n.raw, off, end, start, stop)
-	if e == nil && ahead > stop && h.background.CompareAndSwap(false, true) {
-		select {
-		case n.m.prefetchSlots <- struct{}{}:
+	start, stop, ahead := h.stream.windows(off, end, h.raw.Size)
+	if ahead > stop {
+		budget := min(ahead-stop, n.m.cache.Budget/4)
+		h.stream.reserve(stop, stop+budget, func(at, until int64) bool {
+			if h.background.Load() >= 6 {
+				return false
+			}
+			select {
+			case n.m.aheadSlots <- struct{}{}:
+			default:
+				return false
+			}
+			select {
+			case n.m.prefetchSlots <- struct{}{}:
+			default:
+				<-n.m.aheadSlots
+				return false
+			}
+			h.background.Add(1)
 			go func() {
-				defer func() { <-n.m.prefetchSlots; h.background.Store(false) }()
-				// A failed prediction is retried by a subsequent foreground read.
-				_, _ = storedRange(c, n.m.cache, scope, n.p, n.raw, stop, ahead, stop, ahead)
+				defer func() { h.background.Add(-1); <-n.m.prefetchSlots; <-n.m.aheadSlots }()
+				_, _ = ranged(c, n.m.cache, scope, n.p, h.raw, at, until, at, until, true)
 			}()
-		default:
-			h.background.Store(false)
-		}
+			return true
+		})
 	}
+	data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, start, stop)
 	if e != nil {
 		return nil, mountErr(e)
 	}
@@ -540,15 +568,23 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 		result.Mountpoint = m.mountpoint
 		return
 	}
-	count := len(h.Paths) + len(h.Ranges)
+	count := len(h.Paths) + len(h.Ranges) + len(h.Directories)
 	if count == 0 || count > 4096 {
-		result.Error = "prefetch accepts 1..4096 files or ranges"
+		result.Error = "prefetch accepts 1..4096 files, directories or ranges"
 		return
 	}
-	allowed := func(p string) bool { return safeRelative(p) && mountAllowed(c, path.Join(h.Root, p)) }
+	allowed := func(p string) bool {
+		return safeRelative(p) && mountAllowed(c, path.Join(h.Root, p)) && !hiddenDatasetPath(path.Join(h.Root, p))
+	}
 	for _, p := range h.Paths {
 		if !allowed(p) {
 			result.Error = "invalid or inaccessible prefetch path"
+			return
+		}
+	}
+	for _, p := range h.Directories {
+		if !allowed(p) {
+			result.Error = "invalid or inaccessible prefetch directory"
 			return
 		}
 	}
@@ -598,126 +634,155 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 	}
 }
 
-// Resolve virtual paths as the mount does. Cache descriptor misses and file identities
-// for this request, so many ranges of one Parquet file require only one HEAD.
+type hintSource struct {
+	root string
+	file dsFile
+	raw  dsObject
+}
+
+// Every intermediate path is checked, including when the supplied root
+// is a subdirectory inside a bundle. Metadata requests share in-flight work.
+func (m *dsMount) hintSource(c *Client, full string, directory bool, direct *dsRead) (hintSource, error) {
+	var src hintSource
+	if !mountAllowed(c, full) || hiddenDatasetPath(full) {
+		return src, fault("denied", "access denied")
+	}
+	d := direct
+	if d == nil {
+		prefix := ""
+		parts := strings.Split(strings.TrimPrefix(full, "/"), "/")
+		for i, name := range parts {
+			prefix += "/" + name
+			if i == len(parts)-1 && !directory {
+				break
+			}
+			if prefix == "/public" || prefix == "/home" || prefix == c.h.Home {
+				continue
+			}
+			var err error
+			d, err = m.dataset(c, prefix)
+			if err != nil && !isCode(err, "not_found") {
+				return src, err
+			}
+			if d != nil {
+				break
+			}
+		}
+	}
+	if d != nil {
+		rel := datasetRelative(d.root, full)
+		f, err := d.lookup(rel)
+		if err != nil {
+			return src, err
+		}
+		if f.Dir != directory {
+			return src, fail("prefetch path type differs")
+		}
+		if directory {
+			// Prime index pages without fetching member data or enumerating subtrees.
+			return src, d.directory(rel, func(dsFile) error { return nil })
+		}
+		return hintSource{root: d.m.storage(d.root), file: f}, nil
+	}
+	if directory {
+		pg, err := m.listing(c, full, "")
+		if err == nil && len(pg.Entries) == 0 && !pg.MarkerObject {
+			err = fault("not_found", "empty or missing directory")
+		}
+		return src, err
+	}
+	id, err := m.object(c, full, false)
+	if err != nil {
+		return src, err
+	}
+	src.raw = dsObject{Hash: id.SHA, ETag: id.ETag, Version: id.Version, Bytes: id.Size}
+	return src, nil
+}
+
 func (m *dsMount) hintPlan(c *Client, h dsHint) ([]dsPlanned, error) {
-	type source struct {
-		root string
-		file dsFile
-		raw  dsObject
-	}
-	roots := map[string]*dsRead{}
-	sources := map[string]source{}
 	var direct *dsRead
-	resolve := func(full string) (source, error) {
-		if entry, ok := sources[full]; ok {
-			return entry, nil
-		}
-		var entry source
-		var root string
-		layout := direct
-		if layout != nil {
-			root = layout.root
-		} else {
-			prefix := ""
-			parts := strings.Split(strings.TrimPrefix(full, "/"), "/")
-			for i, part := range parts {
-				if hiddenComponent(part) {
-					return entry, fault("denied", "reserved storage path")
-				}
-				prefix += "/" + part
-				if i == len(parts)-1 {
-					break
-				}
-				if prefix == "/public" || prefix == "/home" || prefix == c.h.Home {
-					continue
-				}
-				d, ok := roots[prefix]
-				if !ok {
-					var err error
-					d, err = m.dataset(c, prefix)
-					if err != nil && !isCode(err, "not_found") {
-						return entry, err
-					}
-					roots[prefix] = d
-				}
-				if d != nil {
-					layout, root = d, prefix
-					break
-				}
-			}
-		}
-		if layout != nil {
-			file, err := layout.lookup(datasetRelative(root, full))
-			if err != nil {
-				return entry, err
-			}
-			if file.Dir {
-				return entry, fail("prefetch requires files")
-			}
-			entry = source{root: layout.m.storage(root), file: file}
-		} else {
-			id, err := c.stat(full)
-			if err != nil {
-				return entry, err
-			}
-			entry.raw = dsObject{Hash: id.SHA, ETag: id.ETag, Version: id.Version, Bytes: id.Size}
-		}
-		sources[full] = entry
-		return entry, nil
-	}
-	// A loader normally passes the layout root. Resolve that descriptor once instead
-	// of probing every directory above it on every batch.
 	if h.Root != "/" && h.Root != "/public" && h.Root != "/home" && h.Root != c.h.Home && !hiddenDatasetPath(h.Root) {
 		var err error
 		direct, err = m.dataset(c, h.Root)
 		if err != nil && !isCode(err, "not_found") {
 			return nil, err
 		}
-		roots[h.Root] = direct
 	}
-	var plan []dsPlanned
-	var requested int64
+	dirs := map[string]bool{}
+	files := map[string]int{}
+	var names []string
+	var items []dsHintRange
 	seen := map[dsHintRange]bool{}
-	add := func(r dsHintRange, whole bool) error {
+	add := func(r dsHintRange) error {
 		if seen[r] {
 			return nil
 		}
-		seen[r] = true
-		full := path.Join(h.Root, r.Path)
-		v, err := resolve(full)
-		if err != nil {
-			return err
+		if dirs[r.Path] {
+			return fail("file also requested as a directory")
 		}
+		if _, ok := files[r.Path]; !ok {
+			files[r.Path] = len(names)
+			names = append(names, r.Path)
+		}
+		seen[r] = true
+		items = append(items, r)
+		return nil
+	}
+	for _, p := range h.Directories {
+		if !dirs[p] {
+			dirs[p] = true
+			names = append(names, p)
+		}
+	}
+	for _, p := range h.Paths {
+		if err := add(dsHintRange{Path: p}); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range h.Ranges {
+		if err := add(r); err != nil {
+			return nil, err
+		}
+	}
+	resolved := make([]hintSource, len(names))
+	worker := *c
+	worker.jobs = min(8, max(1, cap(m.prefetchSlots)))
+	if direct != nil {
+		worker.jobs = min(worker.jobs, 4)
+	}
+	get := func(_ *Client, j int, _ *struct{}) error {
+		p := names[j]
+		m.prefetchSlots <- struct{}{}
+		defer func() { <-m.prefetchSlots }()
+		var err error
+		resolved[j], err = m.hintSource(c, path.Join(h.Root, p), dirs[p], direct)
+		return err
+	}
+	if err := pump(&worker, len(names), nil, get, nil); err != nil {
+		return nil, err
+	}
+	var plan []dsPlanned
+	var requested int64
+	for _, r := range items {
+		v := resolved[files[r.Path]]
 		size := v.raw.Bytes
 		if v.root != "" {
 			size = v.file.Bytes
 		}
-		if whole {
+		if r.Length == 0 {
 			r.Length = size
 		}
 		if r.Offset < 0 || r.Length < 0 || r.Offset > size || r.Length > size-r.Offset {
-			return fail("prefetch range outside file")
+			return nil, fail("prefetch range outside file")
 		}
 		if r.Length > m.cache.Budget-requested {
-			return fail("prefetch exceeds cache budget")
+			return nil, fail("prefetch exceeds cache budget")
 		}
 		requested += r.Length
 		if v.root != "" {
 			plan = appendMemberRange(plan, v.root, v.file, r.Offset, r.Length)
 		} else {
-			plan = appendReadRange(plan, full, v.raw, r.Offset, r.Length)
-		}
-		return nil
-	}
-	for _, name := range h.Paths {
-		if err := add(dsHintRange{Path: name}, true); err != nil {
-			return nil, err
-		}
-	}
-	for _, r := range h.Ranges {
-		if err := add(r, false); err != nil {
-			return nil, err
+			plan = appendReadRange(plan, path.Join(h.Root, r.Path), v.raw, r.Offset, r.Length)
 		}
 	}
 	return planHints(plan, m.cache.mergeGap(), m.cache.Budget), nil
@@ -741,7 +806,7 @@ func (m *dsMount) fetchPlan(c *Client, plan []dsPlanned) error {
 				next++
 				mu.Unlock()
 				m.prefetchSlots <- struct{}{}
-				_, e := storedRange(c, m.cache, mountScope(c, r.key), r.key, r.object.info(), r.start, r.end, r.start, r.end)
+				_, e := ranged(c, m.cache, mountScope(c, r.key), r.key, r.object.info(), r.start, r.end, r.start, r.end, true)
 				<-m.prefetchSlots
 				if e != nil {
 					mu.Lock()
@@ -779,7 +844,7 @@ func runDatasetMount(args []string, o options) error {
 	if len(ents) > 0 {
 		return fail("mount point must be empty")
 	}
-	m := &dsMount{mountpoint: filepath.Clean(args[0]), descriptors: map[string]mountDescriptor{}, prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
+	m := &dsMount{mountpoint: filepath.Clean(args[0]), aheadSlots: make(chan struct{}, min(8, workers)), prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
 	if _, err := m.client(owner{}); err != nil {
 		return fail("station mount reader: %w", err)
 	}

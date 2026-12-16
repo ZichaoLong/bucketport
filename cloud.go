@@ -76,7 +76,18 @@ func cloudErr(err error) error {
 }
 func isCode(e error, code string) bool { var f *Fault; return errors.As(e, &f) && f.Code == code }
 
-var directHTTP = &http.Client{Timeout: 15 * time.Minute, Transport: &http.Transport{ResponseHeaderTimeout: 100 * time.Second, IdleConnTimeout: 60 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// Keep a window of data connections warm across batches. The station
+// still authorizes each individual request and limits active work.
+var directHTTP = &http.Client{
+	Timeout: 15 * time.Minute,
+	Transport: &http.Transport{
+		ResponseHeaderTimeout: 100 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          64, MaxIdleConnsPerHost: 16,
+		DisableCompression: true,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 func hashString(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func (c *Cloud) signer(ttl time.Duration) (*obs.ObsClient, time.Duration, error) {

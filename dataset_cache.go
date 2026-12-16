@@ -8,25 +8,36 @@ import (
 )
 
 type dsBlock struct {
-	key    string
-	lo, hi int64
-	data   []byte
-	err    error
-	ready  chan struct{}
-	item   *list.Element
+	key                  string
+	lo, hi               int64
+	data                 []byte
+	err                  error
+	ready                chan struct{}
+	item                 *list.Element
+	prefetched, consumed bool
 }
 type dsCacheCounters struct {
-	Budget   int64 `json:"budget_bytes"`
-	Resident int64 `json:"resident_bytes"`
-	Hits     int64 `json:"hits"`
-	Joined   int64 `json:"joined_inflight"`
-	Requests int64 `json:"data_gets"`
-	Download int64 `json:"downloaded_bytes"`
+	Demand        int64 `json:"demand_bytes"`
+	Reused        int64 `json:"resident_read_bytes"`
+	JoinedBytes   int64 `json:"joined_bytes"`
+	Prefetched    int64 `json:"prefetched_bytes"`
+	Useful        int64 `json:"prefetch_used_blocks"`
+	Unused        int64 `json:"prefetch_unused_evicted_bytes"`
+	Failures      int64 `json:"data_errors"`
+	MetadataHits  int64 `json:"metadata_hits"`
+	MetadataCalls int64 `json:"metadata_requests"`
+	MetadataJoins int64 `json:"metadata_joined"`
+	Budget        int64 `json:"budget_bytes"`
+	Resident      int64 `json:"resident_bytes"`
+	Hits          int64 `json:"hits"`
+	Joined        int64 `json:"joined_inflight"`
+	Requests      int64 `json:"data_gets"`
+	Download      int64 `json:"downloaded_bytes"`
 }
 type dsCache struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
-	objects map[string]map[*dsBlock]struct{}
+	objects map[string][]*dsBlock
 	lru     list.List
 	dsCacheCounters
 	loading            int64
@@ -35,17 +46,25 @@ type dsCache struct {
 }
 
 func newDatasetCache(budget int64) *dsCache {
-	c := &dsCache{objects: map[string]map[*dsBlock]struct{}{}, dsCacheCounters: dsCacheCounters{Budget: budget}, flightLimit: max(16<<20, budget/8), millis: 7, bytesPerMs: 96 * 1024}
+	c := &dsCache{objects: map[string][]*dsBlock{}, dsCacheCounters: dsCacheCounters{Budget: budget}, flightLimit: max(16<<20, budget/8), millis: 7, bytesPerMs: 96 * 1024}
 	c.cond = sync.NewCond(&c.mu)
 	return c
 }
 func (c *dsCache) stats() dsCacheCounters { c.mu.Lock(); defer c.mu.Unlock(); return c.dsCacheCounters }
 func (c *dsCache) forget(b *dsBlock) {
-	delete(c.objects[b.key], b)
-	if len(c.objects[b.key]) == 0 {
+	spans := c.objects[b.key]
+	pos := sort.Search(len(spans), func(i int) bool { return spans[i].lo >= b.lo })
+	copy(spans[pos:], spans[pos+1:])
+	spans[len(spans)-1] = nil
+	if len(spans) == 1 {
 		delete(c.objects, b.key)
+	} else {
+		c.objects[b.key] = spans[:len(spans)-1]
 	}
 	if b.item != nil {
+		if b.prefetched && !b.consumed {
+			c.Unused += b.hi - b.lo
+		}
 		c.Resident -= b.hi - b.lo
 		c.lru.Remove(b.item)
 	}
@@ -54,42 +73,95 @@ func (c *dsCache) read(key string, lo, hi int64, load func(int64, int64) ([]byte
 	return c.readWindow(key, lo, hi, lo, hi, load)
 }
 
-// A prefetched or in-flight block only has to cover the caller's requested bytes.
-// The wider window is downloaded only on a miss.
 func (c *dsCache) readWindow(key string, needLo, needHi, lo, hi int64, load func(int64, int64) ([]byte, error)) ([]byte, error) {
-	if c == nil || hi == lo {
+	return c.window(key, needLo, needHi, lo, hi, false, load)
+}
+
+// Windows can cross any number of cached or in-flight spans. Only one hole
+// is reserved at a time: no reader waits while holding a second reservation.
+func (c *dsCache) window(key string, needLo, needHi, lo, hi int64, speculative bool, load func(int64, int64) ([]byte, error)) ([]byte, error) {
+	if lo < 0 || lo > needLo || needHi < needLo || needHi > hi {
+		return nil, fail("invalid cache window")
+	}
+	if c == nil || needHi == needLo {
 		return load(needLo, needHi)
 	}
+	var out []byte
+	for at := needLo; at < needHi; {
+		b, err := c.cover(key, at, needHi, lo, hi, speculative, load)
+		if err != nil {
+			return nil, err
+		}
+		end := min(needHi, b.hi)
+		data := b.data[at-b.lo : end-b.lo]
+		if at == needLo && end == needHi {
+			return data, nil
+		}
+		if out == nil {
+			out = make([]byte, needHi-needLo)
+		}
+		copy(out[at-needLo:], data)
+		at = end
+	}
+	return out, nil
+}
+
+func (c *dsCache) cover(key string, at, until, left, right int64, speculative bool, load func(int64, int64) ([]byte, error)) (*dsBlock, error) {
 	c.mu.Lock()
+	var lo, hi int64
+	var b *dsBlock
 	for {
-		for b := range c.objects[key] {
-			if b.lo <= needLo && b.hi >= needHi {
-				if b.item != nil {
-					c.lru.MoveToFront(b.item)
-					c.Hits++
-				} else {
-					c.Joined++
-				}
-				c.mu.Unlock()
-				<-b.ready
-				if b.err != nil {
-					return nil, b.err
-				}
-				return b.data[needLo-b.lo : needHi-b.lo], nil
+		spans := c.objects[key]
+		j := sort.Search(len(spans), func(i int) bool { return spans[i].hi > at })
+		if j < len(spans) && spans[j].lo <= at {
+			b = spans[j]
+			used := min(until, b.hi) - at
+			if !speculative {
+				c.Demand += used
 			}
+			if b.item != nil {
+				c.lru.MoveToFront(b.item)
+				c.Hits++
+				if !speculative {
+					c.Reused += used
+				}
+			} else {
+				c.Joined++
+				if !speculative {
+					c.JoinedBytes += used
+				}
+			}
+			if !speculative && b.prefetched && !b.consumed {
+				b.consumed = true
+				c.Useful++
+			}
+			c.mu.Unlock()
+			<-b.ready
+			return b, b.err
 		}
-		if c.loading == 0 || c.loading+(hi-lo) <= c.flightLimit {
-			break
+		lo, hi = left, right
+		if j > 0 {
+			lo = max(lo, spans[j-1].hi)
 		}
-		c.cond.Wait()
+		if j < len(spans) {
+			hi = min(hi, spans[j].lo)
+		}
+		if c.loading > 0 && c.loading+hi-lo > c.flightLimit {
+			c.cond.Wait()
+			continue
+		}
+		b = &dsBlock{key: key, lo: lo, hi: hi, ready: make(chan struct{}), prefetched: speculative}
+		spans = append(spans, nil)
+		copy(spans[j+1:], spans[j:])
+		spans[j] = b
+		c.objects[key] = spans
+		if !speculative {
+			c.Demand += min(until, hi) - at
+		}
+		c.loading += hi - lo
+		c.Requests++
+		break
 	}
-	b := &dsBlock{key: key, lo: lo, hi: hi, ready: make(chan struct{})}
-	if c.objects[key] == nil {
-		c.objects[key] = map[*dsBlock]struct{}{}
-	}
-	c.objects[key][b] = struct{}{}
-	c.loading += hi - lo
-	c.Requests++
 	c.mu.Unlock()
 	start := time.Now()
 	data, err := load(lo, hi)
@@ -111,6 +183,9 @@ func (c *dsCache) readWindow(key string, needLo, needHi, lo, hi int64, load func
 	}
 	if err == nil {
 		c.Download += hi - lo
+		if speculative {
+			c.Prefetched += hi - lo
+		}
 		if ms > 0 && hi-lo >= 1<<20 {
 			c.bytesPerMs = .875*c.bytesPerMs + .125*float64(hi-lo)/ms
 		}
@@ -118,13 +193,13 @@ func (c *dsCache) readWindow(key string, needLo, needHi, lo, hi int64, load func
 			c.millis = .875*c.millis + .125*min(ms, 100)
 		}
 	}
+	if err != nil {
+		c.Failures++
+	}
 	close(b.ready)
 	c.cond.Broadcast()
 	c.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return data[needLo-lo : needHi-lo], nil
+	return b, err
 }
 func (c *dsCache) mergeGap() int64 {
 	if c == nil {

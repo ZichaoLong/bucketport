@@ -94,7 +94,7 @@ func (c *Client) transferOBS(a []string, o options) (any, bool, error) {
 		}
 		_, e = dst.send(Request{Op: "put", Path: dp, SHA: f.Hash, MD5: md5String(buf), Overwrite: o.b["overwrite"]}, bytes.NewReader(buf), f.Bytes)
 	} else {
-		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, o.b["overwrite"])
+		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, o.b["overwrite"], nil)
 	}
 	if e != nil {
 		return nil, true, e

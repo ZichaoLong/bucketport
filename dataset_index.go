@@ -196,16 +196,22 @@ type dsPageItem struct {
 	weight int
 	used   time.Time
 }
+type pageFlight struct {
+	ready chan struct{}
+	page  *dsPage
+	err   error
+}
 type dsPageCache struct {
+	pending      map[string]*pageFlight
 	mu           sync.Mutex
 	items        map[string]dsPageItem
 	bytes, limit int
 }
 
 func newPageCache(limit int) *dsPageCache {
-	return &dsPageCache{items: map[string]dsPageItem{}, limit: limit}
+	return &dsPageCache{pending: map[string]*pageFlight{}, items: map[string]dsPageItem{}, limit: limit}
 }
-func (d *dsRead) page(o dsObject) (*dsPage, error) {
+func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 	if !o.valid() || o.Bytes > datasetPageMax {
 		return nil, fail("invalid index page")
 	}
@@ -218,11 +224,24 @@ func (d *dsRead) page(o dsObject) (*dsPage, error) {
 		if ok {
 			item.used = time.Now()
 			pc.items[cacheKey] = item
-		}
-		pc.mu.Unlock()
-		if ok {
+			pc.mu.Unlock()
 			return item.page, nil
 		}
+		if other := pc.pending[cacheKey]; other != nil {
+			pc.mu.Unlock()
+			<-other.ready
+			return other.page, other.err
+		}
+		flight := &pageFlight{ready: make(chan struct{})}
+		pc.pending[cacheKey] = flight
+		pc.mu.Unlock()
+		defer func() {
+			pc.mu.Lock()
+			delete(pc.pending, cacheKey)
+			flight.page, flight.err = result, err
+			close(flight.ready)
+			pc.mu.Unlock()
+		}()
 	}
 	data, e := dsBytes(d.client, key, o.info(), datasetPageMax)
 	if e != nil {
@@ -336,19 +355,28 @@ func (d *dsRead) directory(rel string, visit func(dsFile) error) error {
 
 // Keep hints, demand reads and sequential lookahead in the same versioned cache.
 func storedRange(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, start, end int64) ([]byte, error) {
+	return ranged(c, cache, scope, key, obj, lo, hi, start, end, false)
+}
+func ranged(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, start, end int64, speculative bool) ([]byte, error) {
 	id := scope + "\x00" + key + "\x00" + obj.ETag + "\x00" + obj.Version
-	return cache.readWindow(id, lo, hi, start, end, func(a, b int64) ([]byte, error) {
+	checked := false
+	result, err := cache.window(id, lo, hi, start, end, speculative, func(a, b int64) ([]byte, error) {
 		data := make([]byte, b-a)
 		if len(data) > 0 {
 			if err := c.readBlockInto(key, obj, a, data, nil); err != nil {
 				return nil, err
 			}
 		}
-		if a == 0 && b == obj.Size && obj.SHA != "" && dsHash(data) != obj.SHA {
+		checked = a == 0 && b == obj.Size && obj.SHA != ""
+		if checked && dsHash(data) != obj.SHA {
 			return nil, fail("object checksum differs")
 		}
 		return data, nil
 	})
+	if err == nil && !checked && lo == 0 && hi == obj.Size && obj.SHA != "" && dsHash(result) != obj.SHA {
+		return nil, fail("object checksum differs")
+	}
+	return result, err
 }
 func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
 	key := dsBlobPath(d.m.storage(d.root), "shards", x.Object.Hash)

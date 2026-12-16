@@ -69,13 +69,15 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 支持打包的服务在 `hello` 中返回 `pack: true`。`pack-list` 按原始键序分页返回授权前缀内的相对路径，`start` 接受随机 `pack_id`，`pack-finish` 在 OBS 端禁止覆盖。对象身份上的 `pack_id` 用于提交响应丢失后的归属核对。传输请求仍经原有数据票据和调度。
 
+普通传输的 `--jobs` 是同时传输的文件和分段总数上限。单个大文件、目录和整包恢复的窗口最多 16 路。大文件下载以 8 MiB 为区间，乱序完成，顺序校验和写入。多路时最多每 32 MiB 同步确认前缀。普通递归下载中，新建且不超过 1 MiB 的小文件用列表的 ETag 约束读取，并在发布前核对实际返回版本、最新对象身份和已有摘要。重试可以核对已发布的相同内容。CLI 回执、控制协议和 bundle 格式不变。
+
 ## 逻辑路径与物理对象
 
 `obs:` 指定当前连接的虚拟路径，`local:` 指客户机路径。JSON 回执使用解析后的路径。命令位置、补全和方向由 paths.go 统一定义。shell 及非交互命令共享参数规则。cat、less、head、tail 输出文件内容。bundle samples 输出带版本头的 JSONL。
 
 物理对象消费者使用 `object stat obs:PATH`、`object checksum obs:PATH`，成功回执和错误码沿用 stat、checksum。它们只查询实际键。普通 stat、checksum、ls、get 可解析逻辑文件。需要 OMS 或下载链接时，先把成员复制为普通对象，或用 tar 导出。
 
-Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 mount_path。`ls /home --json` 在成员目录项给出 uid。`prefetch obs:ROOT` 接受普通对象及 bundle 相对文件名。见[训练接口](TRAINING.md)。
+Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 mount_path。`ls /home --json` 在成员目录项给出 uid。`prefetch obs:ROOT` 不带子路径时返回挂载累计计数。可指定普通对象及 bundle 相对文件名，末尾带 `/` 表示目录。单文件加 `--range OFFSET,LENGTH` 提示字节范围。挂载 socket 支持 `paths`、`directories` 和 `ranges`，上限合计 4096 项、请求最多 1 MiB。目录只准备元数据。异步返回 `accepted`，同步成功返回 `complete`。见[训练接口](TRAINING.md)。
 
 ## 布局、容量和训练
 

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -90,7 +92,7 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			scanner := bufio.NewScanner(input)
 			for scanner.Scan() {
 				name := scanner.Text()
-				if !safeRelative(name) {
+				if !safeRelative(strings.TrimSuffix(name, "/")) {
 					return nil, fail("expected one relative file path per line")
 				}
 				paths = append(paths, name)
@@ -104,6 +106,15 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 			if len(paths) == 0 {
 				return nil, fail("empty prefetch file list")
 			}
+		}
+		if spec, ok := o.v["range"]; ok {
+			a, b, found := strings.Cut(spec, ",")
+			off, e1 := strconv.ParseInt(a, 10, 64)
+			n, e2 := strconv.ParseInt(b, 10, 64)
+			if !found || e1 != nil || e2 != nil || n <= 0 || off < 0 || len(paths) != 1 || !safeRelative(paths[0]) {
+				return nil, fail("use prefetch ROOT FILE --range OFFSET,LENGTH")
+			}
+			return sendHint(dsHint{Root: root, Wait: o.b["wait"], Ranges: []dsHintRange{{Path: paths[0], Offset: off, Length: n}}})
 		}
 		return mountRequest(root, paths, o.b["wait"])
 	}

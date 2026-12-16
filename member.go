@@ -72,7 +72,9 @@ func writeMember(root, rel string, v restoreMember, r io.Reader, ow bool, checkp
 		return e
 	}
 	defer dir.Close()
-	dst := path.Base(rel)
+	return writeVerifiedMember(dir, path.Base(rel), v, r, ow, checkpoints)
+}
+func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string) error {
 	if !localComponent(dst) {
 		return fail("unsupported local name %q", dst)
 	}
@@ -87,7 +89,7 @@ func writeMember(root, rel string, v restoreMember, r io.Reader, ow bool, checkp
 			return e
 		}
 		if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
-			return fail("bundle member checksum differs")
+			return fail("file checksum differs")
 		}
 		return nil
 	}
@@ -118,7 +120,7 @@ func writeMember(root, rel string, v restoreMember, r io.Reader, ow bool, checkp
 		return e
 	}
 	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
-		return fail("bundle member checksum differs")
+		return fail("file checksum differs")
 	}
 	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
 		return e
@@ -129,5 +131,16 @@ func writeMember(root, rel string, v restoreMember, r io.Reader, ow bool, checkp
 	if e = tmp.Close(); e != nil {
 		return e
 	}
-	return publishFile(dir, tmpName, dst, ow)
+	// A restored mode may forbid reopening the file for reading.
+	named, err := dir.Lstat(tmpName)
+	if err != nil {
+		return err
+	}
+	if !named.Mode().IsRegular() || !os.SameFile(st, named) {
+		return fail("restore temporary file was replaced")
+	}
+	if e = publishFile(dir, tmpName, dst, ow); e != nil {
+		return e
+	}
+	return syncDownloadDir(dir)
 }

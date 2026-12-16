@@ -54,3 +54,17 @@ def corpus(file, groups):
 def webdataset(tars):
     import webdataset as wds
     return wds.WebDataset([str(Path(p)) for p in tars], shardshuffle=32).shuffle(1024)
+
+
+def warm_batches(root, batches, files_for, folder_for, first_frame_for):
+    """Include side inputs the loader uses while initializing each directory."""
+    def hints(batch):
+        return {"paths": [*files_for(batch), first_frame_for(batch)],
+                "directories": [folder_for(batch)]}
+    return lookahead(batches, root, hints, ahead=3)
+
+
+def decode_in_order(batches, load):
+    """For a thread-safe CPU loader with bounded outputs, including on NFS."""
+    from bucketport import buffered
+    return buffered(batches, load, ahead=3, workers=2)

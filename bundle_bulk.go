@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -74,7 +75,45 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 	}
 	d.bulk = true
 	defer func() { d.bulk = false }()
-	return scanBolt(db, bucket, func(_, raw []byte) error {
+	// Keep a bounded, shard-ordered queue. Adjacent workers share the same
+	// range cache and join the first read of a shard. Drain before clearing bulk.
+	work := make(chan dsFile)
+	var wg sync.WaitGroup
+	failed := make(chan error, 1)
+	for range min(16, max(1, d.client.jobs)) {
+		wg.Go(func() {
+			for f := range work {
+				if err := write(f.Path, f); err != nil {
+					select {
+					case failed <- err:
+					default:
+					}
+					return
+				}
+			}
+		})
+	}
+	// Within a small batch, send the first member of each shard first.
+	// This overlaps cold shard reads without consuming another data slot,
+	// forcing downloads for existing targets, or holding the entire index.
+	var first, rest []dsFile
+	var last string
+	var bytes, encoded int64
+	flush := func() error {
+		for _, group := range [][]dsFile{first, rest} {
+			for _, f := range group {
+				select {
+				case work <- f:
+				case err := <-failed:
+					return err
+				}
+			}
+		}
+		first, rest = nil, nil
+		last, bytes, encoded = "", 0, 0
+		return nil
+	}
+	e = scanBolt(db, bucket, func(_, raw []byte) error {
 		var f dsFile
 		if e := json.Unmarshal(raw, &f); e != nil {
 			return e
@@ -82,6 +121,37 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 		if e := f.validate(); e != nil {
 			return e
 		}
-		return write(f.Path, f)
+		if len(f.Extents) == 0 {
+			return fail("missing shard for bulk download")
+		}
+		x := f.Extents[0].Object
+		if len(first)+len(rest) >= 256 || encoded >= 4<<20 || x.Hash != last && (len(first) >= 4 || bytes+x.Bytes > 64<<20) {
+			if e := flush(); e != nil {
+				return e
+			}
+		}
+		encoded += int64(len(raw))
+		if x.Hash != last {
+			first = append(first, f)
+			bytes += x.Bytes
+			last = x.Hash
+		} else {
+			rest = append(rest, f)
+		}
+		return nil
 	})
+	if e == nil {
+		e = flush()
+	}
+	close(work)
+	wg.Wait()
+	if e != nil {
+		return e
+	}
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -150,6 +151,7 @@ func localMatchesAt(dir *os.Root, name string, remote Info) (bool, error) {
 type treeFile struct {
 	local, key string
 	size       int64
+	listed     Info
 }
 type treeProducer func(func(treeFile) error) error
 
@@ -162,19 +164,31 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	var first error
 	var done atomic.Int64
 	stop := func(err error) { once.Do(func() { first = err; cancel() }) }
-	for range max(1, c.jobs) {
+	slots := make(chan struct{}, min(16, max(1, c.jobs)))
+	for range cap(slots) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			worker := *c
+			worker.slots = slots
 			worker.pages = map[string]cachedPage{}
 			for task := range tasks {
 				if ctx.Err() != nil {
 					return
 				}
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() != nil {
+					<-slots
+					return
+				}
 				worker.activity = c.progress.start(task.local, task.size)
 				skip, err := transfer(&worker, task)
 				worker.activity.end(err == nil, skip)
+				<-slots
 				if err != nil {
 					stop(err)
 					return
@@ -201,27 +215,62 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	clear(c.pages)
 	return int(done.Load()), first
 }
+
+type treePlan struct {
+	rels  []string
+	files []treeFile
+}
+
+func (t *treePlan) add(root, k string, i Info) error {
+	if hiddenDatasetPath(k) {
+		return fail("目录中含 bundle，请单独操作该 bundle 根目录")
+	}
+	rel := strings.TrimPrefix(k, strings.TrimSuffix(root, "/")+"/")
+	t.rels = append(t.rels, rel)
+	if rel != "" && !i.Dir {
+		t.files = append(t.files, treeFile{rel, k, i.Size, i})
+	}
+	return nil
+}
 func (c *Client) getTree(p, local string, ow bool) (any, error) {
+	var t treePlan
+	if err := c.walkEntries(p, func(k string, i Info) error { return t.add(p, k, i) }); err != nil {
+		return nil, err
+	}
+	return c.downloadTree(t, local, ow)
+}
+
+// Reuse the listing only for the conditional GET. Its ETag does not replace
+// the version, size and digest checks against the current object before publish.
+func (c *Client) smallTreeFile(dir *os.Root, name string, f treeFile, ow bool) error {
+	unlock, err := downloadLock(dir, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	buf := make([]byte, f.size)
+	actual := checksumReceipt{listed: true}
+	if err = c.readBlockInto(f.key, f.listed, 0, buf, &actual); err != nil {
+		return err
+	}
+	current, err := c.stat(f.key)
+	if err != nil {
+		return err
+	}
+	sha := dsHash(buf)
+	if current.Size != f.size || current.ETag != actual.ETag || objectVersion(current.Version) != objectVersion(actual.Version) || current.Modified != f.listed.Modified || current.SHA != "" && current.SHA != sha {
+		return fault("conflict", "source changed or checksum mismatch during download")
+	}
+	return writeVerifiedMember(dir, name, restoreMember{Size: f.size, SHA: sha, Mode: 0600}, bytes.NewReader(buf), ow, c.checkpointBase())
+}
+func (c *Client) downloadTree(t treePlan, local string, ow bool) (any, error) {
 	local, _, e := resolveLocalRoot(local)
 	if e != nil {
 		return nil, e
 	}
-	var rels []string
-	var files []treeFile
-	e = c.walkEntries(p, func(k string, i Info) error {
-		if hiddenDatasetPath(k) {
-			return fail("目录中含 bundle，请单独操作该 bundle 根目录")
-		}
-		rel := strings.TrimPrefix(k, strings.TrimSuffix(p, "/")+"/")
-		rels = append(rels, rel)
-		if rel != "" && !i.Dir {
-			files = append(files, treeFile{rel, k, i.Size})
-			c.progress.discover(i.Size)
-		}
-		return nil
-	})
-	if e != nil {
-		return nil, e
+	rels, files := t.rels, t.files
+	for _, f := range files {
+		c.progress.discover(f.size)
 	}
 	if e = checkLocalTree(rels); e != nil {
 		return nil, e
@@ -245,16 +294,24 @@ func (c *Client) getTree(p, local string, ow bool) (any, error) {
 		return nil
 	},
 		func(worker *Client, f treeFile) (bool, error) {
-			info, er := worker.stat(f.key)
-			if er != nil {
-				return false, er
-			}
 			dir, er := openUnder(local, path.Dir(f.local))
 			if er != nil {
 				return false, er
 			}
 			defer dir.Close()
 			name := path.Base(f.local)
+			if f.size > 0 && f.size <= 1<<20 && etagRE.MatchString(f.listed.ETag) {
+				if _, err := dir.Lstat(name); errors.Is(err, os.ErrNotExist) {
+					return false, worker.smallTreeFile(dir, name, f, ow)
+				}
+			}
+			info, er := worker.stat(f.key)
+			if er != nil {
+				return false, er
+			}
+			if info.Size != f.size || f.listed.ETag != "" && info.ETag != f.listed.ETag {
+				return false, fault("conflict", "source changed after listing")
+			}
 			_, er = worker.getAt(f.key, dir, name, info, ow)
 			if isCode(er, "exists") {
 				ok, check := localMatchesAt(dir, name, info)
@@ -317,7 +374,7 @@ func (c *Client) putTree(local, p string, ow, remove bool) (any, error) {
 				return err
 			}
 			c.progress.discover(st.Size())
-			return yield(treeFile{f, path.Join(p, filepath.ToSlash(rel)), st.Size()})
+			return yield(treeFile{local: f, key: path.Join(p, filepath.ToSlash(rel)), size: st.Size()})
 		})
 	}
 	if remove {
