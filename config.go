@@ -18,8 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-const version = "3.1.0"
-const protocol = 2
+const version = "4.0.0"
+const protocol = 3
 const siteConfig = "/etc/bucketport/site.json"
 
 func runtimePath(name string) string {

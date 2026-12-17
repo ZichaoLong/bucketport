@@ -189,6 +189,8 @@ type memStore struct {
 
 func (m *memStore) Call(r Request) (Answer, error) {
 	switch r.Op {
+	case "ls":
+		return Answer{Page: &Page{}}, nil
 	case "stat":
 		i, ok := m.items[r.Path]
 		if !ok {
@@ -230,10 +232,10 @@ func TestMoveLostDeleteResponse(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = copyOne(c, src, c, dst, true, false, ""); e == nil {
+	if _, e = v4run(c, "mv", src, dst); e == nil {
 		t.Fatal("expected interrupted receipt")
 	}
-	if e = copyOne(c, src, c, dst, true, false, ""); e != nil {
+	if _, e = v4run(c, "mv", src, dst); e != nil {
 		t.Fatal(e)
 	}
 	if s.copied != 1 || s.deleted != 1 {

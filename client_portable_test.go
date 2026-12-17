@@ -23,7 +23,7 @@ func TestCompletionScopeAndArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, _, _ := parse(nil)
-	for _, cmd := range [][]string{{"put", "missing-local", "/public/x"}, {"bundle", "create", "local:missing-local", "obs:/public/x"}, {"rm", "/public/x"}, {"mv", "/public/x", "own"}, {"cd", "/home/someone"}} {
+	for _, cmd := range [][]string{{"cp", "local:missing-local", "obs:/public/x"}, {"bundle", "create", "local:missing-local", "obs:/public/x"}, {"rm", "/public/x"}, {"mv", "/public/x", "own"}, {"cd", "/home/someone"}} {
 		_, err = c.cmd(cmd, o)
 		if !isCode(err, "denied") || !strings.Contains(err.Error(), c.h.Home) {
 			t.Fatalf("%v: %v", cmd, err)
@@ -41,9 +41,9 @@ func TestCompletionScopeAndArguments(t *testing.T) {
 		want   []string
 	}{
 		{[]string{"cd"}, "/", []string{"/home/", "/public/"}},
-		{[]string{"get"}, "/home/", []string{"/home/alice/"}},
-		{[]string{"get"}, "/home/other/", nil},
-		{[]string{"put", "local"}, "/home/", []string{"/home/alice/"}},
+		{[]string{"cp"}, "/home/", []string{"/home/alice/"}},
+		{[]string{"cp"}, "/home/other/", nil},
+		{[]string{"cp", "remote"}, "/home/", []string{"/home/alice/"}},
 		{[]string{"bundle", "create"}, "--shard", []string{"--shard-mib"}},
 	}
 	for _, tc := range checks {
@@ -55,16 +55,17 @@ func TestCompletionScopeAndArguments(t *testing.T) {
 	if err = os.WriteFile(local, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"put"}, {"get", "remote"}} {
+	local = "local:" + local
+	for _, args := range [][]string{{"cp"}, {"cp", "obs:remote"}} {
 		if got := completions(c, args, strings.TrimSuffix(local, " a'b")); !slices.Equal(got, []string{local}) {
 			t.Fatal(got)
 		}
 	}
 	fn := c.tabComplete(nil)
-	line := "put " + quoteWord(strings.TrimSuffix(local, " a'b"))
+	line := "cp " + quoteWord(strings.TrimSuffix(local, " a'b"))
 	got, at, ok := fn(line, len(line), '\t')
 	parsed, e := words(got)
-	if !ok || at != len(got) || e != nil || !slices.Equal(parsed, []string{"put", local}) {
+	if !ok || at != len(got) || e != nil || !slices.Equal(parsed, []string{"cp", local}) {
 		t.Fatal(parsed, at, ok, e)
 	}
 	if err = editConfig(func(cfg *Config) error { cfg.Profiles["east"] = testBackend().cloud.profile; return nil }); err != nil {

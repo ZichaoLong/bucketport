@@ -73,14 +73,11 @@ func wheel() ([]byte, error) {
 func manPage() string {
 	var s strings.Builder
 	s.WriteString(".TH BUCKETPORT 1 \"\" \"Bucketport " + version + "\"\n.SH NAME\nbucketport \\- OBS file manager\n.SH SYNOPSIS\n.nf\n" + usage + ".fi\n.SH TRAINING\n")
-	for _, name := range []string{"all", "stream", "mount", "pending", "bundle", "training", "layout", "sampling", "python"} {
+	for _, name := range []string{"all", "cp", "mv", "sync", "stream", "mount", "pending", "bundle", "training", "layout", "sampling", "python"} {
 		fmt.Fprintf(&s, ".PP\n.B bucketport help %s\n", name)
 	}
 	s.WriteString(".SH COMMANDS\n")
 	for _, key := range slices.Sorted(maps.Keys(commands)) {
-		if key == "abort-put" {
-			continue
-		}
 		d := commands[key]
 		fmt.Fprintf(&s, ".TP\n.B %s\n%s\n", d.usage, d.description)
 		for _, f := range strings.Fields(d.flags) {

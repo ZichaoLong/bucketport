@@ -21,6 +21,8 @@ import (
 )
 
 type Request struct {
+	Mtime     string  `json:"mtime,omitempty"`
+	After     string  `json:"after,omitempty"`
 	MaxDepth  int     `json:"max_depth,omitempty"`
 	PackID    string  `json:"pack_id,omitempty"`
 	Seq       uint64  `json:"seq,omitempty"`
@@ -198,6 +200,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 	if e != nil {
 		return a, e
 	}
+	if r.Mtime != "" && canonicalTime(r.Mtime) != r.Mtime {
+		return a, fail("invalid modification time")
+	}
 	legacy := r.V != 0 && !r.ArchiveV3
 	if legacy && (r.Archive || protectedShard(r.Path) && r.Op != "ls" || protectedShard(r.To)) {
 		return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
@@ -215,6 +220,12 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 				return a, fail("invalid cursor")
 			}
 			marker = string(v)
+		}
+		if r.After != "" {
+			if r.Op != "ls" || marker != "" || !safeName(r.After) {
+				return a, fail("invalid list start")
+			}
+			marker = key + r.After
 		}
 		delimiter := "/"
 		if r.Op == "pack-list" {
@@ -275,6 +286,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 					return a, er
 				}
 				h["x-obs-meta-sha256"] = r.SHA
+				if r.Mtime != "" {
+					h["x-obs-meta-bucketport-mtime"] = r.Mtime
+				}
 				if r.Archive {
 					h["x-obs-meta-bucketport-format"] = "indexed-tar-v2"
 					if r.ArchiveV3 {
@@ -305,7 +319,7 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		if r.PackID != "" && (!validDigest(r.PackID, 16) || r.SHA != "" || r.Overwrite) {
 			return a, fail("invalid pack initiation")
 		}
-		a.ID, e = c.start(key, r.SHA, r.PackID, r.Overwrite)
+		a.ID, e = c.start(key, r.SHA, r.PackID, r.Overwrite, r.Mtime)
 	case "parts", "finish", "pack-finish", "abort":
 		if !validID(r.ID) {
 			return a, fail("invalid upload ID")

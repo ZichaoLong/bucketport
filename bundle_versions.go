@@ -82,6 +82,7 @@ func latestPublication(c *Client, root string) (dsManifest, error) {
 }
 
 type buildJournal struct {
+	Intent   string
 	Append   bool
 	fresh    bool
 	Pending  locator
@@ -119,6 +120,15 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		}
 		return nil
 	}
+	layoutHash := ""
+	if o.v["layout"] != "" && !o.b["abort"] {
+		raw, e := os.ReadFile(o.v["layout"])
+		if e != nil {
+			return j, finish, e
+		}
+		layoutHash = dsHash(raw)
+	}
+	intent := digestID("v4", o.v["build-kind"], layoutHash, o.v["order"], fmt.Sprint(o.b["overwrite"], o.b["append"], o.b["samples"], o.b["remove-source"]))
 	err = readJSON(journal, &j)
 	if errors.Is(err, os.ErrNotExist) {
 		if o.b["abort"] {
@@ -127,18 +137,21 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		m, e := latestPublication(c, root)
 		if e == nil {
 			if !o.b["overwrite"] && !o.b["append"] {
-				return j, finish, fault("exists", "bundle 已存在。添加新文件用 --append，完整替换用 --overwrite，或另选路径")
+				return j, finish, fault("exists", "bundle 已存在。添加新文件用 bundle append，完整替换用 bundle replace，或另选路径")
 			}
 			j.Revision = m.Revision + 1
 		} else if !isCode(e, "not_found") {
 			return j, finish, e
 		} else {
-			if o.b["append"] {
-				return j, finish, fail("--append 需要已有 bundle，首批请直接 bundle create")
+			if o.b["append"] || o.b["overwrite"] {
+				return j, finish, fail("追加或替换需要已有 bundle，首批请直接 bundle create")
 			}
 			pg, err := c.list(root, "", 3, true)
 			if err != nil {
 				return j, finish, err
+			}
+			if pg.MarkerObject || pg.Next != "" {
+				return j, finish, fail("目标目录已存在")
 			}
 			for _, i := range pg.Entries {
 				if i.Key != datasetObjects || !i.Dir {
@@ -152,12 +165,13 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 			}
 		}
 		j.Pending = locator{Source: source, Target: root, Tag: o.v["shard-mib"]}
+		j.Intent = intent
 		j.Append = o.b["append"]
 		j.fresh = true
 		j.ID = hexID()
 		err = writeJSON(journal, j)
 	}
-	if err == nil && !o.b["abort"] && j.Append != o.b["append"] {
+	if err == nil && !o.b["abort"] && (j.Append != o.b["append"] || j.Intent != intent) {
 		return j, finish, fail("已有不同模式的构建断点，请先查看 pending")
 	}
 	if err == nil && (!validDigest(j.ID, 16) || j.Revision < 0 || j.Revision >= lastRevision) {
@@ -301,5 +315,5 @@ func (c *Client) completeBuild(root, src string, m dsManifest, o options, finish
 	return datasetReport(root, m), finish(true)
 }
 func bundleReadOnly(root string) error {
-	return fault("read_only", "obs:"+root+" 是 bundle，内部文件只读。请在外部创建副本，或使用 bundle create 发布新版本。")
+	return fault("read_only", "obs:"+root+" 是 bundle，内部文件只读。请在外部创建副本，或使用 bundle append、bundle replace 发布新版本。")
 }

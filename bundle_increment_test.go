@@ -19,7 +19,7 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		words  []string
 	}{
 		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "管理文件"}},
-		{"groups", func(b *bytes.Buffer) error { return printCommandGroups(b, true) }, []string{"pwd ls", "put get", "cp mv", "bundle prefetch", "status"}},
+		{"groups", func(b *bytes.Buffer) error { return printCommandGroups(b, true) }, []string{"pwd ls", "cp mv", "mkdir rmdir", "bundle prefetch", "status"}},
 	} {
 		var out bytes.Buffer
 		if e := test.render(&out); e != nil {
@@ -53,7 +53,7 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 	if len(completions(c, []string{"tar", "obs:path"}, "--std")) > 0 {
 		t.Fatal("stdout in shell")
 	}
-	if len(completions(c, []string{"bundle", "create", "--append"}, "--over")) > 0 {
+	if len(completions(c, []string{"bundle", "append"}, "--over")) > 0 {
 		t.Fatal("incompatible overwrite suggested")
 	}
 }

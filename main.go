@@ -10,7 +10,6 @@ import (
 	"golang.org/x/text/transform"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -24,9 +23,9 @@ const usage = `Bucketport ` + version + `   ·   OBS 文件管理
 
   bucketport [--host SSH_ALIAS | --profile ALIAS] shell
   bucketport ls obs:.                       查看个人目录
-  bucketport put local:./file obs:file      上传文件
-  bucketport get obs:file local:./copy      下载文件
-  bucketport help put                       查看示例
+  bucketport cp  local:./file obs:file      上传文件
+  bucketport cp  obs:file local:./copy      下载文件
+  bucketport help cp                        查看示例
 
   local: 客户端路径   obs: 当前 OBS 空间   上传下载目录加 -r
   help all      完整命令        help stream   直接上传程序输出
@@ -49,7 +48,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " append stdout exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " size-only ignore-existing delete stdout exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -433,13 +432,6 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	}
 	op, a := args[0], args[1:]
 
-	if o.b["remove-source"] && op != "put" {
-		return nil, fail("--remove-source applies to put and bundle create")
-	}
-	if o.b["recursive"] && op != "get" && op != "put" && op != "cp" && op != "mv" && op != "rm" {
-		return nil, fail("command does not support --recursive")
-	}
-	ow := o.b["overwrite"]
 	switch op {
 	case "du":
 		return c.du(a, o)
@@ -519,54 +511,7 @@ func (c *Client) execute(args []string, o options) (any, error) {
 		case "rm":
 			return c.remove(p, o.b["recursive"])
 		}
-	case "get", "put", "abort-put", "cp", "mv":
-		if e := need(a, 2, op+" SOURCE DESTINATION"); e != nil {
-			return nil, e
-		}
-		if op == "cp" || op == "mv" {
-			return c.copyCommand(op, a[0], a[1], ow, o.b["recursive"])
-		}
-		local, remote := a[0], a[1]
-		if op == "get" {
-			local, remote = a[1], a[0]
-		}
-		p, e := c.path(remote)
-		if e != nil {
-			return nil, e
-		}
-		if op == "put" || op == "abort-put" {
-			if _, e = c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
-				return nil, e
-			}
-		}
-		switch op {
-		case "get":
-			if o.b["recursive"] {
-				return c.getTree(p, local, ow)
-			}
-			if st, er := os.Stat(local); er == nil && st.IsDir() {
-				local = filepath.Join(local, path.Base(p))
-			}
-			return c.get(p, local, ow)
-		case "put":
-			if strings.HasSuffix(remote, "/") {
-				name := filepath.Base(filepath.Clean(local))
-				if !safeName(name) && !(name == "." && o.b["recursive"]) {
-					return nil, fail("unsupported OBS basename %q; supply an explicit destination", name)
-				}
-				p = path.Join(p, name)
-			}
-			if e = c.ordinaryObject(p); e != nil {
-				return nil, e
-			}
-			if o.b["recursive"] {
-				return c.putTree(local, p, ow, o.b["remove-source"])
-			}
-			return c.put(local, p, ow, o.b["remove-source"])
-		case "abort-put":
-			return nil, c.abortPut(local, p)
 
-		}
 	}
 	return nil, fail("unknown command %q", op)
 }

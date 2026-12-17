@@ -26,7 +26,7 @@ def main():
                    BUCKETPORT_TEST_METER=str(meter), XDG_STATE_HOME=str(work / "state"))
         def run(*cmd, drop="", succeeds=True):
             # Force a deterministic prefix before injected faults. Parallel dispatch is covered separately.
-            flags = ["--jobs", "1"] if cmd[0] in ("get", "put") else []
+            flags = ["--jobs", "1"] if cmd[0] == "cp" else []
             result = subprocess.run([binary, "--host", args.host, *cmd, *flags, "--json"],
                                     env=dict(env, BUCKETPORT_TEST_DROP=drop),
                                     text=True, capture_output=True)
@@ -38,20 +38,20 @@ def main():
         sha = hashlib.file_digest(payload.open("rb"), "sha256").hexdigest()
         key, moved = target + "/file.bin", target + "/moved.bin"
         try:
-            first = run("put", payload, key, drop="part:2", succeeds=False)
-            resumed = run("put", payload, key)
+            first = run("cp", "local:"+str(payload), "obs:"+key, drop="part:2", succeeds=False)
+            resumed = run("cp", "local:"+str(payload), "obs:"+key)
             assert ["part", 1] in first["requests"] and ["part", 1] not in resumed["requests"]
-            partial = run("get", key, work / "dest", drop="get:2", succeeds=False)
+            partial = run("cp", "obs:"+key, "local:"+str(work/"dest"), drop="get:2", succeeds=False)
             # Simulate losing a tmpfs state directory after the first 8 MiB.
             for journal in (work / "state" / "bucketport" / "downloads").glob("*.json"):
                 journal.unlink()
-            rest = run("get", key, work / "dest")
+            rest = run("cp", "obs:"+key, "local:"+str(work/"dest"))
             assert sum(op == "get" for op, _ in rest["requests"]) == 3
             assert hashlib.file_digest((work / "dest").open("rb"), "sha256").hexdigest() == sha
             shared = work / "shared"
             def concurrent_get(n):
                 e = dict(env, XDG_STATE_HOME=str(work / f"state-{n}"), XDG_DATA_HOME=str(work / f"data-{n}"))
-                r = subprocess.run([binary, "--host", args.host, "get", key, shared, "--json"],
+                r = subprocess.run([binary, "--host", args.host, "cp", "obs:"+key, "local:"+str(shared), "--json"],
                                    env=e, capture_output=True, timeout=100)
                 return "ok" if r.returncode == 0 else json.loads(r.stderr)["error"]["code"]
             with ThreadPoolExecutor(2) as pool:
@@ -70,7 +70,7 @@ def main():
                               "sha256_match": True}))
         finally:
             for row in json.loads(subprocess.check_output([binary, "--host", args.host, "pending", "--json"], env=env)):
-                if row["kind"] == "put" and row["target"].endswith("/" + key):
+                if row["kind"] == "upload" and row["target"].endswith("/" + key):
                     subprocess.run([binary, "--host", args.host, "pending", "discard", row["id"]], env=env, check=True)
             run("rm", "-r", target)
 

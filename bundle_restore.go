@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,7 +66,7 @@ func (p downloadPlan) fits() error {
 	return nil
 }
 
-func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
+func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syncPlan) (any, error) {
 	if f.Dir != o.b["recursive"] {
 		return nil, fail("下载目录请加 -r，单文件无需 -r")
 	}
@@ -102,6 +101,11 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 			}
 			names = append(names, n)
 		}
+		if planOp.dry && !v.Dir && !planOp.overwrite {
+			if _, e := os.Lstat(filepath.Join(plan.Destination, filepath.FromSlash(name))); e == nil {
+				return fault("exists", "已有文件，覆盖请加 --overwrite")
+			}
+		}
 		return plan.add(name, v.Bytes, v.Dir)
 	})
 	if e != nil {
@@ -117,6 +121,9 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 		return nil, e
 	}
 	root = plan.Destination
+	if f.Dir && planOp.journal != nil {
+		planOp.journal.started = true
+	}
 	if e = os.MkdirAll(root, 0700); e != nil {
 		return nil, e
 	}
@@ -141,11 +148,41 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 			return err
 		}
 		defer dir.Close()
-		ok, err := restoreExisting(dir, path.Base(name), member, o.b["overwrite"])
-		if err != nil || ok {
+		ow := false
+		if st, err := dir.Lstat(path.Base(name)); err == nil {
+			if !st.Mode().IsRegular() {
+				return fail("目标类型冲突")
+			}
+			if planOp.journal != nil && planOp.journal.resuming {
+				match, e := localMatchesAt(dir, path.Base(name), Info{Size: v.Bytes, SHA: v.Hash})
+				if e != nil || match {
+					return e
+				}
+			}
+			ow = planOp.overwrite
+			if !ow {
+				allow, e := planOp.conflict(name)
+				if e != nil {
+					return e
+				}
+				if !allow {
+					planOp.mu.Lock()
+					planOp.result.Ignored++
+					planOp.result.Skipped++
+					planOp.mu.Unlock()
+					return nil
+				}
+				ow = true
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return publishMember(dir, path.Base(name), member, &dsMemberReader{d: d, f: v}, o.b["overwrite"], d.client.checkpointBase())
+		planOp.gate.RLock()
+		defer planOp.gate.RUnlock()
+		if planOp.policy == "stop" {
+			return fail("操作已停止")
+		}
+		return publishMember(dir, path.Base(name), member, &dsMemberReader{d: d, f: v}, ow, d.client.checkpointBase())
 	}
 	if f.Dir && rel == "" {
 		e = d.inShardOrder(visit, write)
@@ -155,7 +192,32 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if planOp.result.Ignored > 0 {
+		planOp.result.Scanned = plan.Files
+		planOp.result.Verified = plan.Files - planOp.result.Ignored
+		return planOp.result, nil
+	}
 	if o.b["move-out"] {
+		if e = visit(func(name string, v dsFile) error {
+			if v.Dir {
+				return nil
+			}
+			dir, err := openUnderMode(root, path.Dir(name), false)
+			if err != nil {
+				return err
+			}
+			defer dir.Close()
+			ok, err := localMatchesAt(dir, path.Base(name), Info{Size: v.Bytes, SHA: v.Hash})
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fail("本地文件发生变化，保留 bundle")
+			}
+			return nil
+		}); e != nil {
+			return nil, e
+		}
 		// Never remove a different generation, or silently discard retained versions.
 		m, err := latestPublication(d.client, d.root)
 		if err != nil {
@@ -172,110 +234,4 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 		return receipt{Path: local, Size: f.Bytes, SHA: f.Hash, Route: "bundle-to-client"}, nil
 	}
 	return map[string]any{"local": root, "files": plan.Files, "bytes": plan.Bytes}, nil
-}
-
-func (c *Client) downloadOrdinary(p, local string, o options, known Info) (any, error) {
-	recursive := o.b["recursive"]
-	move := o.b["move-out"]
-	if move && (p == c.h.Home || p == "/public" || p == "/home" || p == "/") {
-		return nil, fail("不能移动空间根目录")
-	}
-	root := local
-	if !recursive {
-		if st, e := os.Stat(local); e == nil && st.IsDir() {
-			local = filepath.Join(local, path.Base(p))
-		}
-		root = filepath.Dir(local)
-	}
-	plan, e := newDownloadPlan(root)
-	if e != nil {
-		return nil, e
-	}
-	type item struct {
-		k, name string
-		i       Info
-	}
-	var files []item
-	var downloads treePlan
-	var one Info
-	add := func(k string, i Info) error {
-		if hiddenDatasetPath(k) {
-			return fail("目录中含 bundle，请单独对该 bundle 使用 get -r 或 cp -r")
-		}
-		name := datasetRelative(p, k)
-		if !recursive {
-			name = filepath.Base(local)
-			one = i
-		}
-		if move {
-			var err error
-			i, err = c.stat(k)
-			if err != nil {
-				return err
-			}
-			if strings.HasSuffix(k, "/") {
-				i.Dir = true
-			}
-			files = append(files, item{k, name, i})
-		}
-		if recursive && !o.b["dry-run"] {
-			if e := downloads.add(p, k, i); e != nil {
-				return e
-			}
-		}
-		return plan.add(name, i.Size, i.Dir)
-	}
-	if recursive {
-		e = c.walkEntries(p, add)
-	} else {
-		e = add(p, known)
-	}
-	if e != nil {
-		return nil, e
-	}
-	if o.b["dry-run"] {
-		return plan, nil
-	}
-	if e = plan.fits(); e != nil {
-		return nil, e
-	}
-	var v any
-	if recursive {
-		v, e = c.downloadTree(downloads, local, o.b["overwrite"])
-	} else {
-		v, e = c.getKnown(p, local, one, o.b["overwrite"])
-	}
-	if !move {
-		return v, e
-	}
-	if e != nil {
-		return nil, e
-	}
-	for _, f := range files {
-		if !f.i.Dir {
-			dir, err := openUnderMode(plan.Destination, path.Dir(f.name), false)
-			if err != nil {
-				return nil, err
-			}
-			expected := f.i
-			if expected.SHA == "" && !validDigest(expected.ETag, 16) {
-				check, err := c.objectChecksum(f.k, options{v: map[string]string{"etag": f.i.ETag}})
-				if err != nil {
-					dir.Close()
-					return nil, err
-				}
-				expected.SHA = check.SHA
-			}
-			ok, err := localMatchesAt(dir, path.Base(f.name), expected)
-			dir.Close()
-			if err != nil || !ok {
-				return nil, fmt.Errorf("目标未通过校验，保留 obs:%s", f.k)
-			}
-		}
-		if _, e = c.s.Call(Request{Op: "delete", Path: f.k, Expected: &f.i}); e != nil {
-			return nil, e
-		}
-	}
-	clear(c.pages)
-	return map[string]any{"moved": len(files), "local": local}, nil
 }

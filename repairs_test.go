@@ -89,14 +89,13 @@ func TestUTF8BeforeRemovalAndSerialization(t *testing.T) {
 				} // some volumes require UTF-8
 				t.Fatal(err)
 			}
-			opts, _, _ := parse(nil)
-			if _, err := c.execute([]string{"put", filepath.Join(root, name), "dest/"}, opts); err == nil || !strings.Contains(err.Error(), "basename") {
+			if _, err := v4run(c, "cp", "local:"+filepath.Join(root, name), "obs:dest/"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 				t.Fatal(err)
 			}
 		}
 	}
 	if entries, _ := os.ReadDir(root); len(entries) > 1 {
-		if _, err := c.putTree(root, "/home/alice/tree", true, true); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		if err := (syncEnd{nil, root}).batches("", func([]Info) error { return nil }); err == nil {
 			t.Fatal(err)
 		}
 		if b, err := os.ReadFile(good); err != nil || string(b) != "safe" {

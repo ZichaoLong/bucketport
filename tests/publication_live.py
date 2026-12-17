@@ -36,8 +36,8 @@ def main():
                 src.mkdir(exist_ok=True)
                 (src / "data").write_text(src.name)
             def publish(src):
-                flags = ["--overwrite"] if overwrite else []
-                return run("bundle", "create", "local:"+str(src), "obs:"+key, *flags, "--remove-source", expect=None,
+                flags = [] if overwrite else ["--remove-source"]
+                return run("bundle", "replace" if overwrite else "create", "local:"+str(src), "obs:"+key, *flags, expect=None,
                            BUCKETPORT_TEST_PUBLISH_GATE=str(gate))
             with ThreadPoolExecutor(2) as pool:
                 results = list(pool.map(publish, sources))
@@ -45,14 +45,14 @@ def main():
             winner = next(i for i, r in enumerate(results) if r[0] == 0)
             loser = 1 - winner
             assert results[loser][1]["error"]["code"] == "conflict", results
-            assert not (sources[winner]/"data").exists()
+            assert (sources[winner]/"data").exists() == overwrite
             assert (sources[loser] / "data").read_text() == sources[loser].name
-            flags = ["--overwrite"] if overwrite else []
-            assert run("bundle", "create", "local:"+str(sources[loser]), "obs:"+key, *flags, "--remove-source", expect=1)[1]["error"]["code"] == "conflict"
+            flags = [] if overwrite else ["--remove-source"]
+            assert run("bundle", "replace" if overwrite else "create", "local:"+str(sources[loser]), "obs:"+key, *flags, expect=1)[1]["error"]["code"] in ("exists", "conflict")
             run("bundle", "abort", "local:"+str(sources[loser]), "obs:"+key)
             assert (sources[loser] / "data").read_text() == sources[loser].name
             dest = work / (name + "-out")
-            run("get", "-r", key, dest)
+            run("cp", "-r", "obs:"+key, "local:"+str(dest))
             assert (dest / "data").read_text() == sources[winner].name
             return results[winner][1]["generation"]
 
@@ -67,25 +67,26 @@ def main():
             src = work / "retry"
             src.mkdir(exist_ok=True)
             (src / "payload").write_text("recover me")
-            run("bundle", "create", "local:"+str(src), "obs:"+key, "--overwrite", "--remove-source", expect=1,
+            run("bundle", "replace", "local:"+str(src), "obs:"+key, expect=1,
                 BUCKETPORT_TEST_PUBLICATION_FAILURE="after-put")
             gen = run("bundle","info",key)[1]["generation"]
             assert gen != second and (src / "payload").exists()
-            result = run("bundle", "create", "local:"+str(src), "obs:"+key, "--overwrite", "--remove-source")[1]
-            assert result["generation"] == gen and not any(src.iterdir())
+            result = run("bundle", "replace", "local:"+str(src), "obs:"+key)[1]
+            assert result["generation"] == gen and (src / "payload").exists()
             for existing in (False, True):
+                src = work / ("cancel-existing" if existing else "cancel-new")
                 dst = key if existing else root + "/cancel"
                 src.mkdir(exist_ok=True)
                 (src / "data").write_text("retain")
-                run("bundle", "create", "local:"+str(src), "obs:"+dst, "--overwrite", expect=1, BUCKETPORT_TEST_PUBLICATION_FAILURE="before-put")
+                run("bundle", "replace" if existing else "create", "local:"+str(src), "obs:"+dst, expect=1, BUCKETPORT_TEST_PUBLICATION_FAILURE="before-put")
                 run("bundle", "abort", "local:"+str(src), "obs:"+dst)
                 assert (src / "data").read_text() == "retain"
                 if existing:
                     assert run("bundle","info",key)[1]["generation"] == gen
                 else:
                     run("bundle","info",dst,expect=1)
-                run("bundle", "create", "local:"+str(src), "obs:"+dst, "--overwrite", "--remove-source")
-                assert not any(src.iterdir())
+                run("bundle", "replace" if existing else "create", "local:"+str(src), "obs:"+dst)
+                assert (src / "data").exists()
             # Compete for a single immutable append descriptor. A losing writer
             # must not accidentally retire or modify the winner's parent shards.
             gate = work / "append-gate"
@@ -95,7 +96,7 @@ def main():
                 batch.mkdir()
                 (batch / batch.name).write_text(batch.name)
             def add(batch):
-                return run("bundle", "create", "local:"+str(batch), "obs:"+key, "--append", expect=None,
+                return run("bundle", "append", "local:"+str(batch), "obs:"+key, expect=None,
                            BUCKETPORT_TEST_PUBLISH_GATE=str(gate))
             with ThreadPoolExecutor(2) as pool:
                 results = list(pool.map(add, batches))
@@ -103,10 +104,10 @@ def main():
             loser = next(batch for batch, state in zip(batches, results) if state[0])
             assert run("bundle","verify",key,"--checksum-data")[1]["verified_files"] == 2
             run("bundle", "abort", "local:"+str(loser), "obs:"+key)
-            run("bundle","create","local:"+str(loser),"obs:"+key,"--append",expect=1,
+            run("bundle","append","local:"+str(loser),"obs:"+key,expect=1,
                 BUCKETPORT_TEST_PUBLICATION_FAILURE="after-put")
             gen = run("bundle","info",key)[1]["generation"]
-            assert run("bundle","create","local:"+str(loser),"obs:"+key,"--append")[1]["generation"] == gen
+            assert run("bundle","append","local:"+str(loser),"obs:"+key)[1]["generation"] == gen
             assert run("bundle","verify",key,"--checksum-data")[1]["verified_files"] == 3
             print(json.dumps({"append_race": True, "first_race": True, "overwrite_race": True, "loser_retained": True,
                               "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))

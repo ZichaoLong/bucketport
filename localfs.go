@@ -127,36 +127,45 @@ func localComponent(s string) bool {
 	return e == nil
 }
 
-// APFS and Windows commonly present case-insensitive names. Reject ambiguous trees
-// before publishing the first file, including with --overwrite.
-func checkLocalTree(paths []string) error {
-	type entry struct {
-		spelling string
-		dir      bool
+// Keep the spelling of a case-folded component across directory pages.
+type localTreeEntry struct {
+	spelling string
+	dir      bool
+}
+type localTreeIndex map[string]localTreeEntry
+
+func (idx *localTreeIndex) check(p string) error {
+	if p == "" {
+		return nil
 	}
-	seen := map[string]entry{}
-	fold := cases.Fold()
+	if *idx == nil {
+		*idx = make(localTreeIndex)
+	}
+	var full string
+	parts := strings.Split(strings.TrimSuffix(p, "/"), "/")
+	for i, s := range parts {
+		if !localComponent(s) {
+			return fail("unsupported local path component %q", s)
+		}
+		full += s
+		key := full
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			key = cases.Fold().String(norm.NFD.String(full))
+		}
+		current := localTreeEntry{full, i < len(parts)-1 || strings.HasSuffix(p, "/")}
+		if prev, ok := (*idx)[key]; ok && prev != current {
+			return fail("remote names conflict on the destination filesystem: %q, %q", prev.spelling, full)
+		}
+		(*idx)[key] = current
+		full += "/"
+	}
+	return nil
+}
+func checkLocalTree(paths []string) error {
+	var idx localTreeIndex
 	for _, p := range paths {
-		if p == "" {
-			continue
-		} // a marker for the root itself
-		var full string
-		parts := strings.Split(strings.TrimSuffix(p, "/"), "/")
-		for i, s := range parts {
-			if !localComponent(s) {
-				return fail("unsupported local path component %q", s)
-			}
-			full += s
-			key := full
-			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-				key = fold.String(norm.NFD.String(full))
-			}
-			current := entry{full, i < len(parts)-1 || strings.HasSuffix(p, "/")}
-			if prev, ok := seen[key]; ok && prev != current {
-				return fail("remote names conflict on the destination filesystem: %q, %q", prev.spelling, full)
-			}
-			seen[key] = current
-			full += "/"
+		if e := idx.check(p); e != nil {
+			return e
 		}
 	}
 	return nil

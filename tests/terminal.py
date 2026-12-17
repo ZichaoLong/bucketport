@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as work:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"obs:/home/alice> ")
-                for hint in ("local", "obs", "[bundle]", "put 本地路径", "get OBS路径", "fetch 链接"):
+                for hint in ("local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
                     assert hint.encode() in welcome, hint
                 os.write(master, b"fet\t--url-stdin obs:file\r")
                 until(master, "不回显".encode())
@@ -55,9 +55,9 @@ with tempfile.TemporaryDirectory() as work:
                 assert b"exports/images.tar" in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help link\r")
                 assert b"link /public/datasets/sample.tar" in until(master, b"obs:/home/alice> ")
-                os.write(master, b"help put\r")
+                os.write(master, b"help cp\r")
                 detail = until(master, b"obs:/home/alice> ")
-                assert b"  put -r ./runs runs" in detail and b"bucketport put" not in detail
+                assert b"  cp local:./notes.txt obs:notes.txt" in detail and b"bucketport cp" not in detail
                 os.write(master, b"pw\t\r")
                 until(master, b"/home/alice\r\n")
                 os.write(master, b"cd /ho\t\r")
@@ -101,7 +101,7 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 for line in sys.stdin:
     req = json.loads(line)
     if req["op"] == "hello":
-        answer = {"hello": {"protocol": 2, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
+        answer = {"hello": {"protocol": 3, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
     elif req["op"] == "du":
         if req.get("path", "").endswith("/disconnect"):
             sys.exit(0)

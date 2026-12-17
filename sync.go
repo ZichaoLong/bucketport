@@ -1,74 +1,245 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/term"
 )
 
-// A sync is one directed traversal. Never infer deletes from missing names.
-// Keep one level of names, not an inventory of every object in both trees.
+// An endpoint holds a resolved name. Never pass local names through path.Clean
+// or let a control channel interpret a client-supplied local path.
 type syncEnd struct {
-	c    *Client // nil for a local tree
+	c    *Client
 	root string
 }
-type syncEntry struct {
-	Info
-	invalid bool
+
+func (s syncEnd) name(rel string) string {
+	if rel == "" {
+		return s.root
+	}
+	if s.c == nil {
+		return filepath.Join(s.root, filepath.FromSlash(rel))
+	}
+	return path.Join(s.root, rel)
 }
+func (s syncEnd) realm() string {
+	if s.c == nil {
+		return "local"
+	}
+	return s.c.h.Realm
+}
+func (s syncEnd) label() string {
+	if s.c == nil {
+		return "local:" + s.root
+	}
+	return "obs:" + s.root
+}
+func (s syncEnd) spaceRoot() bool {
+	if s.c == nil {
+		return filepath.Dir(s.root) == s.root
+	}
+	return s.root == s.c.h.Home || s.root == "/public" || s.root == "/" || s.root == "/home"
+}
+func (s syncEnd) parent(rel string, create bool) (*os.Root, string, error) {
+	root, sub, leaf := s.root, path.Dir(rel), path.Base(rel)
+	if rel == "" {
+		root, sub, leaf = filepath.Dir(s.root), ".", filepath.Base(s.root)
+	}
+	if !localComponent(leaf) {
+		return nil, "", fail("无效本地文件名 %q", leaf)
+	}
+	d, e := openUnderMode(root, sub, create)
+	return d, leaf, e
+}
+func (c *Client) syncEndpoint(arg string) (syncEnd, func(), error) {
+	none := func() {}
+	kind, name := location(arg)
+	if name == "" || kind == "obs" && strings.HasPrefix(name, "//") {
+		return syncEnd{}, none, fail("请指定路径")
+	}
+	if kind == "local" {
+		base, e := filepath.Abs(c.localPath(name))
+		if e != nil {
+			return syncEnd{}, none, e
+		}
+		dir, _, e := resolveLocalRoot(filepath.Dir(base))
+		if e != nil {
+			return syncEnd{}, none, e
+		}
+		if filepath.Dir(base) != base {
+			base = filepath.Join(dir, filepath.Base(base))
+		}
+		return syncEnd{nil, base}, none, nil
+	}
+	remote, done := c, none
+	var e error
+	if kind == "obs" {
+		name, e = c.path(name)
+	} else {
+		remote, name, done, e = c.endpoint(name)
+	}
+	if e != nil {
+		return syncEnd{}, none, e
+	}
+	if name == "/" || name == "/home" || hiddenDatasetPath(name) || protectedShard(name) || within(name, path.Join(remote.h.Home, packSpace)) {
+		done()
+		return syncEnd{}, none, fail("请选择普通文件或目录，bundle 内部路径受保护")
+	}
+	return syncEnd{remote, name}, done, nil
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+func canonicalTime(v string) string {
+	t, e := time.Parse(time.RFC3339Nano, v)
+	if e != nil {
+		return ""
+	}
+	return stamp(t)
+}
+func (i Info) fileTime() string {
+	if v := canonicalTime(i.Mtime); v != "" {
+		return v
+	}
+	return canonicalTime(i.Modified)
+}
+func applyStamp(dir *os.Root, leaf string, i Info) error {
+	v := i.fileTime()
+	if v == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return err
+	}
+	return dir.Chtimes(leaf, time.Now(), t)
+}
+func localInfo(st os.FileInfo) Info {
+	return Info{Key: st.Name(), Size: st.Size(), Dir: st.IsDir(), Mtime: stamp(st.ModTime())}
+}
+func (s syncEnd) item(rel string) (Info, bool, error) {
+	name := s.name(rel)
+	if s.c == nil {
+		var st os.FileInfo
+		var e error
+		if rel == "" {
+			st, e = os.Lstat(name)
+		} else {
+			var d *os.Root
+			var leaf string
+			d, leaf, e = s.parent(rel, false)
+			if e == nil {
+				st, e = d.Lstat(leaf)
+				d.Close()
+			}
+		}
+		if errors.Is(e, os.ErrNotExist) {
+			return Info{}, false, nil
+		}
+		if e != nil {
+			return Info{}, false, e
+		}
+		if !st.IsDir() && !st.Mode().IsRegular() {
+			return Info{}, false, fault("conflict", "拒绝符号链接或特殊文件 "+name)
+		}
+		return localInfo(st), true, nil
+	}
+	if rel == "" && s.spaceRoot() {
+		return Info{Dir: true}, true, nil
+	}
+	i, e := s.c.stat(name)
+	if e == nil {
+		if i.Archive {
+			return i, false, fail("受保护的旧归档 %q", name)
+		}
+		return i, true, nil
+	}
+	if !isCode(e, "not_found") {
+		return i, false, e
+	}
+	pg, e := s.c.readPage(name, "", 1)
+	if e != nil {
+		return i, false, e
+	}
+	return Info{Dir: true}, pg.MarkerObject || len(pg.Entries) > 0 || pg.Next != "", nil
+}
+
 type syncResult struct {
-	Dry         bool     `json:"dry_run"`
-	Scanned     int64    `json:"scanned"`
-	Created     int64    `json:"created"`
-	Updated     int64    `json:"updated"`
-	Skipped     int64    `json:"skipped"`
-	Conflicts   int64    `json:"conflicts"`
-	Failed      int64    `json:"failed"`
-	Bytes       int64    `json:"bytes"`
-	Directories int64    `json:"directories_created"`
-	Readback    int64    `json:"verification_bytes"`
-	Seconds     float64  `json:"seconds"`
-	Preview     []string `json:"preview,omitempty"`
-	Issues      []string `json:"issues,omitempty"`
+	Operation    string   `json:"operation"`
+	Destination  string   `json:"destination"`
+	Dry          bool     `json:"dry_run"`
+	Scanned      int64    `json:"scanned"`
+	Created      int64    `json:"created"`
+	Updated      int64    `json:"updated"`
+	Directories  int64    `json:"directories_created"`
+	Skipped      int64    `json:"skipped"`
+	Unchanged    int64    `json:"unchanged"`
+	Ignored      int64    `json:"ignored"`
+	Resumed      int64    `json:"resumed"`
+	Verified     int64    `json:"verified"`
+	Deleted      int64    `json:"deleted"`
+	DeletedBytes int64    `json:"deleted_bytes"`
+	DeletedDirs  int64    `json:"deleted_directories"`
+	Bytes        int64    `json:"bytes"`
+	Readback     int64    `json:"verification_bytes"`
+	Conflicts    int64    `json:"conflicts"`
+	Failed       int64    `json:"failed"`
+	Seconds      float64  `json:"seconds"`
+	Preview      []string `json:"preview,omitempty"`
+	Issues       []string `json:"issues,omitempty"`
 }
 
 func (r syncResult) print() {
-	title, amount := "同步结束", "复制内容"
+	title := r.Operation
 	if r.Dry {
-		title, amount = "同步预演", "预计复制"
+		title += " 预演"
 	}
-	fmt.Printf("%s　%.2fs\n扫描 %d 个文件　新增 %d　更新 %d　跳过 %d　冲突 %d　失败 %d\n%s %s　核验回读 %s　新目录 %d\n", title, r.Seconds, r.Scanned, r.Created, r.Updated, r.Skipped, r.Conflicts, r.Failed, amount, readableSize(r.Bytes), readableSize(r.Readback), r.Directories)
-	for _, x := range r.Preview {
-		fmt.Println("  " + x)
+	fmt.Printf("%s → %s  %.2fs\n扫描 %d   新增 %d   更新 %d   新目录 %d   传输 %s\n", title, r.Destination, r.Seconds, r.Scanned, r.Created, r.Updated, r.Directories, readableSize(r.Bytes))
+	fmt.Printf("跳过 %d（快速匹配 %d，忽略已有 %d，恢复 %d）   核验 %d   冲突 %d   失败 %d\n", r.Skipped, r.Unchanged, r.Ignored, r.Resumed, r.Verified, r.Conflicts, r.Failed)
+	if r.Deleted+r.DeletedDirs > 0 {
+		fmt.Printf("删除 %d 个文件、%d 个目录，共 %s\n", r.Deleted, r.DeletedDirs, readableSize(r.DeletedBytes))
 	}
-	if r.Dry && r.Created+r.Updated > int64(len(r.Preview)) {
-		fmt.Println("  只显示部分计划变更。")
+	for _, v := range r.Preview {
+		fmt.Println("  ", v)
 	}
-	for _, x := range r.Issues {
-		fmt.Println("  " + x)
+	for _, v := range r.Issues {
+		fmt.Println("  ", v)
 	}
-	if int64(len(r.Issues)) < r.Failed+r.Conflicts {
-		fmt.Println("  只显示部分问题。请修复后重试。")
+	if r.Ignored+r.Unchanged > 0 {
+		fmt.Println("跳过项没有核验内容，清理本地数据前请单独确认。")
 	}
 }
 
 type syncPlan struct {
-	from, to       syncEnd
-	dry, overwrite bool
-	mu             sync.Mutex
-	result         syncResult
+	from, to                                 syncEnd
+	owner                                    *Client
+	op                                       string
+	dry, overwrite, sizeOnly, ignore, mirror bool
+	mu                                       sync.Mutex
+	result                                   syncResult
+	gate                                     sync.RWMutex
+	policy                                   string
+	interactive                              bool
+	journal                                  *transferJournal
+	record                                   *batchLog
+	bundleID                                 string
+	inventory                                treeFingerprint
+	roots                                    [2]os.FileInfo
 }
 
+func (p *syncPlan) sample(action, rel string) {
+	if p.dry && len(p.result.Preview) < 20 {
+		p.result.Preview = append(p.result.Preview, fmt.Sprintf("%s %q", action, rel))
+	}
+}
 func (p *syncPlan) problem(rel string, e error, conflict bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -81,66 +252,77 @@ func (p *syncPlan) problem(rel string, e error, conflict bool) {
 		p.result.Issues = append(p.result.Issues, fmt.Sprintf("%q · %v", rel, e))
 	}
 }
-func (c *Client) syncEndpoint(arg string) (syncEnd, func(), error) {
-	none := func() {}
-	kind, name := location(arg)
-	if name == "" || strings.HasPrefix(name, "//") && kind == "obs" {
-		return syncEnd{}, none, fail("请指定同步目录")
+func interactive(o options) bool {
+	return !o.b["json"] && !o.b["dry-run"] && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
+}
+func (c *Client) ask(msg string) (string, error) {
+	if p := c.progress; p != nil {
+		p.mu.Lock()
+		p.paused = true
+		fmt.Fprint(os.Stderr, "\r\x1b[2K")
+		p.mu.Unlock()
+		defer func() { p.mu.Lock(); p.paused = false; p.mu.Unlock() }()
 	}
-	if kind == "local" {
-		base, _, e := resolveLocalRoot(c.localPath(name))
-		return syncEnd{nil, base}, none, e
-	}
-	var remote *Client
-	var dir string
-	var closeFn func()
+	var answer string
 	var e error
-	if kind == "obs" {
-		remote = c
-		closeFn = none
-		dir, e = c.path(name)
+	if c.shellEditor != nil {
+		c.shellEditor.SetPrompt(msg)
+		answer, e = readTerminalLine(c.shellEditor)
 	} else {
-		alias, key, ok := strings.Cut(arg, ":")
-		if !ok || !validAlias(alias) || !strings.HasPrefix(key, "/") {
-			return syncEnd{}, none, fail("同步请写明两端，例如 sync local:./project obs:project")
-		}
-		remote, dir, closeFn, e = c.endpoint(arg)
+		fmt.Fprint(os.Stderr, msg)
+		answer, e = bufio.NewReader(os.Stdin).ReadString('\n')
 	}
 	if e != nil {
-		return syncEnd{}, none, e
+		return "", e
 	}
-	if dir == "/" || dir == "/home" || hiddenDatasetPath(dir) || protectedShard(dir) {
-		closeFn()
-		return syncEnd{}, none, fail("请选择普通目录")
-	}
-	return syncEnd{remote, dir}, closeFn, nil
+	return strings.TrimSpace(answer), nil
 }
-func (p *syncPlan) validate() error {
+func (p *syncPlan) conflict(name string) (bool, error) {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	for {
+		switch p.policy {
+		case "all":
+			return true, nil
+		case "skip":
+			return false, nil
+		case "stop":
+			return false, fail("操作已停止")
+		}
+		if !p.interactive {
+			return false, fault("exists", fmt.Sprintf("%q 已存在，覆盖请加 --overwrite", name))
+		}
+		a, e := p.owner.ask(fmt.Sprintf("%q 已存在。覆盖 [y]  全部覆盖 [a]  跳过 [n]  全部跳过 [s]  停止 [q] ", name))
+		if e != nil {
+			p.policy = "stop"
+			return false, e
+		}
+		switch a {
+		case "y":
+			return true, nil
+		case "n":
+			return false, nil
+		case "a":
+			p.policy = "all"
+		case "s":
+			p.policy = "skip"
+		case "q", "":
+			p.policy = "stop"
+		}
+	}
+}
+func (p *syncPlan) validate(directory bool) error {
 	a, b := p.from, p.to
 	if a.c == nil && b.c == nil {
-		return fail("sync 至少需要一个 OBS 目录")
+		return fail("至少需要一个 OBS 路径")
 	}
 	if b.c != nil {
-		if e := b.c.writable(b.root); e != nil {
-			return e
+		if err := b.c.writable(b.root); err != nil {
+			return err
 		}
-	}
-	if a.c != nil {
-		d, _, e := a.c.findDataset(a.root)
-		if e != nil {
-			return e
-		}
-		if d != nil {
-			return fail("请用 get -r 取回 bundle，或用 cp -r 复制整包")
-		}
-	}
-	for _, x := range []syncEnd{a, b} {
-		if x.c == nil || x.root == x.c.h.Home || x.root == "/public" {
-			continue
-		}
-		for k := x.root; k != "/" && k != "/public" && k != x.c.h.Home && k != "/home"; k = path.Dir(k) {
-			if _, e := x.c.stat(k); e == nil {
-				return fail("同步目录与普通文件冲突 %q", k)
+		for k := path.Dir(b.root); k != "/" && k != "/public" && k != b.c.h.Home && k != "/home"; k = path.Dir(k) {
+			if _, e := b.c.stat(k); e == nil {
+				return fail("上级路径已有文件 %q", k)
 			} else if !isCode(e, "not_found") {
 				return e
 			}
@@ -156,400 +338,75 @@ func (p *syncPlan) validate() error {
 			return e
 		}
 		if u.Region != v.Region {
-			return fail("跨区域同步需先下载再上传，或使用云迁移工具")
+			return fail("跨区域复制需先下载再上传，或使用云迁移工具")
 		}
 		if u.Bucket == v.Bucket && (strings.HasPrefix(u.Key, v.Key) || strings.HasPrefix(v.Key, u.Key)) {
-			return fail("同步目录重叠")
+			return fail("源与目标重叠")
 		}
+	}
+	if p.op == "mv" {
+		if a.spaceRoot() {
+			return fail("不能移动根目录")
+		}
+		if a.c != nil {
+			if _, e := a.c.s.Call(Request{Op: "allow-write", Path: a.root}); e != nil {
+				return e
+			}
+		}
+	}
+	if p.op == "mv" && directory && a.c == nil && !p.dry {
+		if err := guardDirectory(a.root, true); err != nil {
+			return err
+		}
+	}
+	if p.mirror && b.spaceRoot() {
+		return fail("--delete 不能用于空间根目录")
 	}
 	return nil
 }
-func (e syncEnd) list(rel string) (map[string]syncEntry, bool, error) {
-	out := make(map[string]syncEntry)
-	if e.c == nil {
-		d, err := openUnderMode(e.root, rel, false)
-		if errors.Is(err, os.ErrNotExist) {
-			return out, false, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		defer d.Close()
-		entries, err := fs.ReadDir(d.FS(), ".")
-		if err != nil {
-			return nil, false, err
-		}
-		for _, x := range entries {
-			st, err := d.Lstat(x.Name())
-			if err != nil {
-				return nil, false, err
-			}
-			out[x.Name()] = syncEntry{Info: Info{Key: x.Name(), Dir: st.IsDir(), Size: st.Size()}, invalid: !st.IsDir() && !st.Mode().IsRegular()}
-		}
-		return out, true, nil
+func slashName(raw string) string {
+	k, s := location(raw)
+	if k == "local" {
+		s = filepath.ToSlash(s)
 	}
-	k := path.Join(e.root, rel)
-	marker := ""
-	exists := k == e.c.h.Home || k == "/public"
-	for {
-		a, err := e.c.s.Call(Request{Op: "ls", Path: k, Marker: marker, Limit: 1000})
-		if err != nil {
-			return nil, false, err
-		}
-		if a.Page == nil {
-			return nil, false, fail("missing directory page")
-		}
-		exists = exists || a.Page.MarkerObject || len(a.Page.Entries) > 0
-		for _, v := range a.Page.Entries {
-			if !safeName(v.Key) {
-				return nil, false, fail("invalid OBS path %q", v.Key)
-			}
-			if v.Key == datasetMarker {
-				return nil, false, bundleReadOnly(k)
-			}
-			if _, ok := out[v.Key]; ok {
-				return nil, false, fail("同名文件和目录 %q", v.Key)
-			}
-			out[v.Key] = syncEntry{Info: v}
-		}
-		if a.Page.Next == "" {
-			return out, exists, nil
-		}
-		if a.Page.Next == marker {
-			return nil, false, fail("repeated page marker")
-		}
-		marker = a.Page.Next
-	}
+	return s
 }
-func (p *syncPlan) dir(src, dst *Client, rel string, missing bool) error {
-	a, ok, err := p.from.list(rel)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fault("not_found", "源目录不存在或已改变")
-	}
-	var b map[string]syncEntry
-	if !missing {
-		b, ok, err = p.to.list(rel)
-		if err != nil {
-			return err
-		}
-		missing = !ok
-	}
-	var files, dirs, names []string
-	for k, x := range a {
-		if !safeName(k) || hiddenDatasetPath(k) || protectedShard(k) || k == packSpace || strings.HasPrefix(k, ".bucketport-") && (strings.HasSuffix(k, ".lock") || strings.HasSuffix(k, ".part") || strings.HasSuffix(k, ".part.resume")) {
-			return fail("不支持同步该内部路径 %q", path.Join(rel, k))
-		}
-		if x.Dir {
-			dirs = append(dirs, k)
-			names = append(names, k+"/")
-		} else {
-			files = append(files, k)
-			names = append(names, k)
-		}
-	}
-	if dst == nil {
-		for k, x := range b {
-			if _, same := a[k]; !same {
-				if x.Dir {
-					k += "/"
-				}
-				names = append(names, k)
-			}
-		}
-		if err = checkLocalTree(names); err != nil {
-			return err
-		}
-	}
-	if missing {
-		p.result.Directories++
-		if !p.dry {
-			if dst == nil {
-				d, e := openUnder(p.to.root, rel)
-				if e != nil {
-					return e
-				}
-				d.Close()
-			} else if len(a) == 0 {
-				if _, e := dst.directoryCommand("mkdir", path.Join(p.to.root, rel)); e != nil {
-					return e
-				}
-			}
-		}
-	}
-	sort.Strings(files)
-	sort.Strings(dirs)
-	p.result.Scanned += int64(len(files))
-	parent := src
-	if parent == nil {
-		parent = dst
-	}
-	if len(files) > 0 {
-		parent.progress.scanning()
-		_, err = parent.transferTree(func(yield func(treeFile) error) error {
-			for _, k := range files {
-				x := a[k]
-				parent.progress.discover(x.Size)
-				if e := yield(treeFile{local: path.Join(rel, k), key: k, size: x.Size, listed: x.Info}); e != nil {
-					return e
-				}
-			}
-			return nil
-		}, func(worker *Client, f treeFile) (bool, error) {
-			old, exists := b[f.key]
-			issue := func(e error, conflict bool) (bool, error) {
-				p.problem(f.local, e, conflict)
-				// Report this file without counting it as verified or
-				// cancelling unrelated work in the same directory.
-				worker.activity.end(false, false)
-				worker.activity = nil
-				return false, nil
-			}
-			if a[f.key].invalid || old.invalid || old.Dir {
-				return issue(fail("文件类型冲突或符号链接"), true)
-			}
-			se, de := p.from, p.to
-			if src == nil {
-				de.c = worker
-			} else {
-				se.c = worker
-				if dst != nil {
-					copy := *dst
-					copy.pages = make(map[string]cachedPage)
-					copy.slots = worker.slots
-					copy.buffers = worker.buffers
-					copy.dataWindow = worker.dataWindow
-					copy.activity = worker.activity
-					de.c = &copy
-				}
-			}
-			skip, e := p.file(se, de, f, old.Info, exists)
-			if e != nil {
-				return issue(e, isCode(e, "exists") || isCode(e, "conflict"))
-			}
-			p.mu.Lock()
-			if skip {
-				p.result.Skipped++
-			} else {
-				if exists {
-					p.result.Updated++
-				} else {
-					p.result.Created++
-				}
-				p.result.Bytes += f.size
-				if p.dry && len(p.result.Preview) < 20 {
-					action := "新增"
-					if exists {
-						action = "更新"
-					}
-					p.result.Preview = append(p.result.Preview, fmt.Sprintf("%s %q", action, f.local))
-				}
-			}
-			p.mu.Unlock()
-			return skip, nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	// Drop file entries before descending. Only directory names matter now.
-	for _, k := range files {
-		delete(a, k)
-		delete(b, k)
-	}
-	for _, k := range dirs {
-		sub := path.Join(rel, k)
-		y, ok := b[k]
-		if ok && !y.Dir {
-			p.problem(sub, fail("目录与文件同名"), true)
-			continue
-		}
-		if err := p.dir(src, dst, sub, !ok); err != nil {
-			return fmt.Errorf("%q: %w", sub, err)
-		}
-	}
-	return nil
-}
-func (e syncEnd) current(rel string, list Info) (Info, error) {
-	if e.c == nil {
-		return list, nil
-	}
-	k := path.Join(e.root, rel)
-	i, err := e.c.stat(k)
-	if err != nil {
-		return i, err
-	}
-	if i.Size != list.Size || i.ETag != list.ETag || i.Modified != list.Modified {
-		return i, fault("conflict", "目录扫描后对象发生变化")
-	}
-	if i.Archive {
-		return i, fail("无法同步旧归档，请先导出")
-	}
-	return i, nil
-}
-func (p *syncPlan) digest(e syncEnd, rel string, v Info) (string, error) {
-	if e.c != nil {
-		if validDigest(v.SHA, 32) {
-			return v.SHA, nil
-		}
-		// ETags can identify multipart or encrypted objects. They are never a
-		// substitute for a content hash here.
-		o := options{v: map[string]string{"etag": v.ETag}}
-		if objectVersion(v.Version) != "" {
-			o.v["version-id"] = v.Version
-		}
-		verifier := *e.c
-		verifier.activity = nil // verification reads have a separate counter
-		r, err := verifier.objectChecksum(path.Join(e.root, rel), o)
-		if err == nil {
-			p.mu.Lock()
-			p.result.Readback += r.Bytes
-			p.mu.Unlock()
-		}
-		return r.SHA, err
-	}
-	d, err := openUnderMode(e.root, path.Dir(rel), false)
-	if err != nil {
-		return "", err
-	}
-	defer d.Close()
-	f, err := openRegularAt(d, path.Base(rel), os.O_RDONLY)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", err
-	}
-	if n != v.Size {
-		return "", fault("conflict", "本地文件长度变化")
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists bool) (bool, error) {
-	rel := f.local
-	dst := path.Join(d.root, rel)
-	src := path.Join(s.root, rel)
-	if d.c != nil {
-		if err := d.c.ordinaryObject(dst); err != nil {
-			return false, err
-		}
-	}
-	if d.c == nil && !p.dry && !exists && path.Base(src) != "manifest.json" && f.size > 0 && f.size <= 1<<20 && etagRE.MatchString(f.listed.ETag) {
-		dir, e := openUnderMode(d.root, path.Dir(rel), false)
-		if e != nil {
-			return false, e
-		}
-		defer dir.Close()
-		f.key = src
-		return false, s.c.smallTreeFile(dir, path.Base(rel), f)
-	}
-	a, err := s.current(rel, f.listed)
-	if err != nil {
-		return false, err
-	}
-	if exists {
-		b, e := d.current(rel, old)
-		if e != nil {
-			return false, e
-		}
-		if a.Size == b.Size {
-			x, e := p.digest(s, rel, a)
-			if e != nil {
-				return false, e
-			}
-			y, e := p.digest(d, rel, b)
-			if e != nil {
-				return false, e
-			}
-			if strings.EqualFold(x, y) {
-				return true, nil
-			}
-		}
-		if !p.overwrite {
-			return false, fault("conflict", "内容不同，已保留目标。确认更新请加 --overwrite")
-		}
-	}
-	if d.c != nil {
-		if err := d.c.checkLeaf(dst); err != nil {
-			return false, err
-		}
-	}
-	if p.dry {
-		return false, nil
-	}
-	if s.c == nil {
-		dir, e := openUnderMode(s.root, path.Dir(rel), false)
-		if e != nil {
-			return false, e
-		}
-		defer dir.Close()
-		file, e := openRegularAt(dir, path.Base(rel), os.O_RDONLY)
-		if e != nil {
-			return false, e
-		}
-		defer file.Close()
-		st, e := file.Stat()
-		if e != nil {
-			return false, e
-		}
-		if st.Size() != a.Size {
-			return false, fault("conflict", "本地文件长度变化")
-		}
-		_, e = d.c.putOpened(file, filepath.Join(s.root, filepath.FromSlash(rel)), dst, exists, false)
-		return false, e
-	}
-	if d.c == nil {
-		dir, e := openUnderMode(d.root, path.Dir(rel), false)
-		if e != nil {
-			return false, e
-		}
-		defer dir.Close()
-		_, e = s.c.getAt(src, dir, path.Base(rel), a, exists)
-		return false, e
-	}
-	if err = nativeCopy(s.c, src, d.c, dst, a, exists); err != nil {
-		return false, err
-	}
-	target, err := d.c.stat(dst)
-	if err != nil {
-		return false, err
-	}
-	if target.Size != a.Size || a.SHA != "" && target.SHA != a.SHA {
-		return false, fail("复制结果不符")
-	}
-	s.c.activity.credited(a.Size)
-	return false, nil
-}
-
 func (c *Client) syncCommand(args []string, o options) (any, error) {
+	return c.transferCommand(args, o)
+}
+func (c *Client) transferCommand(args []string, o options) (out any, err error) {
+	op := args[0]
 	if len(args) != 3 {
-		return nil, fail("用法 sync local:源目录 obs:目标目录 或反向")
+		return nil, fail("用法 %s SOURCE TARGET", op)
 	}
-	from, closeS, e := c.syncEndpoint(args[1])
+	if o.b["size-only"] && o.b["ignore-existing"] {
+		return nil, fail("请选择 --size-only 或 --ignore-existing")
+	}
+	lk, _ := location(args[1])
+	rk, _ := location(args[2])
+	if (lk == "local" || rk == "local") && (lk == "" || rk == "" || lk == rk) {
+		return nil, fail("跨空间写明两端，例如 cp local:./a obs:a")
+	}
+	if op == "sync" && (lk == "" && !strings.Contains(args[1], ":/") || rk == "" && !strings.Contains(args[2], ":/")) {
+		return nil, fail("sync 请明确写出两端，例如 sync local:./data/ obs:data/")
+	}
+	src, closeS, e := c.syncEndpoint(args[1])
 	if e != nil {
 		return nil, e
 	}
 	defer closeS()
-	to, closeD, e := c.syncEndpoint(args[2])
+	dst, closeD, e := c.syncEndpoint(args[2])
 	if e != nil {
 		return nil, e
 	}
 	defer closeD()
-	if from.c == nil && to.c != c || to.c == nil && from.c != c {
-		return nil, fail("本地与 OBS 之间请用 --profile 选择入口，路径写成 local: 与 obs:")
+	if src.c == nil && dst.c != c || dst.c == nil && src.c != c {
+		return nil, fail("跨本地空间请在启动时选择入口")
 	}
-	p := syncPlan{from: from, to: to, dry: o.b["dry-run"], overwrite: o.b["overwrite"]}
-	p.result.Dry = p.dry
-	start := time.Now()
-	if e = p.validate(); e != nil {
-		return nil, e
+	if src.c == nil && dst.c == nil {
+		return nil, fail("请用系统命令操作本地文件")
 	}
-	for _, remote := range []*Client{from.c, to.c} {
+	for _, remote := range []*Client{src.c, dst.c} {
 		if remote != nil {
 			remote.jobs = c.jobs
 			remote.progress = c.progress
@@ -557,16 +414,214 @@ func (c *Client) syncCommand(args []string, o options) (any, error) {
 			defer clear(remote.pages)
 		}
 	}
-	if e = p.dir(from.c, to.c, "", false); e != nil {
-		p.problem(".", e, false)
+	p := &syncPlan{owner: c, from: src, to: dst, op: op, dry: o.b["dry-run"], overwrite: o.b["overwrite"], sizeOnly: o.b["size-only"], ignore: o.b["ignore-existing"], mirror: o.b["delete"], interactive: interactive(o)}
+	p.result = syncResult{Operation: op, Dry: p.dry}
+	start := time.Now()
+	raw := slashName(args[1])
+	trail := strings.HasSuffix(raw, "/")
+	contents := path.Base(raw) == "." || strings.HasSuffix(strings.TrimRight(raw, "/"), "/.")
+	if op == "mv" && contents {
+		return nil, fail("mv 需要具体目录名")
+	}
+	if op == "sync" {
+		if file, set := o.v["check-record"]; set {
+			if len(o.v) != 1 || p.mirror || p.ignore || p.sizeOnly || p.dry {
+				return nil, fail("--check-record 仅核对记录，请单独使用")
+			}
+			if !trail && !contents {
+				leaf := path.Base(filepath.ToSlash(src.root))
+				if !safeName(leaf) {
+					return nil, fail("源名称无效")
+				}
+				p.to.root = dst.name(leaf)
+			}
+			p.result.Destination = p.to.label()
+			return p.checkRecord(file)
+		}
+	}
+	if dst.c != nil {
+		if _, e := dst.c.s.Call(Request{Op: "allow-write", Path: dst.root}); e != nil {
+			return nil, e
+		}
+	}
+	if op == "mv" && src.c != nil {
+		if _, e := src.c.s.Call(Request{Op: "allow-write", Path: src.root}); e != nil {
+			return nil, e
+		}
+	}
+	var d *dsRead
+	var rel string
+	var f dsFile
+	if src.c != nil {
+		d, rel, e = src.c.findDataset(src.root)
+		if e != nil {
+			return nil, e
+		}
+		if d != nil {
+			if op == "sync" {
+				return nil, fail("sync 只处理普通目录。复制 bundle 请用 cp -r")
+			}
+			f, e = d.lookup(rel)
+			if e != nil {
+				return nil, e
+			}
+		}
+	}
+	var si Info
+	var ok bool
+	if d != nil {
+		si = Info{Dir: f.Dir, Size: f.Bytes}
+		ok = true
+	} else {
+		si, ok, e = src.item("")
+		if e != nil {
+			return nil, e
+		}
+	}
+	if !ok && op == "mv" && !p.dry {
+		// A DELETE acknowledgement may have been lost, including the last
+		// object under an implicit directory. Verify every frozen destination.
+		slash := strings.HasSuffix(slashName(args[2]), "/")
+		var state copyState
+		if e = readJSON(c.state("transfers", p.journalKey(dst, contents, slash)), &state); e == nil && state.Cleaning {
+			j, openErr := p.openJournal(dst, state.Directory, contents, slash)
+			if openErr != nil {
+				return nil, openErr
+			}
+			defer func() { j.close(err == nil) }()
+			p.journal = j
+			if !j.state.Cleaning {
+				return nil, fail("任务状态已变化")
+			}
+			if err = p.validate(state.Directory); err != nil {
+				return nil, err
+			}
+			p.result.Destination = p.to.label()
+			err = p.cleanupMove(true)
+			p.result.Seconds = time.Since(start).Seconds()
+			return p.result, err
+		}
+	}
+	if !ok {
+		return nil, fault("not_found", "源不存在 "+src.label())
+	}
+	if !si.Dir && (op == "sync" || contents || trail) {
+		return nil, fail("源不是目录")
+	}
+	if si.Dir && op == "cp" && !o.b["recursive"] {
+		return nil, fail("复制目录请加 -r")
+	}
+	target, isTarget, e := dst.item("")
+	if e != nil {
+		return nil, e
+	}
+	targetSlash := strings.HasSuffix(slashName(args[2]), "/")
+	if targetSlash && (isTarget && !target.Dir || !isTarget && !si.Dir) {
+		return nil, fail("目标需要是已存在的目录")
+	}
+	include := op == "sync" && !trail && !contents || op != "sync" && isTarget && target.Dir && !contents
+	if include {
+		leaf := path.Base(filepath.ToSlash(src.root))
+		if !safeName(leaf) {
+			return nil, fail("源名称无效")
+		}
+		p.to.root = dst.name(leaf)
+	}
+	if d != nil {
+		p.bundleID = d.m.id()
+	}
+	if p.op != "sync" && !p.dry {
+		j, openErr := p.openJournal(dst, si.Dir, contents, targetSlash)
+		if openErr != nil {
+			return nil, openErr
+		}
+		p.journal = j
+		defer func() { j.close(err == nil) }()
+	}
+	p.result.Destination = p.to.label()
+	if err = p.validate(si.Dir); err != nil {
+		return nil, err
+	}
+	dest, exists, e := p.to.item("")
+	if e != nil {
+		return nil, e
+	}
+	if exists && dest.Dir != si.Dir {
+		return nil, fault("conflict", "文件和目录类型冲突")
+	}
+	if p.op == "mv" && si.Dir && exists && (p.journal == nil || !p.journal.resuming) {
+		empty, e := p.to.empty()
+		if e != nil {
+			return nil, e
+		}
+		if !empty {
+			return nil, fail("mv 不合并非空目录")
+		}
+	}
+	if d != nil {
+		return p.bundleTransfer(d, rel, f, o, exists)
+	}
+	if op == "sync" {
+		if p.mirror {
+			if err = p.checkRoots(true); err != nil {
+				return nil, err
+			}
+		}
+		if file, set := o.v["record"]; set {
+			if p.dry {
+				return nil, fail("--record 不能与 --dry-run 组合")
+			}
+			if err = p.openRecord(file); err != nil {
+				return nil, err
+			}
+			defer func() {
+				if e := p.record.close(err == nil); err == nil {
+					err = e
+				}
+			}()
+		}
+	}
+	if p.journal != nil && p.journal.state.Cleaning {
+		err = p.cleanupMove(true)
+	} else if si.Dir {
+		err = p.directory("", !exists)
+	} else {
+		err = p.process([]Info{si}, "", true, !exists)
+	}
+	if err == nil && p.result.Failed+p.result.Conflicts == 0 {
+		if p.mirror {
+			err = p.prune()
+		}
+		if p.op == "mv" && !p.dry && !p.journal.state.Cleaning && p.result.Ignored == 0 {
+			err = p.cleanupMove(false)
+		}
+	}
+	if err != nil {
+		p.problem(".", err, isCode(err, "conflict") || isCode(err, "exists"))
 	}
 	c.progress.scannedAll()
 	p.result.Seconds = time.Since(start).Seconds()
-	if p.result.Failed+p.result.Conflicts > 0 && !p.dry {
-		return p.result, fault("incomplete", "同步未完成，已保留冲突和失败项，请查看摘要并重试")
+	if err != nil && !si.Dir {
+		return p.result, err
 	}
-	if p.result.Failed > 0 {
-		return p.result, fault("incomplete", "预演未完成，请查看摘要")
+	if p.result.Failed+p.result.Conflicts > 0 {
+		return p.result, fault("incomplete", "操作未完成，请核对摘要和目标后重试")
 	}
 	return p.result, nil
+}
+func (s syncEnd) empty() (bool, error) {
+	if s.c != nil {
+		pg, e := s.c.readPage(s.root, "", 1)
+		return len(pg.Entries) == 0 && pg.Next == "", e
+	}
+	f, e := os.Open(s.root)
+	if e != nil {
+		return false, e
+	}
+	defer f.Close()
+	_, e = f.Readdirnames(1)
+	if e == io.EOF {
+		return true, nil
+	}
+	return false, e
 }

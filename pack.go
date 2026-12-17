@@ -190,15 +190,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 		if err = j.cleanWork(); err != nil {
 			return nil, err
 		}
-		if !closed.Aborted && run.Source == src {
-			obj, err := c.stat(dst)
-			if err == nil && obj.PackID == run.Generation && obj.ETag == closed.ETag && obj.Size == closed.TarBytes {
-				return closed, nil
-			}
-			if err != nil && !isCode(err, "not_found") {
-				return nil, err
-			}
-		}
+		// Closed receipts describe earlier runs. A new invocation must check the target again.
 	}
 	if abort {
 		return nil, fault("not_found", "没有这次打包的记录")

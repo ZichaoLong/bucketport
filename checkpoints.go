@@ -13,7 +13,7 @@ import (
 
 const checkpointConfig = "/etc/bucketport/client.json"
 
-var checkpointKinds = []string{"tar-runs", "streams", "fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
+var checkpointKinds = []string{"transfers", "transfer-index", "tar-runs", "streams", "fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
 
 type checkpointLayout struct{ Pool, Active, Legacy string }
 
@@ -174,20 +174,9 @@ func migrateCheckpoints(layout checkpointLayout) error {
 }
 
 func needsCheckpoint(args []string, o options) bool {
-	switch args[0] {
-	case "put":
-		if !o.b["recursive"] && len(args) == 3 {
-			if st, e := os.Stat(args[1]); e == nil && st.Size() <= 2*block {
-				return false
-			}
-		}
-		return true
-	case "get", "mv", "abort-put":
-		return true
-	}
-	return false
+	_, checking := o.v["check-record"]
+	return !o.b["dry-run"] && !checking && (args[0] == "cp" || args[0] == "mv" || args[0] == "sync")
 }
-
 func (c *Client) checkpointBase() string {
 	if c.checkpoints != "" {
 		return c.checkpoints

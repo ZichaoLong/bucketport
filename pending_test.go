@@ -110,13 +110,13 @@ func TestStreamProgressiveHelp(t *testing.T) {
 	if slices.Contains(completions(nil, nil, ""), "abort-put") {
 		t.Fatal("legacy operation in top-level completion")
 	}
-	if v := completions(nil, []string{"put", "--exec"}, "o"); !slices.Contains(v, "obs:") {
+	if v := completions(nil, []string{"cp", "--exec"}, "o"); !slices.Contains(v, "obs:") {
 		t.Fatal(v)
 	}
-	if v := completions(nil, []string{"put", "--exec", "obs:key", "--", "echo"}, "--"); len(v) > 0 {
+	if v := completions(nil, []string{"cp", "--exec", "obs:key", "--", "echo"}, "--"); len(v) > 0 {
 		t.Fatal(v)
 	}
-	for _, x := range completions(&Client{}, []string{"put"}, "--") {
+	for _, x := range completions(&Client{}, []string{"cp"}, "--") {
 		if x == "--exec" || x == "--stdin" {
 			t.Fatal(x)
 		}

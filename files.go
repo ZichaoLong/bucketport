@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -171,17 +169,8 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		c.shardView = a[1] == "shards"
 		return "obs:" + c.cwd, true, nil
 	}
-	if op == "cp" || op == "mv" {
-		if len(a) != 3 {
-			return nil, true, fail("use %s SOURCE TARGET", op)
-		}
-		return c.transferOBS(a, o)
-	}
 	p := c.cwd
 	index := 1
-	if op == "put" || op == "abort-put" {
-		index = 2
-	}
 	if op == "cd" && len(a) == 1 {
 		p = c.h.Home
 	}
@@ -199,49 +188,12 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		v, e := c.directoryCommand(op, p)
 		return v, true, e
 	}
-	if op == "abort-put" {
-		return nil, false, nil
-	}
-	if op == "put" && len(a) != 3 {
-		return nil, true, fail("use put LOCAL OBS")
-	}
-	if op == "put" {
-		if strings.HasSuffix(a[2], "/") {
-			p = path.Join(p, filepath.Base(filepath.Clean(a[1])))
-		}
-		if e := c.writable(p); e != nil {
-			return nil, true, e
-		}
-		if o.b["dry-run"] {
-			st, e := os.Stat(a[1])
-			if e != nil {
-				return nil, true, e
-			}
-			var files, n int64
-			if st.IsDir() != o.b["recursive"] {
-				return nil, true, fail("目录请加 -r")
-			}
-			e = filepath.WalkDir(a[1], func(_ string, f os.DirEntry, e error) error {
-				if e != nil {
-					return e
-				}
-				i, e := f.Info()
-				if e == nil && i.Mode().IsRegular() {
-					n += i.Size()
-					files++
-				}
-				return e
-			})
-			return map[string]any{"dry_run": true, "files": files, "bytes": n, "destination": "obs:" + p, "remove_source": o.b["remove-source"]}, true, e
-		}
-		return nil, false, nil
-	}
-	if op == "rm" || o.b["move-out"] {
+	if op == "rm" {
 		if _, e := c.s.Call(Request{Op: "allow-write", Path: p}); e != nil {
 			return nil, true, e
 		}
 	}
-	if op == "rm" && len(a) != 2 || op == "get" && len(a) != 3 || op == "pack" && len(a) != 3 || len(a) > 2 && op != "get" && op != "pack" {
+	if op == "rm" && len(a) != 2 || op == "pack" && len(a) != 3 || len(a) > 2 && op != "pack" {
 		return nil, true, fail("use help %s", op)
 	}
 	if op == "pack" {
@@ -253,7 +205,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 			return nil, true, e
 		}
 	}
-	if !slices.Contains([]string{"stat", "cd", "ls", "rm", "du", "cat", "less", "head", "tail", "link", "get", "checksum", "pack"}, op) {
+	if !slices.Contains([]string{"stat", "cd", "ls", "rm", "du", "cat", "less", "head", "tail", "link", "checksum", "pack"}, op) {
 		return nil, false, nil
 	}
 	if len(a) < 2 && op != "ls" && op != "cd" && op != "du" {
@@ -269,7 +221,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 	var rel string
 	var one Info
 	var e error
-	if op == "stat" || op == "get" && !o.b["recursive"] {
+	if op == "stat" {
 		d, rel, one, e = c.readLocation(p)
 		if op == "stat" && d == nil {
 			if isCode(e, "not_found") || isCode(e, "path") {
@@ -297,7 +249,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		return v, true, e
 	}
 	if d != nil {
-		if op == "rm" || o.b["move-out"] {
+		if op == "rm" {
 			if rel != "" {
 				return nil, true, bundleReadOnly(d.root)
 			}
@@ -327,16 +279,50 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 			return nil, true, fail("不能删除空间根目录")
 		}
 		if o.b["dry-run"] {
-			return map[string]any{"dry_run": true, "remove": "obs:" + p, "recursive": o.b["recursive"], "bundle": d != nil}, true, nil
+			var files, dirs, n int64
+			if d != nil {
+				files, dirs, n = d.m.Files, d.m.Dirs, d.m.Bytes
+			} else if o.b["recursive"] {
+				seen := false
+				e := c.walkEntries(p, func(k string, i Info) error {
+					seen = true
+					if hiddenDatasetPath(k) || protectedShard(k) {
+						return fail("目录中含受保护的对象，请单独处理")
+					}
+					if err := c.ordinaryObject(k); err != nil {
+						return err
+					}
+					if i.Dir {
+						dirs++
+					} else {
+						files++
+						n += i.Size
+					}
+					return nil
+				})
+				if e != nil {
+					return nil, true, e
+				}
+				if !seen {
+					return nil, true, fault("not_found", "未找到目录")
+				}
+			} else {
+				if err := c.ordinaryObject(p); err != nil {
+					return nil, true, err
+				}
+				i, err := c.stat(p)
+				if err != nil {
+					return nil, true, err
+				}
+				files = 1
+				n = i.Size
+			}
+			return map[string]any{"dry_run": true, "remove": "obs:" + p, "recursive": o.b["recursive"], "bundle": d != nil, "files": files, "directories": dirs, "bytes": n}, true, nil
 		}
 		if d != nil {
 			v, e := c.removePublication(d)
 			return v, true, e
 		}
-	}
-	if op == "get" {
-		v, e := c.downloadOrdinary(p, a[2], o, one)
-		return v, true, e
 	}
 	return nil, false, nil
 }
@@ -394,8 +380,7 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 			return nil, fail("bundle 目录不能生成链接。先执行 tar %s obs:export.tar，再执行 link obs:export.tar", quoteWord("obs:"+p))
 		}
 		return nil, fail("该文件属于 bundle，无法直接生成 OBS 下载链接。可先复制为普通 OBS 文件。\n  cp %s %s\n  link %s", quoteWord("obs:"+p), quoteWord("obs:"+path.Join(c.h.Home, path.Base(p))), quoteWord("obs:"+path.Join(c.h.Home, path.Base(p))))
-	case "get":
-		return d.restore(rel, a[2], f, o)
+
 	case "du":
 		depth, e := intOpt(o, "max-depth", 0, 0, 1)
 		if e != nil {

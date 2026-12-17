@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as work:
         run("bundle","create",local,bundle,"--shard-mib","1","--dry-run")
         v = obj("bundle","create",local,bundle,"--shard-mib","1")
         print("published",v,flush=True)
-        again = obj("bundle","create",local,bundle,"--shard-mib","1","--overwrite")
+        again = obj("bundle","replace",local,bundle,"--shard-mib","1")
         assert again["unchanged"] and again["generation"] == v["generation"]
         run("rm", "-r", root, reject=True)
         assert obj("bundle","verify",bundle,"--checksum-data")["verified_files"]==3
@@ -52,11 +52,11 @@ with tempfile.TemporaryDirectory() as work:
         assert run("cat",f)==text and run("less",f)==text
         assert run("head","-n","1",f)=="first\n"
         assert run("tail","-n","2",f)=="第二行\nthird\n"
-        for a in [["link",f],["rm",f],["mv",f,"obs:"+root+"/tmp"],["put",src/"x",f]]:
+        for a in [["link",f],["rm",f],["mv",f,"obs:"+root+"/tmp"],["cp","local:"+str(src/"x"),f]]:
             assert "bundle" in run(*a,reject=True),a
-        assert obj("get","-r",bundle,out,"--dry-run")["files"]==3
+        assert obj("cp","-r",bundle,"local:"+str(out),"--dry-run")["files"]==3
         assert not out.exists()
-        run("get","-r",bundle,out)
+        run("cp","-r",bundle,"local:"+str(out))
         for file in src.iterdir():
             if file.is_file(): assert file.read_bytes()==(out/file.name).read_bytes()
         assert (out/"empty").is_dir()
@@ -69,12 +69,12 @@ with tempfile.TemporaryDirectory() as work:
         assert obj("du",bundle)["logical_files"]
         run("cp","-r",bundle,"obs:"+root+"/clone")
         assert run("cat",root+"/clone/info a.txt")==text
-        run("mv","-r",root+"/clone",root+"/moved")
+        run("mv",root+"/clone",root+"/moved")
         assert run("cat",root+"/moved/info a.txt")==text
         assert run("bundle","index",root+"/moved").splitlines()[1:] == before.splitlines()[1:]
         run("tar",bundle,root+"/a.tar")
         downloaded=Path(work,"a.tar")
-        run("get",root+"/a.tar",downloaded)
+        run("cp","obs:"+root+"/a.tar","local:"+str(downloaded))
         with tarfile.open(downloaded) as t:
             assert t.extractfile("info a.txt").read().decode()==text
             assert t.extractfile("x").read()==(src/"x").read_bytes()
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as work:
         assert not Path(work,"move").exists()
         assert run("cat",root+"/plain2")==text
         (src/"info a.txt").write_text("replaced")
-        newer=obj("bundle","create",local,bundle,"--overwrite","--shard-mib","1")
+        newer=obj("bundle","replace",local,bundle,"--shard-mib","1")
         assert run("cat",f)=="replaced"
         run("bundle","retire",bundle,"--generation",newer["generation"],reject=True)
         run("bundle","retire",bundle,"--generation",v["generation"],"--dry-run")
@@ -114,3 +114,6 @@ with tempfile.TemporaryDirectory() as work:
         for leaf in ("v1", "moved", "clone", "from-tar", "again", "removed", "order"):
             run("rm", "-r", root+"/"+leaf)
         run("rm","-r",root)
+        target = obj("pwd")["obs"] + "/" + root + "/a.tar"
+        token = hashlib.sha256(json.dumps([target], ensure_ascii=False).encode()).hexdigest()
+        run("rm", "-r", ".bucketport-packs/" + token)

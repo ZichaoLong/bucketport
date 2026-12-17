@@ -30,16 +30,16 @@ var pathsFor = map[string][]pathRole{
 	"sync": {sourcePath, sourcePath},
 	"ls":   {browsePath}, "cd": {browsePath}, "stat": {browsePath}, "du": {browsePath},
 	"cat": {browsePath}, "less": {browsePath}, "head": {browsePath}, "tail": {browsePath},
-	"put": {localPath, remotePath}, "abort-put": {localPath, remotePath}, "get": {remotePath, localPath},
+
 	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {remotePath, browsePath},
 	"rm": {remotePath}, "mkdir": {remotePath}, "rmdir": {remotePath}, "link": {remotePath}, "checksum": {remotePath},
 	"object stat": {remotePath}, "object checksum": {remotePath},
-	"bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
+	"bundle append": {sourcePath, targetPath}, "bundle replace": {sourcePath, targetPath}, "bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
 	"bundle repack": {targetPath, targetPath}, "bundle index": {remotePath}, "bundle reindex": {remotePath}, "bundle info": {remotePath}, "bundle verify": {remotePath},
 	"bundle retire": {remotePath}, "bundle samples": {remotePath}, "bundle save-order": {remotePath, remotePath},
 	"prefetch": {remotePath},
 }
-var inputPaths = map[string]pathRole{"preview-index": localPath, "layout": localPath, "from": localPath, "files-from": localPath, "order": remotePath}
+var inputPaths = map[string]pathRole{"record": localPath, "check-record": localPath, "preview-index": localPath, "layout": localPath, "from": localPath, "files-from": localPath, "order": remotePath}
 
 func location(s string) (string, string) {
 	for _, key := range []string{"local", "obs"} {
@@ -64,7 +64,7 @@ func (c *Client) parsePath(s string, role pathRole) (string, bool, error) {
 		return "", false, fail("请明确来源和目标，例如 bundle create local:./images obs:images")
 	}
 	if role == localPath && prefix == "obs" || prefix == "local" && (role == remotePath || role == targetPath) {
-		return "", false, fail("路径方向有误，上传用 put local:源 obs:目标，下载用 get obs:源 local:目标")
+		return "", false, fail("路径方向有误，跨空间请用 cp local:源 obs:目标 或 cp obs:源 local:目标")
 	}
 	local := prefix == "local" || role == localPath
 	if local {
@@ -119,25 +119,6 @@ func (c *Client) route(args []string, o options) ([]string, bool, error) {
 			}
 			o.v[opt] = p
 		}
-	}
-	if (key == "cp" || key == "mv") && len(a) == 3 && (local[0] || local[1]) {
-		first, _ := location(args[1])
-		second, _ := location(args[2])
-		if first == "" || second == "" || local[0] == local[1] {
-			return nil, false, fail("跨空间操作需写明两端，例如 cp local:./a obs:a 或 cp obs:a local:./a")
-		}
-		if local[0] {
-			a[0] = "put"
-			if key == "mv" {
-				o.b["remove-source"] = true
-			}
-		} else {
-			a[0] = "get"
-			if key == "mv" {
-				o.b["move-out"] = true
-			}
-		}
-		return a, false, nil
 	}
 	if key == "tar" && local[1] {
 		o.b["local-tar"] = true

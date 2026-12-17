@@ -94,7 +94,7 @@ func TestPagedInventory(t *testing.T) {
 					}
 				}
 			}
-			if e != nil || k != count || len(c.pages) != 0 || sim.pages != 3*count/1000+(count/1000+399)/400 {
+			if e != nil || k != count || len(c.pages) != 0 || sim.pages != 3*count/1000+(count/1000+399)/400+map[string]int{"preview": 1}[op] {
 				t.Fatalf("%d files %d pages %v", k, sim.pages, e)
 			}
 			runtime.ReadMemStats(&m)

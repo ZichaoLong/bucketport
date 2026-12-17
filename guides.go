@@ -11,8 +11,8 @@ const guideNames = "all stream training python layout sampling"
 
 var guides = map[string]string{
 	"stream": `上传程序输出 · 在系统终端执行
-  bucketport put --exec obs:images/env.tar -- docker save env:dev
-  bucketport put --exec obs:backup.tar -- tar -cf - ./project
+  bucketport cp --exec obs:images/env.tar -- docker save env:dev
+  bucketport cp --exec obs:backup.tar -- tar -cf - ./project
   bucketport cat obs:images/env.tar | docker load
 
   -- 后直接写程序和参数。退出成功且输出非空才发布，错误输出保留在终端。
@@ -20,7 +20,7 @@ var guides = map[string]string{
   多级管道可显式运行 bash -o pipefail -c '命令 | 命令'。
 
 已有标准输入
-  generator | bucketport put --stdin --sha256 "$EXPECTED_SHA256" obs:file
+  generator | bucketport cp --stdin --sha256 "$EXPECTED_SHA256" obs:file
   仅在能接受截断风险时用 --trust-eof 替代 --sha256。管道结束不能证明上游成功。
   异常退出或结果不明时，运行 bucketport pending。
 `,
@@ -29,9 +29,9 @@ var guides = map[string]string{
   @bundle create local:./images obs:images     创建
   @ls obs:images                               浏览
   @bundle info obs:images                      查看挂载位置
-  @get -r obs:images local:./restored          取回目录
+  @cp -r  obs:images local:./restored          取回目录
 
-内部文件只读。后续目录批次可加 --append。整包下载见 @help tar。
+内部文件只读。追加用 @bundle append，替换用 @bundle replace。整包下载见 @help tar。
   @help bundle create     布局和预演
   @help training          训练读取
   @help bundle verify     校验

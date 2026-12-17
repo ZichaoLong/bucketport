@@ -1,5 +1,11 @@
 # 兼容性与传输验收
 
+## v4.0.0 目录操作与批次验收
+
+- `go test -race -count=1 ./...` 和 `go vet ./...`。`BUCKETPORT_TEST_MILLION=1 go test -run TestPagedInventory -count=1 -v` 是分页模拟，覆盖百万条目录记录。吞吐和费用另用实际 OBS 请求衡量。
+- 在具备读写权限的专用空间运行 `python3 tests/v4_live.py ./bucketport --profile PROFILE`，共享站点换成 `--host SSH_ALIAS`。核对等长更新、批次记录、空源保护、三种方向的移动和多段传输后的时间戳。测试程序只使用各自生成的临时前缀。
+- `tests/ingest_live.py`、`tests/bundle_live.py` 验证追加、替换、整包复制、重排和取回。`tests/live_transfer.py` 注入断线，`tests/publication_live.py` 验证并发发布。共享站点另用 `tests/managed_live.py` 核对权限和目录传输，使用普通成员身份。
+
 ## v3.1.0 目录制包、分批追加与 tar 下载
 
 - `go test -run 'TerminalColumns|InheritedShard|SealedTar|AppendIncompatible'` 验证字符宽度、补全、代号边界和清单变化。`go test -bench PagedInventory -benchtime=1x` 生成 100 至 100 万条目录记录，仅测客户端清单处理。

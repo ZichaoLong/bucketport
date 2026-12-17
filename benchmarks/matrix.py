@@ -90,12 +90,12 @@ def adapter(a, rows):
         if a.host:
             args.extend(["--host", a.host])
         if a.tool == "bucketport":
-            return lambda dst: run_cmd(*args, "get", "-r", root,
+            return lambda dst: run_cmd(*args, "cp", "-r", root,
                                        "local:" + str(dst), "--jobs", str(a.jobs))
         def shell(dst):
             # One shell session per restore. Never interpolate shell control input.
             import shlex
-            line = shlex.join(["get", "-r", root, "local:" + str(dst), "--jobs", str(a.jobs), "--json"])
+            line = shlex.join(["cp", "-r", root, "local:" + str(dst), "--jobs", str(a.jobs), "--json"])
             if "\n" in line or "\r" in line:
                 raise ValueError("invalid input")
             p = subprocess.run([*args, "shell"], capture_output=True, text=True,

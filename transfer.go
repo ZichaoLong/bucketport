@@ -293,6 +293,7 @@ func parallelParts(c *Client, n int, send func(*Client, int) error) error {
 }
 
 type uploadState struct {
+	Mtime     string
 	Pending   locator
 	ID, SHA   string
 	Size      int64
@@ -389,7 +390,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 		if now != original {
 			return result, fail("source changed before upload")
 		}
-		_, e = c.send(Request{Op: "put", Path: p, SHA: sha, MD5: md, Overwrite: overwrite}, source, n)
+		_, e = c.send(Request{Op: "put", Path: p, Mtime: stamp(st.ModTime()), SHA: sha, MD5: md, Overwrite: overwrite}, source, n)
 	} else {
 		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original, spans)
 	}
@@ -425,6 +426,10 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 	return result, nil
 }
 func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark, spans []uploadSpan) error {
+	mtime := ""
+	if original != nil {
+		mtime = stamp(time.Unix(0, original.ModTime))
+	}
 	journal := c.state("uploads", lp, p)
 	unlock, e := checkpointLock(journal)
 	if e != nil {
@@ -434,7 +439,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	var saved uploadState
 	e = readJSON(journal, &saved)
 	if e == nil {
-		if saved.SHA != sha || saved.Size != n || saved.Overwrite != overwrite {
+		if saved.Mtime != mtime || saved.SHA != sha || saved.Size != n || saved.Overwrite != overwrite {
 			return fail("upload checkpoint differs; see bucketport pending")
 		}
 		if final, er := c.stat(p); er == nil && verified(final, sha, n) {
@@ -443,11 +448,11 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 			return os.Remove(journal)
 		}
 	} else if errors.Is(e, os.ErrNotExist) {
-		r, er := c.s.Call(Request{Op: "start", Path: p, SHA: sha, Overwrite: overwrite})
+		r, er := c.s.Call(Request{Op: "start", Path: p, Mtime: mtime, SHA: sha, Overwrite: overwrite})
 		if er != nil {
 			return er
 		}
-		saved = uploadState{Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
+		saved = uploadState{Mtime: mtime, Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
 		if er = writeJSON(journal, saved); er != nil {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
 			return er
@@ -593,30 +598,6 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	}
 	return os.Remove(journal)
 }
-func (c *Client) abortPut(local, p string) error {
-	lp, e := filepath.Abs(local)
-	if e != nil {
-		return e
-	}
-	file := c.state("uploads", lp, p)
-	unlock, e := checkpointLock(file)
-	if e != nil {
-		return e
-	}
-	defer unlock()
-	var u uploadState
-	if e = readJSON(file, &u); e != nil {
-		return e
-	}
-	_, e = c.s.Call(Request{Op: "abort", Path: p, ID: u.ID})
-	if e != nil && !isCode(e, "not_found") {
-		return e
-	}
-	return os.Remove(file)
-}
-
-// Retry a single range in place. A partial response is overwritten before
-// the caller can hash, publish or advance past this block.
 func (c *Client) readBlockInto(p string, i Info, from int64, dst []byte, actual *checksumReceipt) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -942,6 +923,9 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 		if e = saveDownloadAt(dir, side, cp); e != nil {
 			return result, e
 		}
+	}
+	if e = applyStamp(dir, part, i); e != nil {
+		return result, e
 	}
 	if e = publishFile(dir, part, name, overwrite); e != nil {
 		return result, e

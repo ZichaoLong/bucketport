@@ -533,7 +533,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, fail("choose --order or --layout")
 	}
 	if o.b["append"] && (repack || o.b["overwrite"] || o.b["remove-source"] || o.b["samples"] || o.v["order"] != "" || o.v["preview-index"] != "") {
-		return nil, fail("--append 只接受目录批次，不能与覆盖、删除源、采样或预览索引一起使用")
+		return nil, fail("bundle append 只接受目录批次，不能与覆盖、删除源、采样或预览索引一起使用")
 	}
 	if o.b["samples"] && o.v["layout"] == "" {
 		return nil, fail("--samples requires --layout")
@@ -585,7 +585,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if o.b["append"] {
 		base, e = openDataset(c, root, nil, newPageCache(32<<20))
 		if isCode(e, "not_found") {
-			return nil, fail("--append 需要已有 bundle，首批请直接 bundle create")
+			return nil, fail("bundle append 需要已有 bundle，首批请直接 bundle create")
 		}
 		if e != nil {
 			return nil, e
@@ -649,7 +649,13 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 				}
 				return c.buildDataset(src, dest, o, repack)
 			}
-			return c.completeBuild(root, src, published, o, finish)
+			if e = finish(true); e != nil {
+				return nil, e
+			}
+			if o.b["overwrite"] {
+				return c.buildDataset(src, dest, o, repack)
+			}
+			return nil, fault("exists", "上次构建已发布，本次没有覆盖。请核对 bundle info 后使用新路径或 bundle replace")
 		}
 	}
 	if base != nil && !o.b["dry-run"] && base.m.Revision+1 != j.Revision {
@@ -777,7 +783,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 					return nil, fail("OBS 源路径同时存在普通文件和目录，请先消除歧义")
 				}
 				if base != nil {
-					return nil, fail("--append 需要普通目录")
+					return nil, fail("bundle append 需要普通目录")
 				}
 				pr, pw := io.Pipe()
 				go func() { pw.CloseWithError(c.readObject(k, info, pw)) }()

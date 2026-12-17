@@ -1,0 +1,313 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// Physical identity, separate from the quick size/time comparison. An OBS
+// modification timestamp is never replaced with an application-supplied one.
+type fileProof struct {
+	Info Info      `json:"info"`
+	Mark *fileMark `json:"local,omitempty"`
+}
+type filePair struct {
+	Relative    string    `json:"path"`
+	Source      fileProof `json:"source"`
+	Destination fileProof `json:"target"`
+	SHA         string    `json:"sha256,omitempty"`
+	Action      string    `json:"action"`
+}
+
+func (s syncEnd) proof(rel string) (fileProof, error) {
+	if s.c != nil {
+		i, e := s.c.stat(s.name(rel))
+		if i.Archive {
+			return fileProof{}, fail("受保护的对象")
+		}
+		return fileProof{Info: i}, e
+	}
+	d, leaf, e := s.parent(rel, false)
+	if e != nil {
+		return fileProof{}, e
+	}
+	defer d.Close()
+	f, e := openRegularAt(d, leaf, os.O_RDONLY)
+	if e != nil {
+		return fileProof{}, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return fileProof{}, e
+	}
+	m, e := fileIdentity(f, st)
+	return fileProof{localInfo(st), &m}, e
+}
+func (s syncEnd) matches(rel string, want fileProof) error {
+	now, e := s.proof(rel)
+	if e != nil {
+		return e
+	}
+	if !now.Info.same(want.Info) || now.Info.Mtime != want.Info.Mtime || now.Info.SHA != want.Info.SHA || (now.Mark == nil) != (want.Mark == nil) || now.Mark != nil && *now.Mark != *want.Mark {
+		return fault("conflict", fmt.Sprintf("%q 的身份已变化", s.name(rel)))
+	}
+	return nil
+}
+func (s syncEnd) removePinned(rel string, want fileProof, dir bool) error {
+	if dir {
+		if s.c != nil {
+			pg, e := s.c.readPage(s.name(rel), "", 1)
+			if e != nil {
+				return e
+			}
+			if len(pg.Entries) > 0 || pg.Next != "" {
+				return fail("目录出现新内容，保留 %q", s.name(rel))
+			}
+			if !pg.MarkerObject {
+				return nil
+			}
+			if want.Info.ETag == "" || want.Info.Size != 0 {
+				return fail("目录标记已变化")
+			}
+			_, e = s.c.s.Call(Request{Op: "delete", Path: s.name(rel) + "/", Expected: &want.Info})
+			return e
+		}
+	} else {
+		if e := s.matches(rel, want); e != nil {
+			return e
+		}
+		if s.c != nil {
+			_, e := s.c.s.Call(Request{Op: "delete", Path: s.name(rel), Expected: &want.Info})
+			return e
+		}
+	}
+	d, leaf, e := s.parent(rel, false)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	st, e := d.Lstat(leaf)
+	if e != nil {
+		return e
+	}
+	if st.IsDir() != dir || !dir && !st.Mode().IsRegular() {
+		return fail("清理路径类型变化")
+	}
+	return d.Remove(leaf)
+}
+
+type copyState struct {
+	Key, ID, Op, Dest, BundleID    string
+	Directory, Cleaning, Overwrite bool
+}
+type transferJournal struct {
+	state             copyState
+	db                *bolt.DB
+	path, index       string
+	unlock            func()
+	resuming, started bool
+}
+
+var copied = []byte("copied")
+
+func (p *syncPlan) journalKey(dst syncEnd, contents, slash bool) string {
+	return digestID(p.op, p.from.realm(), p.from.root, dst.realm(), dst.root, fmt.Sprint(contents, slash))
+}
+func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*transferJournal, error) {
+	key := p.journalKey(dst, contents, slash)
+	file := p.owner.state("transfers", key)
+	unlock, e := checkpointLock(file)
+	if e != nil {
+		return nil, e
+	}
+	j := &transferJournal{path: file, unlock: unlock, index: p.owner.state("transfer-index", key)}
+	success := false
+	defer func() {
+		if !success {
+			j.close(false)
+		}
+	}()
+	e = readJSON(file, &j.state)
+	if errors.Is(e, os.ErrNotExist) {
+		if e = safeRemove(j.index); e != nil {
+			return nil, e
+		}
+		j.state = copyState{Key: key, ID: hexID(), Op: p.op, Dest: p.to.root, BundleID: p.bundleID, Directory: directory, Overwrite: p.overwrite}
+		if e = writeJSON(file, j.state); e != nil {
+			return nil, e
+		}
+	} else if e != nil {
+		return nil, e
+	} else {
+		s := j.state
+		leaf := filepath.Base(p.from.root)
+		if s.Key != key || s.Op != p.op || s.BundleID != p.bundleID || s.Directory != directory || s.Overwrite != p.overwrite || !validDigest(s.ID, 16) || (s.Dest != dst.root && s.Dest != dst.name(leaf)) {
+			return nil, fail("未完成任务的路径、类型或覆盖授权不同，请查看 pending")
+		}
+		p.to.root = s.Dest
+		j.resuming = true
+		if _, e = os.Stat(j.index); e != nil && s.Cleaning {
+			return nil, fail("移动清单缺失，不清理源")
+		}
+	}
+	if e = os.MkdirAll(filepath.Dir(j.index), 0700); e != nil {
+		return nil, e
+	}
+	j.db, e = bolt.Open(j.index, 0600, &bolt.Options{Timeout: time.Second})
+	if e != nil {
+		return nil, e
+	}
+	e = j.db.Update(func(tx *bolt.Tx) error {
+		if tx.Bucket(copied) == nil && j.state.Cleaning {
+			return fail("移动记录不完整")
+		}
+		_, e := tx.CreateBucketIfNotExists(copied)
+		return e
+	})
+	if e != nil {
+		return nil, e
+	}
+	success = true
+	return j, nil
+}
+func (j *transferJournal) close(done bool) {
+	defer j.unlock()
+	if j.db != nil {
+		if !j.resuming && !j.started && !j.state.Cleaning && !done {
+			_ = j.db.View(func(tx *bolt.Tx) error {
+				b := tx.Bucket(copied)
+				if b != nil {
+					k, _ := b.Cursor().First()
+					done = k == nil
+				}
+				return nil
+			})
+		}
+		if j.db.Close() != nil {
+			return
+		}
+	}
+	if done && safeRemove(j.path) == nil {
+		_ = safeRemove(j.index)
+	}
+}
+func (j *transferJournal) save(pair filePair) error {
+	key := "0" + pair.Relative
+	if pair.Action == "dir" {
+		depth := 0
+		if pair.Relative != "" {
+			depth = strings.Count(pair.Relative, "/") + 1
+		}
+		key = fmt.Sprintf("1%08d/%s", 1000000-depth, pair.Relative)
+	}
+	raw, e := json.Marshal(pair)
+	if e != nil {
+		return e
+	}
+	return j.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(copied).Put([]byte(key), raw) })
+}
+func (j *transferJournal) directory(rel string, i Info) error {
+	return j.save(filePair{Relative: rel, Action: "dir", Source: fileProof{Info: i}})
+}
+func (j *transferJournal) reuse(rel string, from, to syncEnd) (bool, error) {
+	var item filePair
+	found := false
+	e := j.db.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket(copied).Get([]byte("0" + rel))
+		if v == nil {
+			return nil
+		}
+		found = true
+		return json.Unmarshal(v, &item)
+	})
+	if e != nil || !found {
+		return false, e
+	}
+	if e = from.matches(rel, item.Source); e != nil {
+		return false, e
+	}
+	if e = to.matches(rel, item.Destination); e != nil {
+		return false, e
+	}
+	return true, nil
+}
+func (j *transferJournal) each(fn func(filePair) error) error {
+	return scanBolt(j.db, copied, func(_, raw []byte) error {
+		var item filePair
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return err
+		}
+		if item.Relative != "" && !safeRelative(item.Relative) {
+			return fail("移动清单路径无效")
+		}
+		return fn(item)
+	})
+}
+func absent(e error) bool { return errors.Is(e, os.ErrNotExist) || isCode(e, "not_found") }
+func (p *syncPlan) cleanupMove(resume bool) error {
+	j := p.journal
+	// No source removal until every destination has been checked.
+	err := j.each(func(pair filePair) error {
+		rel := pair.Relative
+		if pair.Action == "dir" {
+			d, ok, e := p.to.item(rel)
+			if e != nil {
+				return e
+			}
+			if !ok || !d.Dir {
+				return fail("移动目标目录缺失 %q", p.to.name(rel))
+			}
+			return nil
+		}
+		if e := p.to.matches(rel, pair.Destination); e != nil {
+			return e
+		}
+		e := p.from.matches(rel, pair.Source)
+		if resume && absent(e) {
+			return nil
+		}
+		return e
+	})
+	if err != nil {
+		return err
+	}
+	if j.state.Directory && !resume {
+		if err = p.unchangedTree(); err != nil {
+			return err
+		}
+	}
+	j.state.Cleaning = true
+	if err = writeJSON(j.path, j.state); err != nil {
+		return err
+	}
+	return j.each(func(pair filePair) error {
+		dir := pair.Action == "dir"
+		if !dir {
+			if e := p.to.matches(pair.Relative, pair.Destination); e != nil {
+				return e
+			}
+		}
+		e := p.from.removePinned(pair.Relative, pair.Source, dir)
+		if resume && absent(e) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if dir {
+			p.result.DeletedDirs++
+		} else {
+			p.result.Deleted++
+			p.result.DeletedBytes += pair.Source.Info.Size
+		}
+		return nil
+	})
+}

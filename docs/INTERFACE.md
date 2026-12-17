@@ -1,4 +1,4 @@
-# CLI v3 与控制协议 v2
+# CLI v4 与控制协议 v3
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -9,8 +9,8 @@ bucketport --host obs-site pwd --json
 bucketport --host obs-site ls /public/datasets --limit 100 --json
 bucketport --host obs-site du /public/datasets --max-depth 1 --json
 bucketport --host obs-site stat /public/datasets/v1.tar --json
-bucketport --host obs-site get /public/datasets/v1.tar ./v1.tar --json
-bucketport --profile east put ./output.bin runs/output.bin --json
+bucketport --host obs-site cp obs:/public/datasets/v1.tar local:./v1.tar --json
+bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 ```
 
 | 命令 | 成功输出 |
@@ -20,23 +20,22 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `du [OBS_DIR] [--max-depth 0或1]` | `path` 为虚拟绝对路径，`bytes`、`objects` 为总字节数、对象数。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
-| `put LOCAL OBS`、`get OBS LOCAL` | `path`、`bytes`、`sha256`、`route`。直传方向为 `client-to-obs` 或 `obs-to-client` |
-| `put --exec obs:FILE -- PROGRAM [ARG...]` 或 `put --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
+| `cp [-r]`、`mv` 普通文件或目录 | 操作摘要。`--overwrite` 授权替换已有文件。脚本冲突时不询问 |
+| `cp --exec obs:FILE -- PROGRAM [ARG...]` 或 `cp --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
 | `pending`、`pending show ID` | 当前空间的本地任务数组。含 `id`、`kind`、`target`、`busy`、`next`，可有 `completed_bytes`。`discard ID` 只清理匹配代号的临时数据并返回说明字符串 |
 | `mount`、`mount obs:ROOT DIR` | Linux 个人挂载数组。每项含 `dir`、`root`、`target`、`realm`、`name`、`socket`。`unmount DIR` 只卸载匹配的个人挂载 |
-| `sync SOURCE DESTINATION [--dry-run] [--overwrite] [--jobs N]` | 目录差异和执行摘要，见下文 |
+| `sync SOURCE DESTINATION [--dry-run] [--ignore-existing 或 --size-only] [--delete] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
 | `tar OBS_DIR local:文件.tar [--abort]` | 成功返回 path、bytes、sha256 和 route，断点类型为 tar-local。`--stdout` 替代文件名时只输出 tar，不能加 `--json` |
 | `tar OBS_DIR OBS.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
 | `link OBS` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
-| `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
-| 普通 OBS 对象间的 `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
-| `bundle create`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
-| `bundle create --append` | 新增时另有 added_files、added_bytes、added_shards、skipped_files。未变时有 unchanged、added_bytes 和 skipped_files。预演数字为本批净增量，previous_files 为之前的文件数 |
+| `rm [-r]` | 删除时返回 `removed`。预演普通目录时给出文件数和字节数 |
+| `bundle create`、`bundle replace`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
+| `bundle append` | 新增时另有 added_files、added_bytes、added_shards、skipped_files。未变时有 unchanged、added_bytes 和 skipped_files。预演数字为本批净增量，previous_files 为之前的文件数 |
 | `bundle verify` | verified_files、verified_directories、verified_bytes、verified_unique_shards、checked_payload_sha256、data_version |
-| `get -r` 指定 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
+| `cp -r` 下载 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
 | `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
 | `config default [--profile NAME 或 --host SSH_ALIAS]` | 保存或读取当前客户机的选择，例如 `{"host":"obs-site"}`。未设置时，查询返回 `null` |
 | `config jobs [N]` | 客户机个人和 SSH 入口的并发整数，范围 1–256，默认 4 |
@@ -59,16 +58,23 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 ## 单向目录同步
 
-`sync` 至少一端为 OBS。使用 `local:` 与 `obs:` 前缀。两个 OBS 目录之间也支持 `NAME:/绝对路径` 的个人入口，要求同一区域、有可访问两端的身份、物理前缀互不包含。每次只处理一个方向。目录中不允许隐含删除或跟随符号链接。兼容普通非 Bucketport 对象，同长度时优先采用对象记录的 SHA-256，没有摘要时按对象身份回读。请在数据稳定、元数据可信时运行。独立审计内容可另用 `checksum`。
+普通文件的 `cp`、`mv` 和普通目录的 `sync` 至少一端是 OBS。跨空间写明 `local:` 与 `obs:`。OBS 到 OBS 可用 `NAME:/绝对路径`，要求同一区域、有可访问两端的身份、物理前缀互不包含。`cp` 和 `mv` 遇到已有目标目录时保留源名，`cp -r 源/. 目标` 合并内容。`sync` 源末尾的 `/` 决定仅复制内容，省略时带上目录名。始终检查解析后的目标。
+
+`sync` 按大小、修改时间比较。上传在 `x-obs-meta-bucketport-mtime` 中保留源文件时间，采用 UTC RFC 3339，保留可表示的小数秒。下载恢复到目标文件系统精度。缺失或无效时采用 OBS 最后修改时间。`modified`、版本和 ETag 仍指物理对象。相同大小可能需要 HEAD，比较阶段不读取文件正文。时间相同且长度相同无法发现等长改写。`--ignore-existing` 跳过已有文件，`--size-only` 跳过同大小文件，二者互斥。`--delete` 只在源完整且允许清理目标时选用。清理阶段会扫描目标、重新核对源和待删项。
 
 | JSON 字段 | 含义 |
 | --- | --- |
-| `dry_run`、`seconds` | 是否预演和遍历阶段耗时 |
-| `scanned`、`created`、`updated`、`skipped` | 扫描文件数，新增、替换、相同跳过数。预演时为预计值 |
-| `directories_created`、`bytes`、`verification_bytes` | 新建逻辑目录数，复制内容字节数，比较时额外从 OBS 回读的字节数 |
-| `conflicts`、`failed`、`issues`、`preview` | 冲突与失败数。问题与预演变更各最多列举 20 个样例，空列表可省略 |
+| `operation`、`destination`、`dry_run`、`seconds` | 操作、最终路径、是否预演和遍历耗时 |
+| `scanned`、`created`、`updated`、`skipped` | 扫描文件数、新增、更新、跳过数。预演时为预计值 |
+| `unchanged`、`ignored`、`resumed` | 快速匹配、策略跳过、已完成任务复用，均计入跳过 |
+| `verified` | 写入后完成传输核对或查验记录时匹配的文件数。核对方式随操作而定 |
+| `directories_created`、`bytes`、`verification_bytes` | 新建逻辑目录数，传输内容字节数，比较时额外从 OBS 回读的字节数 |
+| `deleted`、`deleted_directories`、`deleted_bytes` | 已清理的文件、目录和文件字节数，预演时为预计值 |
+| `conflicts`、`failed`、`issues`、`preview` | 冲突与失败数，问题与预演变更各最多列举 20 个样例 |
 
-预演仅有冲突时退出码为 0。正式执行出现冲突，或任一模式遇到失败，退出码非零。已开始遍历时标准输出仍有摘要，标准错误含错误对象。参数、权限或入口检查失败可能只有标准错误。源数据并发变化时不保证整次同步的一致性。
+`sync --record local:新文件` 在树外写 JSONL，首行绑定入口和两端根路径，每次处理文件写一行，完成时追加记录数及前面所有行的 SHA-256。`sync 原源路径 原目标路径 --check-record local:文件` 单独使用，只读复查本批实际写入的目标身份。无需仍能枚举源。跳过项只核算分类。记录有完整性检查，不提供防篡改签名或逐字节回读保证。独立审计可用 `checksum`。
+
+冲突、传输或清理失败时退出非零。已开始遍历时标准输出仍可能有摘要，标准错误含错误对象。参数、权限或入口检查失败可能只有标准错误。源和目标没有跨操作的整体快照。`mv` 的清理阶段、`sync --delete` 及 `rm -r` 均可能部分完成。
 
 ## 传输与集成边界
 
@@ -82,9 +88,9 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。访问其他成员目录由服务返回 `denied`。个人 profile 在该位置只列自己的逻辑家目录。
 
-控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":2` 与 `"op"`。握手 `{"v":2,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
-对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`get`、`put` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端显式执行 `get` 和 `put`。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
+对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`cp`、`mv`、`sync` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端分两次执行 `cp`，先下载再上传。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
 
 支持目录容量的服务在 `hello` 中返回 `directory_usage: true`。`du` 控制请求指定已授权的实际虚拟目录、`max_depth`（0 或 1）和可选的 `marker`。每次处理一页最多 1,000 项的 OBS LIST。`usage` 响应含本页的 `bytes`、`objects`、可选的一级目录 `groups` 和用于下一页的私有标识 `next`。标识绑定身份、前缀和分组深度，客户端只在本次统计中使用。虚拟根按身份展开到家目录与可读公共目录。扫描成功时才输出最终 JSON；中断或列举失败时可重新运行命令。
 
@@ -92,13 +98,13 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 支持打包的服务在 `hello` 中返回 `pack: true`。`pack-list` 按原始键序分页返回授权前缀内的相对路径，`start` 接受随机 `pack_id`，`pack-finish` 在 OBS 端禁止覆盖。对象身份上的 `pack_id` 用于提交响应丢失后的归属核对。传输请求仍经原有数据票据和调度。
 
-普通传输的 `--jobs` 是同时传输的文件和分段总数上限。单个大文件、目录和整包恢复的窗口最多 16 路。大文件下载以 8 MiB 为区间，乱序完成，顺序校验和写入。多路时最多每 32 MiB 同步确认前缀。普通递归下载中，新建且不超过 1 MiB 的小文件用列表的 ETag 约束读取，并在发布前核对实际返回版本、最新对象身份和已有摘要。重试可以核对已发布的相同内容。普通文件传输继续使用原有 CLI 回执和控制协议。
+普通传输的 `--jobs` 是同时传输的文件和分段总数上限。单个大文件、目录和整包恢复的窗口最多 16 路。大文件下载以 8 MiB 为区间，乱序完成，顺序校验和写入。多路时最多每 32 MiB 同步确认前缀。普通递归下载中，新建且不超过 1 MiB 的小文件用列表的 ETag 约束读取，并在发布前核对实际返回版本、最新对象身份和已有摘要。重试可以核对已发布的相同内容。普通文件命令输出统一操作摘要，程序输出流保留单对象回执。
 
 ## 逻辑路径与物理对象
 
 `obs:` 指定当前连接的虚拟路径，`local:` 指客户机路径。JSON 回执使用解析后的路径。命令位置、补全和方向由 paths.go 统一定义。shell 及非交互命令共享参数规则。cat、less、head、tail 输出文件内容。bundle samples 输出带版本头的 JSONL。
 
-物理对象消费者使用 `object stat obs:PATH`、`object checksum obs:PATH`，成功回执和错误码沿用 stat、checksum。它们只查询实际键。普通 stat、checksum、ls、get 可解析逻辑文件。需要 OMS 或下载链接时，先把成员复制为普通对象，或用 tar 导出。
+物理对象消费者使用 `object stat obs:PATH`、`object checksum obs:PATH`，成功回执和错误码沿用 stat、checksum。它们只查询实际键。普通 stat、checksum、ls、cp 可解析逻辑文件。需要 OMS 或下载链接时，先把成员复制为普通对象，或用 tar 导出。
 
 Linux system 入口的 `bundle info obs:ROOT --json` 在当前挂载命名空间可见该站点挂载时增加 mount_path。`ls /home --json` 在成员目录项给出 uid。`prefetch obs:ROOT` 不带子路径时返回挂载累计计数。可指定普通对象及 bundle 相对文件名，末尾带 `/` 表示目录。单文件加 `--range OFFSET,LENGTH` 提示字节范围。挂载 socket 支持 `paths`、`directories` 和 `ranges`，上限合计 4096 项、请求最多 1 MiB。目录只准备元数据。异步返回 `accepted`，同步成功返回 `complete`。见[训练接口](TRAINING.md)。
 

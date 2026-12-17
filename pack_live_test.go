@@ -122,8 +122,8 @@ func TestLiveOBSPack(t *testing.T) {
 			t.Fatal(r)
 		}
 		retry, err := c.pack(src, dst, false)
-		if err != nil || retry != r {
-			t.Fatalf("idempotent receipt: %v %v", retry, err)
+		if !isCode(err, "exists") || retry != nil {
+			t.Fatalf("a new command must not reuse a completed receipt: %v %v", retry, err)
 		}
 		if p, e := c.list(path.Join(base, "work"), "", 1, true); e != nil || len(p.Entries) != 0 {
 			t.Fatal("retained scratch inventory", e)

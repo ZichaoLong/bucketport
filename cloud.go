@@ -232,6 +232,7 @@ func (c *Cloud) downloadLink(key string) (*downloadLink, error) {
 }
 
 type Info struct {
+	Mtime    string  `json:"mtime,omitempty"`
 	Bundle   string  `json:"bundle,omitempty"`
 	UID      *uint32 `json:"uid,omitempty"`
 	PackID   string  `json:"pack_id,omitempty"`
@@ -257,7 +258,7 @@ func (c *Cloud) headVersion(key, version string) (Info, error) {
 		return Info{}, cloudErr(e)
 	}
 	format := o.Metadata["bucketport-format"]
-	return Info{PackID: o.Metadata["bucketport-pack"], Archive: format == "indexed-tar-v2" || format == "archive-revisions-v3", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
+	return Info{Mtime: canonicalTime(o.Metadata["bucketport-mtime"]), PackID: o.Metadata["bucketport-pack"], Archive: format == "indexed-tar-v2" || format == "archive-revisions-v3", Size: o.ContentLength, ETag: strings.Trim(o.ETag, "\""), Version: o.VersionId, SHA: o.Metadata["sha256"], Modified: o.LastModified.UTC().Format(time.RFC3339)}, nil
 }
 
 type Page struct {
@@ -349,7 +350,7 @@ func (c *Cloud) del(key string, expected *Info) error {
 	_, e := c.api.DeleteObject(in)
 	return cloudErr(e)
 }
-func (c *Cloud) start(key, sha, packID string, overwrite bool) (string, error) {
+func (c *Cloud) start(key, sha, packID string, overwrite bool, mtime string) (string, error) {
 	if e := c.available(key, overwrite); e != nil {
 		return "", e
 	}
@@ -359,6 +360,12 @@ func (c *Cloud) start(key, sha, packID string, overwrite bool) (string, error) {
 	in.ContentType = "application/octet-stream"
 	if sha != "" {
 		in.Metadata = map[string]string{"sha256": sha}
+	}
+	if mtime != "" {
+		if in.Metadata == nil {
+			in.Metadata = map[string]string{}
+		}
+		in.Metadata["bucketport-mtime"] = mtime
 	}
 	if packID != "" {
 		in.Metadata = map[string]string{"bucketport-pack": packID}
@@ -446,6 +453,19 @@ func (c *Cloud) copyFrom(src *Cloud, source, target string, origin Info, overwri
 		in := &obs.CopyObjectInput{CopySourceBucket: src.profile.Bucket, CopySourceKey: source, CopySourceVersionId: origin.Version, CopySourceIfMatch: "\"" + origin.ETag + "\""}
 		in.Bucket = c.profile.Bucket
 		in.Key = target
+		if origin.Mtime == "" && origin.fileTime() != "" {
+			meta, er := c.api.GetObjectMetadata(&obs.GetObjectMetadataInput{Bucket: src.profile.Bucket, Key: source, VersionId: origin.Version})
+			if er != nil {
+				return cloudErr(er)
+			}
+			in.MetadataDirective = "REPLACE"
+			in.HttpHeader = meta.HttpHeader
+			in.Metadata = meta.Metadata
+			if in.Metadata == nil {
+				in.Metadata = map[string]string{}
+			}
+			in.Metadata["bucketport-mtime"] = origin.fileTime()
+		}
 		var o *obs.CopyObjectOutput
 		var e error
 		if overwrite {
@@ -460,7 +480,7 @@ func (c *Cloud) copyFrom(src *Cloud, source, target string, origin Info, overwri
 			return fail("copy returned no object identity")
 		}
 	} else {
-		id, e := c.start(target, origin.SHA, "", overwrite)
+		id, e := c.start(target, origin.SHA, "", overwrite, origin.fileTime())
 		if e != nil {
 			return e
 		}

@@ -1,6 +1,6 @@
 # Bucketport
 
-Bucketport 是华为云 OBS 的终端文件管理器，客户端支持 Linux、macOS 和 Windows，共享站点服务运行在 Linux 上。可以像用 FTP 一样执行 `cd`、`ls`、`du`、`put`、`get`、`sync`、`fetch`、`cp`、`mv` 和 `rm`，也可以从脚本调用同一套命令。文件通过 HTTPS 在运行命令的机器和 OBS 之间传输。
+Bucketport 是华为云 OBS 的终端文件管理器。客户端支持 Linux、macOS 和 Windows，共享站点运行在 Linux。用 `cp` 上传和下载，`mv` 移动，`sync` 单向更新普通目录。文件经 HTTPS 在运行命令的机器与 OBS 之间传输。
 
 日常文件直接上传。大量小文件可合成一个 **bundle**，按原目录浏览、恢复和训练。Linux 只读挂载提供文件路径。见[存储方式选择](docs/PRODUCT.md)和[训练读取](docs/TRAINING.md)。
 
@@ -22,17 +22,17 @@ bucketport shell
 ```text
 ls /public
 pwd
-put -r local:./dir obs:dir
+cp -r local:./dir obs:dir
 ls dir
 cat dir/report.txt
-get -r obs:dir local:./dir-copy
-help put
+cp -r obs:dir local:./dir-copy
+help cp
 exit
 ```
 
-`put -r` 将目录内的普通文件逐个上传，每个文件都可单独浏览和取回，默认保留本地源。传输期间终端会显示已核验文件数、字节数、速度和当前活动。脚本可执行 `bucketport --host obs-site put -r ./dir dir --json`。来源和目标写成 `local:` 和 `obs:`。方向固定的 `put` 和 `get` 可以省略前缀。大量小文件可用 `bundle create local:./images obs:images`，也可从 OBS 普通目录创建。分批上传见[追加与核验](docs/BUNDLE.md#本地只能容纳一批)。进入带有 `[bundle]` 的目录即可按路径读取。[用户指南](docs/USER.md)
+写明 `local:` 和 `obs:` 就能看出方向。`cp -r` 复制目录，目标是已有目录时会保留源目录名。只复制里面的内容用 `cp -r local:./dir/. obs:dir/`。同名文件在交互终端询问，脚本默认拒绝覆盖。大量稳定的小文件可用 [bundle](docs/BUNDLE.md) 保存。
 
-**反复备份同一个目录**　先用 `sync local:./runs obs:runs --dry-run` 预览差异。去掉 `--dry-run` 后补齐缺少的文件，保留冲突。需要替换内容不同的文件时显式加 `--overwrite`。目标独有的文件始终保留。[单向同步](docs/USER.md#单向同步普通目录)
+**反复备份同一个目录**　先用 `sync local:./runs/ obs:runs/ --dry-run` 看差异。去掉 `--dry-run` 后补齐缺少的文件，大小或修改时间不同就更新，目标独有的文件默认保留。分批上传时不要加 `--delete`。[单向同步与批次记录](docs/USER.md#单向同步普通目录)
 
 **手上有下载链接，磁盘放不下整个文件**　运行 `bucketport --host obs-site fetch --url-stdin obs:downloads/data.bin`，按提示粘贴 HTTPS 文件直链。下载和上传都走发起端的网络。中断后重跑可续传。详见[直链存入 OBS](docs/USER.md#直链存入-obs)。
 
@@ -55,8 +55,8 @@ link exports/example.tar
 在运行 Docker 的机器上执行下列命令。Bucketport 读取标准输出，确认程序成功退出后才发布。恢复时 Docker 仍需要镜像和临时空间。
 
 ```sh
-bucketport put --exec obs:images/env.tar -- docker save env:dev
-bucketport put --exec obs:archives/project.tar -- tar -cf - ./project
+bucketport cp --exec obs:images/env.tar -- docker save env:dev
+bucketport cp --exec obs:archives/project.tar -- tar -cf - ./project
 bucketport cat obs:images/env.tar | docker load
 ```
 
@@ -97,7 +97,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v3.1.0-darwin-arm64
+package=bucketport-v4.0.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -107,7 +107,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v3.1.0-windows-amd64'
+$package = 'bucketport-v4.0.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -121,7 +121,7 @@ bucketport --version
 
 个人安装将程序放在用户主目录的 `.local/bin`。请把该目录加入用户的 PATH，使新终端也能找到程序。共享站点的管理员在 Linux 上使用下节的 `install --system`。Windows 和 macOS 可通过 OpenSSH 连接站点，也可直接用个人配置连接 OBS。
 
-**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `eval "$(bucketport completion bash)"`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如 `put` 先补全本机文件，`get` 先补全 OBS 对象。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
+**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `eval "$(bucketport completion bash)"`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如输入 `cp local:./` 补全本地文件，输入 `cp obs:` 补全 OBS 路径。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
 
 ## 共享站点
 
@@ -163,12 +163,12 @@ bucketport --host obs-site shell
 pwd
 ls /home
 ls /public
-put ./README.md notes/readme.md
-get notes/readme.md ./readme-from-obs.md
+cp local:./README.md obs:notes/readme.md
+cp obs:notes/readme.md local:./readme-from-obs.md
 exit
 ```
 
-`ls /home` 列出本站已绑定且仍有资格访问的成员目录名。每个成员只能进入和读写自己的家目录。所有成员都可下载 `/public` 中的文件，管理员可向其中上传。笔记本上的 `put` 读取笔记本文件，`get` 写回笔记本。脚本可执行 `bucketport --host obs-site ls /public --json`。
+`ls /home` 列出本站已绑定且仍有资格访问的成员目录名。每个成员只能进入和读写自己的家目录。所有成员都可下载 `/public` 中的文件，管理员可向其中上传。从笔记本运行命令时，`local:` 指笔记本。脚本可执行 `bucketport --host obs-site ls /public --json`。
 
 ## 个人多区域
 
@@ -236,11 +236,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v3.1.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/bucketport-v3.1.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v3.1.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v4.0.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/bucketport-v4.0.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v4.0.0/SHA256SUMS

@@ -67,16 +67,16 @@ func welcome(w io.Writer) error {
 	fmt.Fprintln(w)
 	rows := textRows{
 		{"ls   cd   pwd   cat   less", "浏览文件"},
-		{"put 本地路径 OBS路径", "上传"},
-		{"get OBS路径 本地路径", "下载"},
-		{"sync local:源目录 obs:目标目录", "单向同步，也可反向"},
+		{"cp local:文件 obs:目录/", "上传"},
+		{"cp obs:文件 local:目录/", "下载"},
+		{"sync local:源目录/ obs:目标目录/", "单向同步，也可反向"},
 		{"fetch 链接 obs:目标文件", "从 HTTPS 直链传入 OBS"},
 		{"cp   mv   rm   mkdir", "管理文件"},
 	}
 	if e := rows.print(w); e != nil {
 		return e
 	}
-	fmt.Fprintln(w, "\n  put 和 get 上传下载目录需加 -r 参数\n  [bundle] 内部只读。大量小文件如何打包，见 help bundle")
+	fmt.Fprintln(w, "\n  cp 复制目录加 -r。sync 默认更新同名文件，详见 help sync\n  [bundle] 内部只读。大量小文件如何打包，见 help bundle")
 	_, e := fmt.Fprint(w, "\n  help all 查看更多命令，help <命令> 查看用法\n\n")
 	return e
 }

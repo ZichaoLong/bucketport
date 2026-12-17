@@ -17,7 +17,7 @@ python3 benchmarks/matrix.py report runs.jsonl --output comparison
 请先确认有权使用的独立测试前缀和容量。自行把 `fixture/data` 发布到该前缀。普通对象与 bundle 分开放。命令使用同一个清单，前缀应直接包含 `00000` 等目录。
 
 ```sh
-bucketport put -r local:fixture/data obs:test/ordinary
+bucketport cp -r local:fixture/data obs:test/ordinary
 bucketport bundle create local:fixture/data obs:test/packed
 python3 benchmarks/matrix.py restore fixture --tool bucketport --source obs:test/ordinary --label ordinary --results runs.jsonl
 python3 benchmarks/matrix.py restore fixture --tool shell --source obs:test/packed --label bundle --results runs.jsonl

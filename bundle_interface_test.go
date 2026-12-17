@@ -11,21 +11,18 @@ import (
 
 func TestLocationRules(t *testing.T) {
 	c := &Client{cwd: "/home/member", localDir: t.TempDir()}
-	for _, line := range []string{"put obs:a obs:b", "get local:a local:b", "cp local:x y", "mv local:x local:y", "cp obs://bucket/a obs:b", "bundle create images obs:run", "bundle repack obs:a b", "rm local:name", "cat obs:a/" + datasetMarker, "bundle create local:dir local:bad"} {
+	for _, line := range []string{"cp obs://bucket/a obs:b", "bundle create images obs:run", "bundle repack obs:a b", "rm local:name", "cat obs:a/" + datasetMarker, "bundle create local:dir local:bad"} {
 		if _, _, e := c.route(strings.Fields(line), options{}); e == nil {
 			t.Errorf("accepted %q", line)
 		}
 	}
-	for _, line := range []string{"cp obs:old obs:new", "mv obs:x local:y", "mv local:y obs:x", "bundle create local:dir obs:run", "bundle repack obs:a obs:b", "bundle abort local:images obs:run", "put y x", "get x y"} {
+	for _, line := range []string{"cp obs:old obs:new", "mv obs:x local:y", "mv local:y obs:x", "bundle create local:dir obs:run", "bundle repack obs:a obs:b", "bundle abort local:images obs:run"} {
 		o := options{b: map[string]bool{}}
 		a, _, e := c.route(strings.Fields(line), o)
 		if e != nil {
 			t.Fatal(line, e)
 		}
-		if strings.HasPrefix(line, "mv obs:") && (a[0] != "get" || a[2] != filepath.Join(c.localDir, "y") || !o.b["move-out"]) {
-			t.Fatal(a)
-		}
-		if strings.HasPrefix(line, "mv local:") && (a[0] != "put" || a[2] != "/home/member/x" || !o.b["remove-source"]) {
+		if strings.HasPrefix(line, "mv ") && a[0] != "mv" {
 			t.Fatal(a)
 		}
 	}
@@ -41,12 +38,10 @@ func TestLocationRules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(c.localDir, "hello world"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := completions(c, []string{"put"}, "local:hel"); !slices.Equal(got, []string{"local:hello world"}) {
+	if got := completions(c, []string{"cp"}, "local:hel"); !slices.Equal(got, []string{"local:hello world"}) {
 		t.Fatal(got)
 	}
-	if _, handled, e := c.files([]string{"abort-put", "file", "target"}, options{}); e != nil || handled {
-		t.Fatal(handled, e)
-	}
+
 }
 func TestStreamedTextRanges(t *testing.T) {
 	long := strings.Repeat("x", 280000)

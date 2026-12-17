@@ -3,111 +3,146 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"os"
 	"path"
-	"strings"
 )
 
 func (r *dsMemberReader) ReadAt(buf []byte, off int64) (int, error) { return r.d.readAt(r.f, buf, off) }
-func (c *Client) transferOBS(a []string, o options) (any, bool, error) {
-	src, sp, closeSrc, e := c.endpoint(a[1])
-	if e != nil {
-		return nil, true, e
+func (p *syncPlan) bundleTransfer(d *dsRead, rel string, f dsFile, o options, exists bool) (any, error) {
+	move := p.op == "mv"
+	if move && (rel != "" || d.m.Revision != 0) {
+		return nil, fail("bundle 成员只读，多版本包请用 cp -r 复制当前版本，核对后单独清理旧包")
 	}
-	defer closeSrc()
-	dst, dp, closeDst, e := c.endpoint(a[2])
-	if e != nil {
-		return nil, true, e
+	if p.to.c == nil {
+		o.b["recursive"] = f.Dir
+		o.b["move-out"] = move
+		return d.restoreWith(rel, p.to.root, f, o, p)
 	}
-	defer closeDst()
-	move := a[0] == "mv"
-	if move {
-		if sp == src.h.Home || sp == "/public" || sp == "/home" || sp == "/" {
-			return nil, true, fail("不能移动空间根目录")
+	dst := p.to.c
+	if f.Dir && p.journal != nil && !exists {
+		p.journal.started = true
+	}
+	if f.Dir && rel == "" {
+		if exists {
+			pg, e := dst.readPage(p.to.root, "", 2)
+			if e != nil {
+				return nil, e
+			}
+			if pg.MarkerObject || len(pg.Entries) != 1 || pg.Entries[0].Key != datasetObjects || !pg.Entries[0].Dir {
+				return nil, fail("整包复制需要新目标，替换请用 bundle replace")
+			}
 		}
-		if _, e = src.s.Call(Request{Op: "allow-write", Path: sp}); e != nil {
-			return nil, true, e
+		if len(d.m.Parents) > 0 {
+			if dst != d.client {
+				return nil, fail("多代 bundle 请先用 bundle repack 在原空间创建独立副本")
+			}
+			if !o.b["json"] {
+				fmt.Fprintln(os.Stderr, "多代 bundle 将通过客户机重新打包完整数据，预计读取", readableSize(d.m.Bytes))
+			}
+			o.v["build-kind"] = "repack"
+			return dst.buildDataset(d.root, p.to.root, o, true)
 		}
-	}
-	if strings.HasSuffix(a[2], "/") {
-		dp = path.Join(dp, path.Base(sp))
-	}
-	if e = dst.writable(dp); e != nil {
-		return nil, true, e
-	}
-	d, rel, e := src.findDataset(sp)
-	if e != nil {
-		return nil, true, e
-	}
-	if d != nil && move && rel != "" {
-		return nil, true, bundleReadOnly(d.root)
-	}
-	if o.b["dry-run"] {
-		return map[string]any{"dry_run": true, "source": sp, "target": dp, "remove_source": move, "bundle": d != nil}, true, nil
-	}
-	if d == nil {
-		return nil, false, nil
-	}
-	f, e := d.lookup(rel)
-	if e != nil {
-		return nil, true, e
-	}
-	if f.Dir {
-		if rel != "" {
-			return nil, true, fail("复制整个 bundle 请指定其根目录，取回子目录请用 get -r")
+		if p.dry {
+			return map[string]any{"dry_run": true, "bundle": true, "destination": p.to.root, "bytes": d.m.Bytes, "files": d.m.Files, "remove_source": move}, nil
 		}
-		if !o.b["recursive"] {
-			return nil, true, fail("整个 bundle 请加 -r")
-		}
-		if src.h.Realm == dst.h.Realm && (within(sp, dp) || within(dp, sp)) {
-			return nil, true, fail("源和目标不能重叠")
-		}
-		if move && d.m.Revision != 0 {
-			return nil, true, fail("源有多个版本，先 cp -r 复制当前版本，检查后再删除")
-		}
-		v, e := dst.cloneBundle(d, dp, o)
+		o.v["build-kind"] = "clone-" + d.m.id()
+		v, e := dst.cloneBundle(d, p.to.root, o)
 		if e == nil && move {
-			current, err := latestPublication(src, sp)
-			if err != nil {
-				return nil, true, err
-			}
-			if current.id() != d.m.id() {
-				return nil, true, fail("源版本已变化，保留源")
-			}
 			_, e = d.removeMovedBundle()
 		}
-		clear(c.pages)
-		return v, true, e
+		return v, e
 	}
-	if o.b["recursive"] {
-		return nil, true, fail("单个文件不需要 -r")
-	}
-	reader := &dsMemberReader{d: d, f: f}
 	d.cache = newDatasetCache(128 << 20)
+	write := func(v dsFile) error {
+		name := p.to.root
+		if f.Dir {
+			name = p.to.name(datasetRelative(rel, v.Path))
+		}
+		if e := dst.writable(name); e != nil {
+			return e
+		}
+		old, present, e := (syncEnd{dst, name}).item("")
+		if e != nil {
+			return e
+		}
+		if present && old.Dir != v.Dir {
+			return fail("类型冲突 %q", name)
+		}
+		if v.Dir {
+			if !present && !p.dry {
+				_, e = dst.directoryCommand("mkdir", name)
+			}
+			return e
+		}
+		p.result.Scanned++
+		if present && p.journal != nil && p.journal.resuming && verified(old, v.Hash, v.Bytes) {
+			p.result.Resumed++
+			p.result.Skipped++
+			return nil
+		}
+		if present && !p.overwrite {
+			yes, e := p.conflict(name)
+			if e != nil {
+				return e
+			}
+			if !yes {
+				p.result.Ignored++
+				p.result.Skipped++
+				return nil
+			}
+		}
+		if !p.dry {
+			if e := copyMember(d, v, dst, name, present); e != nil {
+				return e
+			}
+			p.result.Verified++
+		}
+		if present {
+			p.result.Updated++
+		} else {
+			p.result.Created++
+		}
+		p.result.Bytes += v.Bytes
+		return nil
+	}
+	var e error
+	if f.Dir {
+		e = d.subtree(rel, write)
+	} else {
+		e = write(f)
+	}
+	return p.result, e
+}
+func copyMember(d *dsRead, f dsFile, dst *Client, dp string, overwrite bool) error {
+	sp := path.Join(d.root, f.Path)
+	var e error
+	reader := &dsMemberReader{d: d, f: f}
+
 	if f.Bytes <= 2*block {
 		buf, err := io.ReadAll(reader)
 		if err != nil {
-			return nil, true, err
+			return err
 		}
 		if dsHash(buf) != f.Hash {
-			return nil, true, fail("bundle 内容校验失败")
+			return fail("bundle 内容校验失败")
 		}
-		_, e = dst.send(Request{Op: "put", Path: dp, SHA: f.Hash, MD5: md5String(buf), Overwrite: o.b["overwrite"]}, bytes.NewReader(buf), f.Bytes)
+		_, e = dst.send(Request{Op: "put", Path: dp, SHA: f.Hash, MD5: md5String(buf), Overwrite: overwrite}, bytes.NewReader(buf), f.Bytes)
 	} else {
-		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, o.b["overwrite"], nil, nil)
+		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, overwrite, nil, nil)
 	}
 	if e != nil {
-		return nil, true, e
+		return e
 	}
 	i, e := dst.stat(dp)
 	if e != nil {
-		return nil, true, e
+		return e
 	}
 	if !verified(i, f.Hash, f.Bytes) {
-		return nil, true, fail("复制后校验失败")
+		return fail("复制后校验失败")
 	}
-	clear(c.pages)
-	return receipt{Path: dp, Size: f.Bytes, SHA: f.Hash, Route: "bundle-to-obs"}, true, nil
+	return nil
 }
 
 // Sidecar names bind to the index. Their contents have a separate digest.

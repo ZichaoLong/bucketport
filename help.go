@@ -10,20 +10,23 @@ import (
 type commandDoc struct{ usage, description, flags, example string }
 
 var commands = map[string]commandDoc{
-	"fetch":             {"fetch URL obs:FILE", "在运行命令的设备上边下载边上传，不落地完整文件。仅支持 HTTPS 文件直链。\n  签名链接请用 fetch --url-stdin obs:FILE，避免写入命令历史和进程参数。\n  中断后用同一目标和选项重跑，可更换过期链接。缺少可靠标识时会重读已传部分。\n  建议传入发布方提供的 --sha256。默认不覆盖。--verify 会多读一遍 OBS 文件。\n  fetch --abort obs:FILE 放弃未完成的分段，保留已发布对象。", "url-stdin sha256 verify overwrite dry-run abort", "fetch --url-stdin obs:downloads/data.bin"},
-	"bundle abort":      {"bundle abort local:SOURCE|obs:SOURCE obs:DEST", "放弃当前客户端的未发布构建，保留已经发布的版本。", "shard-mib", "bundle abort local:./images obs:images"},
-	"bundle retire":     {"bundle retire obs:ROOT --generation ID", "确认旧版本没有读者后，回收指定非当前版本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
-	"cat":               {"cat PATH", "输出文件原始内容。向管道或文件输出时，普通大对象按顺序交付并行读取的区间。", "jobs", "cat README.md"},
-	"less":              {"less PATH", "分页阅读文本，非交互终端直接输出。", "", "less README.md"},
-	"head":              {"head PATH", "显示开头若干行，默认 10 行。", "lines", "head -n 20 README.md"},
-	"tail":              {"tail PATH", "显示结尾若干行，默认 10 行。", "lines", "tail -n 20 run.log"},
-	"mkdir":             {"mkdir OBS_DIR", "创建 OBS 空目录。", "", "mkdir results"},
-	"rmdir":             {"rmdir OBS_DIR", "删除空的 OBS 目录。", "", "rmdir results"},
-	"object":            {"object stat|checksum KEY", "操作单个物理 OBS 对象，适用于 OMS。", "", "object stat inputs/data.bin"},
-	"object stat":       {"object stat KEY", "查看实际对象身份。", "", "object stat inputs/data.bin"},
-	"object checksum":   {"object checksum KEY", "按预期身份流式回读实际对象。", "etag version-id", "object checksum inputs/data.bin"},
-	"bundle":            {"bundle ACTION", "bundle 是可像目录一样浏览的只读文件集合，适合大量小文件。", "", "help bundle create"},
-	"bundle create":     {"bundle create local:SOURCE|obs:SOURCE obs:DEST", "从本地或 OBS 目录、tar、tar.zst 创建 bundle。后续批次用 --append。布局见 help layout。", "preview-index samples layout shard-mib dry-run overwrite append remove-source jobs", "bundle create local:./images obs:training/v1 --layout local:./layout.json"},
+	"fetch":           {"fetch URL obs:FILE", "在运行命令的设备上边下载边上传，不落地完整文件。仅支持 HTTPS 文件直链。\n  签名链接请用 fetch --url-stdin obs:FILE，避免写入命令历史和进程参数。\n  中断后用同一目标和选项重跑，可更换过期链接。缺少可靠标识时会重读已传部分。\n  建议传入发布方提供的 --sha256。默认不覆盖。--verify 会多读一遍 OBS 文件。\n  fetch --abort obs:FILE 放弃未完成的分段，保留已发布对象。", "url-stdin sha256 verify overwrite dry-run abort", "fetch --url-stdin obs:downloads/data.bin"},
+	"bundle abort":    {"bundle abort local:SOURCE|obs:SOURCE obs:DEST", "放弃当前客户端的未发布构建，保留已经发布的版本。", "shard-mib", "bundle abort local:./images obs:images"},
+	"bundle retire":   {"bundle retire obs:ROOT --generation ID", "确认旧版本没有读者后，回收指定非当前版本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
+	"cat":             {"cat PATH", "输出文件原始内容。向管道或文件输出时，普通大对象按顺序交付并行读取的区间。", "jobs", "cat README.md"},
+	"less":            {"less PATH", "分页阅读文本，非交互终端直接输出。", "", "less README.md"},
+	"head":            {"head PATH", "显示开头若干行，默认 10 行。", "lines", "head -n 20 README.md"},
+	"tail":            {"tail PATH", "显示结尾若干行，默认 10 行。", "lines", "tail -n 20 run.log"},
+	"mkdir":           {"mkdir OBS_DIR", "创建 OBS 空目录。", "", "mkdir results"},
+	"rmdir":           {"rmdir OBS_DIR", "删除空的 OBS 目录。", "", "rmdir results"},
+	"object":          {"object stat|checksum KEY", "操作单个物理 OBS 对象，适用于 OMS。", "", "object stat inputs/data.bin"},
+	"object stat":     {"object stat KEY", "查看实际对象身份。", "", "object stat inputs/data.bin"},
+	"object checksum": {"object checksum KEY", "按预期身份流式回读实际对象。", "etag version-id", "object checksum inputs/data.bin"},
+	"bundle":          {"bundle ACTION", "bundle 是可像目录一样浏览的只读文件集合，适合大量小文件。", "", "help bundle create"},
+
+	"bundle create":     {"bundle create local:SOURCE|obs:SOURCE obs:DEST", "从本地或 OBS 目录、tar、tar.zst 创建新 bundle。布局见 help layout。", "preview-index samples layout shard-mib dry-run remove-source jobs", "bundle create local:./images obs:training/v1 --layout local:./layout.json"},
+	"bundle append":     {"bundle append local:DIR|obs:DIR obs:ROOT", "追加到已有 bundle，保留原分片。同名同内容跳过，不同内容停止。", "layout shard-mib dry-run jobs", "bundle append local:./batch02 obs:images"},
+	"bundle replace":    {"bundle replace local:SOURCE|obs:SOURCE obs:ROOT", "以本次完整输入替换已有 bundle。未包含的旧文件将不再可见。", "preview-index samples layout shard-mib dry-run jobs", "bundle replace local:./images obs:images --dry-run"},
 	"bundle index":      {"bundle index ROOT", "逐行输出文件与物理区间映射，--path 可重复指定包内相对路径。", "path", "bundle index obs:images --path scene/a.jpg"},
 	"bundle reindex":    {"bundle reindex ROOT", "补目录统计与压缩映射，复核逻辑内容，不改数据分片。", "dry-run", "bundle reindex obs:images --dry-run"},
 	"bundle info":       {"bundle info ROOT", "查看布局、内容版本和本机训练挂载路径。", "", "bundle info training/v1"},
@@ -33,7 +36,7 @@ var commands = map[string]commandDoc{
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
 	"tar":               {"tar obs:目录 (local:文件.tar | obs:文件.tar | --stdout)", "将普通目录或 bundle 子目录导出为标准 tar。写到文件时可用原命令续传。", "abort stdout jobs", "tar obs:images local:./images.tar"},
-	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 put。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
+	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":               {"pwd", "显示 local 和 obs 工作目录。", "", "pwd"},
@@ -42,46 +45,48 @@ var commands = map[string]commandDoc{
 	"ls":                {"ls [OBS_DIR]", "浏览本身份可见的目录。[bundle] 目录内只读。", "refresh limit cursor shards", "ls /public"},
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
 	"stat":              {"stat OBS", "查看对象大小和身份。", "", "stat runs/log.txt"},
-	"sync":              {"sync SOURCE DESTINATION", "单向同步目录内容，两端写明 local: 或 obs:。新增缺少的文件，跳过相同内容。\n  内容不同默认保留并报告冲突，加 --overwrite 才更新。不删除目标多余文件。\n  --dry-run 预演可能回读缺少摘要的对象。请在目录稳定时执行。bundle 请使用 get -r。", "overwrite jobs dry-run", "sync local:./project obs:project --dry-run"},
-	"put":               {"put LOCAL OBS", "上传单个文件，-r 上传目录。默认保留源文件，不覆盖目标。\n  普通文件中断后可重跑。放弃传输见 help pending。\n  在系统终端直接上传程序输出，无需保存中间文件\n    bucketport put --exec obs:images/env.tar -- docker save env:dev\n    bucketport put --exec obs:backup.tar -- tar -cf - ./project\n  程序失败不发布，重试需从头生成。管道高级用法见 help stream。", "exec stdin sha256 verify trust-eof recursive overwrite remove-source jobs dry-run", "put -r ./runs runs"},
-	"get":               {"get OBS LOCAL", "下载单个文件，-r 下载目录。已有不同内容的目标需要显式覆盖。", "recursive overwrite jobs dry-run", "get -r runs/exp01 ./exp01"},
-	"link":              {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
-	"cp":                {"cp SOURCE TARGET", "OBS 内可省略前缀。跨空间时写明 local: 和 obs:。", "recursive overwrite dry-run jobs", "cp local:./notes.txt obs:notes.txt"},
-	"mv":                {"mv SOURCE TARGET", "复制、核验再删除。跨空间写明 local: 和 obs:。移动时请暂停修改源。", "recursive overwrite dry-run jobs", "mv obs:old.txt obs:new.txt"},
-	"rm":                {"rm OBS", "删除对象或整个前缀。bundle 仅可整份回收。", "recursive dry-run", "rm -r old-snapshot"},
-	"view":              {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
-	"pending":           {"pending [show ID | discard ID]", "只列当前电脑和入口有记录的未完成任务。重跑原命令可恢复可续传的任务。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
-	"pending show":      {"pending show ID", "查看任务和恢复方式。", "", "pending show ID"},
-	"pending discard":   {"pending discard ID", "取消未完成传输，清理对应临时数据。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
-	"abort-put":         {"abort-put LOCAL OBS", "从当前客户端的断点记录取消未完成的上传。", "", "abort-put large.bin large.bin"},
-	"config":            {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
-	"config default":    {"config default [--profile NAME | --host SSH_ALIAS]", "查看或保存当前客户机的默认连接。", "", "config default --host obs-site"},
-	"config jobs":       {"config jobs [N]", "查看或设置个人和 SSH 客户机的直传并发。", "", "config jobs 8"},
-	"status":            {"status", "查看实际连接、身份来源、虚拟路径及传输并发。", "", "--profile system status"},
-	"profile":           {"profile ACTION", "管理个人 OBS 空间。", "", "profile list"},
-	"profile add":       {"profile add NAME --region REGION --root obs://BUCKET/PREFIX/ --credential REF", "登记个人空间，同名配置将更新。", "region root credential home", "profile add east --region cn-east-4 --root obs://example/work/ --credential mykey"},
-	"profile list":      {"profile list", "列出本机配置的个人空间。", "", "profile list --json"},
-	"profile show":      {"profile show NAME", "查看区域、桶、前缀、家目录和凭据引用。", "", "profile show east --json"},
-	"profile remove":    {"profile remove NAME", "删除个人空间配置。", "", "profile remove east"},
-	"profile export":    {"profile export FILE", "导出个人空间定义。默认入口和凭据路径属于各客户机。", "", "profile export profiles.json"},
-	"profile import":    {"profile import FILE", "导入个人空间定义。", "", "profile import profiles.json"},
-	"credential":        {"credential ACTION", "管理当前用户的凭据引用。", "", "help credential bind"},
-	"credential bind":   {"credential bind REF --file CSV", "将引用绑定到当前用户的 AK/SK 文件。", "file", "credential bind mykey --file ./keys.csv"},
-	"site":              {"site ACTION", "管理当前 Linux 机器上的共享站点。", "", "site limits"},
-	"site configure":    {"site configure --region REGION --root URI --credentials-file CSV --admins LOGIN[,LOGIN]", "配置系统站点身份及访问范围。", "region root credentials-file admins members", "site configure --help"},
-	"site limits":       {"site limits", "查看本机站点已生效的限额与占用。", "", "site limits --json"},
-	"site limits set":   {"site limits set [--per-command N --per-user N --total N --control-uid N --control-total N]", "设置站点直传和控制请求限额，重启服务生效。", "per-command per-user total control-uid control-total", "site limits set --per-command 4 --per-user 8 --total 32"},
-	"completion":        {"completion bash|zsh|powershell", "输出指定命令行的补全脚本。", "", "completion bash"},
-	"version":           {"version", "显示版本。", "", "version"},
-	"help":              {"help [COMMAND [ACTION]]", "查看命令的说明和示例。", "", "help profile add"},
-	"install":           {"install --user|--system", "安装程序、补全和相应服务文件。", "user system", "install --user"},
-	"uninstall":         {"uninstall --user|--system", "卸载程序，保留配置。", "user system dry-run", "uninstall --user --dry-run"},
-	"purge":             {"purge --user|--system", "清除相应范围内由安装器管理的程序、配置和本地状态。", "user system dry-run checkpoints-only", "purge --user --dry-run"},
-	"members":           {"members export|import FILE", "管理员管理站点 UID 绑定。", "", "members export bindings.json"},
-	"service":           {"service ACTION --user|--system", "管理 Linux 服务。", "user system", "service status --system"},
-	"bridge":            {"bridge", "SSH 控制通道入口。", "", "bridge --help"},
-	"serve":             {"serve --user|--system", "启动服务前台进程。", "user system", "serve --system"},
-	"exit":              {"exit", "退出交互 shell。", "", "exit"}, "quit": {"quit", "退出交互 shell。", "", "quit"},
+
+	"sync": {"sync SOURCE DESTINATION", "单向更新普通目录。以源为准，大小或修改时间不同就更新，目标独有文件默认保留。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。无需读取文件正文来判断变化。\n  分批汇入同一目录请勿使用 --delete。清理本地数据前请核对跳过项。\n  可选的 --record 与 --check-record 使用同一对路径，记录文件放在同步范围外。", "size-only ignore-existing delete dry-run jobs record check-record", "sync local:./project/ obs:project/ --dry-run"},
+
+	"link": {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
+
+	"cp": {"cp SOURCE TARGET", "上传、下载或在 OBS 内复制。跨空间写明两端，已有目录下保留源名。\n  cp -r local:./images/. obs:data/ 仅复制目录内容。冲突时询问，非交互默认拒绝覆盖。\n  在系统终端可直接上传程序输出，见 help stream。\n    bucketport cp --exec obs:images/env.tar -- docker save env:dev", "recursive overwrite dry-run jobs exec stdin sha256 verify trust-eof", "cp local:./notes.txt obs:notes.txt"},
+
+	"mv":              {"mv SOURCE TARGET", "移动文件或目录，跨空间写明两端。同名非空目录不合并。\n  先整体复制、核验，再清理源。请保持两端稳定并预留目标空间，中断后重跑原命令。", "overwrite dry-run jobs", "mv obs:old obs:new"},
+	"rm":              {"rm OBS", "删除对象或整个前缀。bundle 仅可整份回收。", "recursive dry-run", "rm -r old-snapshot"},
+	"view":            {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
+	"pending":         {"pending [show ID | discard ID]", "只列当前电脑和入口有记录的未完成任务。重跑原命令可恢复可续传的任务。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
+	"pending show":    {"pending show ID", "查看任务和恢复方式。", "", "pending show ID"},
+	"pending discard": {"pending discard ID", "取消未完成传输，清理对应临时数据。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
+
+	"config":          {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
+	"config default":  {"config default [--profile NAME | --host SSH_ALIAS]", "查看或保存当前客户机的默认连接。", "", "config default --host obs-site"},
+	"config jobs":     {"config jobs [N]", "查看或设置个人和 SSH 客户机的直传并发。", "", "config jobs 8"},
+	"status":          {"status", "查看实际连接、身份来源、虚拟路径及传输并发。", "", "--profile system status"},
+	"profile":         {"profile ACTION", "管理个人 OBS 空间。", "", "profile list"},
+	"profile add":     {"profile add NAME --region REGION --root obs://BUCKET/PREFIX/ --credential REF", "登记个人空间，同名配置将更新。", "region root credential home", "profile add east --region cn-east-4 --root obs://example/work/ --credential mykey"},
+	"profile list":    {"profile list", "列出本机配置的个人空间。", "", "profile list --json"},
+	"profile show":    {"profile show NAME", "查看区域、桶、前缀、家目录和凭据引用。", "", "profile show east --json"},
+	"profile remove":  {"profile remove NAME", "删除个人空间配置。", "", "profile remove east"},
+	"profile export":  {"profile export FILE", "导出个人空间定义。默认入口和凭据路径属于各客户机。", "", "profile export profiles.json"},
+	"profile import":  {"profile import FILE", "导入个人空间定义。", "", "profile import profiles.json"},
+	"credential":      {"credential ACTION", "管理当前用户的凭据引用。", "", "help credential bind"},
+	"credential bind": {"credential bind REF --file CSV", "将引用绑定到当前用户的 AK/SK 文件。", "file", "credential bind mykey --file ./keys.csv"},
+	"site":            {"site ACTION", "管理当前 Linux 机器上的共享站点。", "", "site limits"},
+	"site configure":  {"site configure --region REGION --root URI --credentials-file CSV --admins LOGIN[,LOGIN]", "配置系统站点身份及访问范围。", "region root credentials-file admins members", "site configure --help"},
+	"site limits":     {"site limits", "查看本机站点已生效的限额与占用。", "", "site limits --json"},
+	"site limits set": {"site limits set [--per-command N --per-user N --total N --control-uid N --control-total N]", "设置站点直传和控制请求限额，重启服务生效。", "per-command per-user total control-uid control-total", "site limits set --per-command 4 --per-user 8 --total 32"},
+	"completion":      {"completion bash|zsh|powershell", "输出指定命令行的补全脚本。", "", "completion bash"},
+	"version":         {"version", "显示版本。", "", "version"},
+	"help":            {"help [COMMAND [ACTION]]", "查看命令的说明和示例。", "", "help profile add"},
+	"install":         {"install --user|--system", "安装程序、补全和相应服务文件。", "user system", "install --user"},
+	"uninstall":       {"uninstall --user|--system", "卸载程序，保留配置。", "user system dry-run", "uninstall --user --dry-run"},
+	"purge":           {"purge --user|--system", "清除相应范围内由安装器管理的程序、配置和本地状态。", "user system dry-run checkpoints-only", "purge --user --dry-run"},
+	"members":         {"members export|import FILE", "管理员管理站点 UID 绑定。", "", "members export bindings.json"},
+	"service":         {"service ACTION --user|--system", "管理 Linux 服务。", "user system", "service status --system"},
+	"bridge":          {"bridge", "SSH 控制通道入口。", "", "bridge --help"},
+	"serve":           {"serve --user|--system", "启动服务前台进程。", "user system", "serve --system"},
+	"exit":            {"exit", "退出交互 shell。", "", "exit"}, "quit": {"quit", "退出交互 shell。", "", "quit"},
 }
 
 func init() {
@@ -93,7 +98,7 @@ func init() {
 	}
 }
 
-const valueFlags = "range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
+const valueFlags = "record check-record range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -114,8 +119,12 @@ var flagHints = map[string]string{
 	"lines":         "行数（-n）",
 	"seed":          "按种子在全数据集重排采样清单，仅排序元数据",
 	"range":         "文件内的起始字节,字节数", "files-from": "每行一个相对路径的本地 UTF-8 文件", "samples": "额外将完整匹配组登记为训练样本", "layout": "本地模板或清单，见 help layout", "order": "OBS 采样清单", "from": "本地 JSONL 清单", "wait": "等到预取完成", "checksum-data": "回读全部分片", "cache-mib": "驻留数据缓存 MiB", "prefetch-jobs": "后台并发数", "socket": "本机预取套接字",
-	"max-depth": "0 仅显示总计（默认），1 同时按大小列出一级子目录",
-	"append":    "只追加新增路径，重名文件内容必须相同，保留原分片", "stdout": "输出原始 tar 流，仅限系统终端，不支持续传",
+	"max-depth":       "0 仅显示总计（默认），1 同时按大小列出一级子目录",
+	"size-only":       "同大小即跳过。会遗漏等长更新，如模型权重",
+	"ignore-existing": "已有文件全部跳过，不证明内容一致",
+	"delete":          "传输全部成功后删除目标独有项，先用 --dry-run 检查",
+	"record":          "将本批文件及处理结果写到新的 local:文件",
+	"check-record":    "只读复核记录中的目标身份，跳过项不算已核验", "stdout": "输出原始 tar 流，仅限系统终端，不支持续传",
 	"exec": "上传 -- 后的程序输出，成功退出才发布", "stdin": "接收标准输入，需 --sha256 或 --trust-eof", "trust-eof": "明确接受输入结束即代表内容完整", "abort": "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "文件和分段共用的并发上限", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的 bundle 代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
@@ -165,18 +174,18 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 		}
 	}
 	if key == "bundle create" {
-		d.description += "\n  首批直接创建。后续只增加新文件，同名同内容跳过，不同内容停止。\n  " + prefix + "bundle create local:./batch-02 obs:training/v1 --append\n  --overwrite 完整替换。清理本地数据前请核对回执并执行 bundle verify。"
+		d.description += "\n  首批直接创建。后续只增加新文件，同名同内容跳过，不同内容停止。\n  " + prefix + "bundle append local:./batch-02 obs:training/v1\n  bundle replace 完整替换。清理本地数据前请核对回执并执行 bundle verify。"
 	}
 	if inside {
-		if key == "put" {
+		if key == "cp" {
 			d.description, _, _ = strings.Cut(d.description, "在系统终端")
 			d.description = strings.TrimSpace(d.description) + "\n  上传程序输出请在系统终端执行，见 help stream。"
-			d.flags = "recursive overwrite remove-source jobs dry-run"
+			d.flags = "recursive overwrite jobs dry-run"
 		}
 		if key == "status" {
 			example = "status"
 		} else if key == "help" {
-			example = "help put"
+			example = "help cp"
 		}
 	} else if inShell {
 		fmt.Fprintln(w, "在系统终端中执行下列命令。")
@@ -218,7 +227,7 @@ func shellOnly(key string) bool {
 	return key == "cd" || key == "view" || key == "exit" || key == "quit"
 }
 func sessionCommand(key string) bool {
-	return key == "shell" || key == "abort-put" || strings.HasPrefix(key, "pending ") || strings.HasPrefix(key, "bundle ") || strings.HasPrefix(key, "object ") || slices.Contains(strings.Fields(fileCommands), key)
+	return key == "shell" || strings.HasPrefix(key, "pending ") || strings.HasPrefix(key, "bundle ") || strings.HasPrefix(key, "object ") || slices.Contains(strings.Fields(fileCommands), key)
 }
 
 func personalService(key string) bool {
@@ -265,8 +274,8 @@ func printCommandGroups(w io.Writer, shell bool) error {
 		terminal    bool
 	}{
 		{"浏览", "pwd ls du stat cat less head tail checksum", false},
-		{"传输", "put get sync fetch pending", false},
-		{"管理", "cp mv mkdir rmdir rm link tar", false},
+		{"传输", "cp mv sync fetch pending", false},
+		{"管理", "mkdir rmdir rm link tar", false},
 		{"小文件与训练", "bundle prefetch", false},
 		{"连接", "status", false},
 		{"交互终端", "cd view exit quit", false},

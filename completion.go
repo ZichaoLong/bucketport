@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "sync fetch status pwd ls du stat checksum get link tar bundle prefetch object put cp mv rm mkdir rmdir cat less head tail pending"
+const fileCommands = "sync fetch status pwd ls du stat checksum link tar bundle prefetch object cp mv rm mkdir rmdir cat less head tail pending"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site mount unmount"
 
@@ -344,13 +344,10 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			if cmd == "tar" && ((flag == "stdout" && (c != nil || len(pos) > 2 || slices.Contains(before, "--abort") || slices.Contains(before, "--json"))) || (flag == "abort" && slices.Contains(before, "--stdout"))) {
 				continue
 			}
-			if cmd == "bundle" && sub == "create" {
-				conflict := []string{"overwrite", "remove-source", "samples", "preview-index"}
-				if slices.Contains(before, "--append") && slices.Contains(conflict, flag) || flag == "append" && slices.ContainsFunc(conflict, func(v string) bool { return slices.Contains(before, "--"+v) }) {
-					continue
-				}
+			if cmd == "sync" && ((flag == "ignore-existing" && slices.Contains(before, "--size-only")) || (flag == "size-only" && slices.Contains(before, "--ignore-existing"))) {
+				continue
 			}
-			if cmd == "put" {
+			if cmd == "cp" {
 				if c != nil && slices.Contains([]string{"trust-eof", "sha256", "stdin", "exec", "verify"}, flag) {
 					continue
 				}
@@ -398,9 +395,6 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			choices += " " + guideNames
 		}
 		for key := range commands {
-			if key == "abort-put" {
-				continue
-			}
 			parts := strings.Fields(key)
 			if len(pos) == len(parts) && slices.Equal(pos[1:], parts[:len(parts)-1]) {
 				choices += " " + parts[len(parts)-1]
@@ -429,7 +423,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for _, m := range ownMounts() {
 			items = append(items, m.Dir)
 		}
-	case cmd == "put" && (stdinMode || execMode):
+	case cmd == "cp" && (stdinMode || execMode):
 		if len(pos) == 1 {
 			items, local = pathMatches(c, targetPath, word, false)
 		} else if execMode && len(pos) == 2 {
@@ -440,7 +434,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			items, local = pathMatches(c, targetPath, word, false)
 		}
 	case pathAt(pos) != noPath:
-		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && (cmd == "put" || cmd == "get")
+		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && cmd == "cp"
 		role := pathAt(pos)
 		if cmd == "tar" && len(pos) == 2 {
 			if slices.Contains(before, "--stdout") {

@@ -17,7 +17,7 @@ import (
 type progress struct {
 	mu                                            sync.Mutex
 	files, done, skipped, bytes, accepted, reused int64
-	scanned                                       bool
+	scanned, paused                               bool
 	activities                                    map[*activity]bool
 	since                                         time.Time
 	stop                                          chan struct{}
@@ -167,6 +167,9 @@ func (a *activity) end(ok, skip bool) {
 func (p *progress) draw() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.paused {
+		return
+	}
 	count, reused := p.accepted, p.reused
 	var focus *activity
 	for a := range p.activities {
@@ -196,7 +199,7 @@ func (p *progress) draw() {
 			return r
 		}, focus.name), float64(pos)/(1<<20), float64(focus.size)/(1<<20))
 	}
-	line := fmt.Sprintf("已核验 %d/%s 文件  跳过 %d  %.2f/%.2f MiB（复用 %.2f）  %.1f 文件/s  %.1f MiB/s%s", p.done, total, p.skipped, float64(count+reused)/(1<<20), float64(p.bytes)/(1<<20), float64(reused)/(1<<20), float64(p.done)/secs, float64(count)/(1<<20)/secs, phase)
+	line := fmt.Sprintf("已处理 %d/%s 文件  跳过 %d  %.2f/%.2f MiB（复用 %.2f）  %.1f 文件/s  %.1f MiB/s%s", p.done, total, p.skipped, float64(count+reused)/(1<<20), float64(p.bytes)/(1<<20), float64(reused)/(1<<20), float64(p.done)/secs, float64(count)/(1<<20)/secs, phase)
 	fmt.Fprint(os.Stderr, "\r\x1b[2K", clipped(line, columns(os.Stderr)-1))
 }
 

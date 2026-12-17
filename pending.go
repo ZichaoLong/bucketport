@@ -49,6 +49,19 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	var args []string
 	var loc locator
 	switch k {
+	case "transfers":
+		var state copyState
+		if err = readJSON(p, &state); err != nil {
+			return
+		}
+		r.Kind = "tree-" + state.Op
+		r.Target = state.Dest
+		r.token = state.ID
+		loc = locator{Target: state.Dest, Tag: state.Key}
+		args = []string{state.Key}
+		if state.Cleaning {
+			r.Advice = "目标已核验。重跑原命令完成源清理，放弃记录不会回滚"
+		}
 	case "streams", "fetches":
 		var cp fetchState
 		if err = readJSON(p, &cp); err != nil {
@@ -79,7 +92,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		}
 		loc = s.Pending
 		args = []string{loc.Source, loc.Target}
-		r.Kind = "put"
+		r.Kind = "upload"
 		r.token = s.ID
 	case "downloads":
 		var s downloadState
@@ -88,7 +101,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		}
 		loc = s.Pending
 		args = []string{loc.Source, s.Target, loc.Tag, loc.Version, loc.Modified}
-		r.Kind = "get"
+		r.Kind = "download"
 		if strings.HasPrefix(loc.Source, "tar:") {
 			r.Kind = "tar-local"
 			if side, err := os.OpenRoot(filepath.Dir(s.Target)); err == nil {
@@ -176,7 +189,7 @@ func (c *Client) pending(a []string) (any, error) {
 			return nil, e
 		}
 		if r.ID != "" && (len(a) == 0 || a[1] == r.ID) {
-			if r.Kind == "get" || r.Kind == "tar-local" {
+			if r.Kind == "download" || r.Kind == "tar-local" {
 				lock := filepath.Join(filepath.Dir(r.loc.Target), ".bucketport-"+digestID("download-lock", filepath.Base(r.loc.Target))+".lock")
 				if file, err := os.OpenFile(lock, os.O_RDWR, 0); err == nil {
 					if tryLockFile(file) != nil {
@@ -228,7 +241,7 @@ func (c *Client) discardPending(r pendingItem) error {
 	var done func()
 	var d *os.Root
 	var e error
-	if r.Kind == "get" || r.Kind == "tar-local" {
+	if r.Kind == "download" || r.Kind == "tar-local" {
 		var err error
 		d, err = os.OpenRoot(filepath.Dir(l.Target))
 		if err != nil {
@@ -262,12 +275,12 @@ func (c *Client) discardPending(r pendingItem) error {
 		}
 		_, e = j.abort()
 		return e
-	case "put":
+	case "upload":
 		_, e = c.s.Call(Request{Op: "abort", Path: l.Target, ID: r.token})
 		if e != nil && !isCode(e, "not_found") {
 			return e
 		}
-	case "get", "tar-local":
+	case "download", "tar-local":
 		var cp downloadState
 		if e = readJSON(p, &cp); e != nil {
 			return e
@@ -278,6 +291,10 @@ func (c *Client) discardPending(r pendingItem) error {
 		}
 		if e = removeDownloadPartial(d, part, cp); e != nil {
 			return e
+		}
+	case "tree-cp", "tree-mv":
+		if err := safeRemove(c.state("transfer-index", l.Tag)); err != nil {
+			return err
 		}
 	case "mv":
 		if filepath.Base(filepath.Dir(p)) == "tree-moves" {

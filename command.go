@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -69,7 +68,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if args[0] == "pending" {
 		return c.pending(args[1:])
 	}
-	if args[0] == "put" {
+	if args[0] == "cp" {
 		if o.b["exec"] || o.b["stdin"] {
 			return c.streamPut(args[1:], o, os.Stdin)
 		}
@@ -82,7 +81,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	var local bool
 	var e error
-	if args[0] != "sync" {
+	if args[0] != "sync" && args[0] != "cp" && args[0] != "mv" {
 		args, local, e = c.route(args, o)
 	}
 	if e != nil {
@@ -99,7 +98,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		return c.here()
 	}
 	if op == "bundle" {
-		if len(args) > 1 && (args[1] == "create" || args[1] == "repack") {
+		if len(args) > 1 && (args[1] == "create" || args[1] == "append" || args[1] == "replace" || args[1] == "repack") {
 			policy, err := c.transferPolicy(o, hostStatus)
 			if err != nil {
 				return nil, err
@@ -119,20 +118,20 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		op = "pack"
 	}
 	if op == "object" {
-		if len(args) != 3 {
+		if len(args) != 3 || (args[1] != "stat" && args[1] != "checksum") {
 			return nil, fail("use object stat|checksum KEY")
 		}
 		return c.execute(args[1:], o)
 	}
-	if (needsCheckpoint(args, o) || op == "cp" || op == "sync") && !o.b["dry-run"] {
+	if needsCheckpoint(args, o) {
 		release, err := c.useCheckpoints()
 		if err != nil {
 			return nil, err
 		}
 		defer release()
 	}
-	transfer := slices.Contains([]string{"put", "get", "checksum", "pack", "sync"}, op)
-	if op == "sync" || op == "put" || op == "get" || op == "cat" || op == "mv" || op == "rm" || op == "status" || op == "pack" || op == "cp" {
+	transfer := slices.Contains([]string{"cp", "mv", "checksum", "pack", "sync"}, op)
+	if op == "sync" || op == "cat" || op == "mv" || op == "rm" || op == "status" || op == "pack" || op == "cp" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
 			return nil, err
@@ -151,7 +150,7 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			return map[string]any{"entry": c.target, "identity": identity, "home": c.h.Home, "path": c.cwd, "transfer": policy}, nil
 		}
 	}
-	if transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
+	if _, checking := o.v["check-record"]; !checking && transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
 		c.progress = startProgress(!o.b["json"])
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
 	}
@@ -169,23 +168,11 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		}
 		return c.exportTar(src, target, o)
 	}
-	if op == "sync" {
-		return c.syncCommand(args, o)
+	if op == "sync" || op == "cp" || op == "mv" {
+		return c.transferCommand(args, o)
 	}
 	if result, handled, e := c.files(args, o); handled || e != nil {
 		return result, e
-	}
-	if op == "put" && len(args) == 3 && !o.b["recursive"] {
-		size := int64(0)
-		if st, e := os.Stat(args[1]); e == nil {
-			size = st.Size()
-		}
-		c.progress.discover(size)
-		c.progress.scannedAll()
-		c.activity = c.progress.start(filepath.Base(args[1]), size)
-		v, e := c.execute(args, o)
-		c.activity.end(e == nil, false)
-		return v, e
 	}
 	return c.execute(args, o)
 }

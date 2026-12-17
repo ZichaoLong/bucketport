@@ -63,12 +63,12 @@ def main():
             assert members == sorted(set(members)) and own.split("/")[-1] in members
             run("ls", "/public")
             assert run("ls", "/home/bp-other-" + secrets.token_hex(8), expect=3)["error"]["code"] == "denied"
-            assert run("put", small / "0000.bin", "/public/" + target, expect=3)["error"]["code"] == "denied"
+            assert run("cp", "local:"+str(small / "0000.bin"), "obs:/public/" + target, "--dry-run", expect=3)["error"]["code"] == "denied"
             for jobs in (1, 4):
                 key = f"{target}/small-{jobs}"
                 dest = work / f"download-{jobs}"
-                for direction, paths in (("put", (small, key)), ("get", (key, dest))):
-                    timings[f"{direction}_{jobs}"] = timed(direction, "-r", "--jobs", str(jobs), *paths)
+                for direction, paths in (("upload", ("local:"+str(small), "obs:"+key)), ("download", ("obs:"+key, "local:"+str(dest)))):
+                    timings[f"{direction}_{jobs}"] = timed("cp", "-r", "--jobs", str(jobs), *paths)
                 assert all(digest(dest / f.name) == digest(f) for f in small.iterdir())
             # Warm one SSH connection and time individual, uncached metadata requests.
             rounds = 24
@@ -90,8 +90,8 @@ def main():
             timings["stat_p95_ms"] = round(sorted(sample)[rounds*95//100], 2)
             # Retry a mixed tree and require identical contents.
             (small / "large.bin").write_bytes(os.urandom(17 * 1024**2 + 11))
-            run("put", "-r", small, target + "/small-4")
-            run("get", "-r", target + "/small-4", work / "download-4")
+            run("sync", "local:"+str(small)+"/", "obs:"+target+"/small-4/")
+            run("sync", "obs:"+target+"/small-4/", "local:"+str(work/"download-4")+"/")
             assert digest(small / "large.bin") == digest(work / "download-4/large.bin")
             src = work / "cold"
             (src / "sub").mkdir(parents=True)
@@ -107,20 +107,20 @@ def main():
             assert rest["entries"]
             assert run("bundle","verify",cold,"--checksum-data")["verified_files"]==2
             selected=work/"selected"
-            plan=run("get","-r",cold+"/sub",selected,"--dry-run")
+            plan=run("cp","-r","obs:"+cold+"/sub","local:"+str(selected),"--dry-run")
             assert plan["bytes"]==8 and plan["files"]==1 and not selected.exists()
-            run("get","-r",cold+"/sub",selected)
+            run("cp","-r","obs:"+cold+"/sub","local:"+str(selected))
             assert (selected/"selected").read_bytes()==b"selected"
             logical = shell(f"cd {cold}\nview files\ncd sub\nls --json\nview shards\nexit\n")
             assert any('"selected"' in line for line in logical)
             (src / "sub/selected").write_bytes(b"new")
-            second=run(*create,"--overwrite","--remove-source")
-            assert first["generation"]!=second["generation"] and not (src/"bulk").exists()
+            second=run("bundle","replace",*create[2:])
+            assert first["generation"]!=second["generation"] and (src/"bulk").exists()
             retire=["bundle","retire",cold,"--generation",first["generation"]]
             count=run(*retire,"--dry-run")["objects"]
             assert count>=2 and run(*retire)["objects"]==count
             full=work/"restored"
-            run("get","-r",cold,full)
+            run("cp","-r","obs:"+cold,"local:"+str(full))
             assert (full/"sub/selected").read_bytes()==b"new" and (full/"empty").is_dir()
             print(json.dumps({"files": args.small_files, "bytes_per_small_file": 4096,
                               "seconds": {k:v for k,v in timings.items() if not k.startswith("stat")},
@@ -129,6 +129,7 @@ def main():
                               "selected_payload_bytes": 8, "shards": first["shards"], "mixed_tree_verified": True,
                               "permissions_verified": True, "retirement_verified": True}), flush=True)
         finally:
+            run("rm", "-r", target+"/cold")
             run("rm", "-r", target)
 
 

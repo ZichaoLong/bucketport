@@ -27,7 +27,7 @@ func TestOutputHelper(t *testing.T) {
 	os.Exit(0)
 }
 func streamCommand(c *Client, n int64, extra ...string) (any, error) {
-	args := append([]string{"put", "--json", "--exec", "obs:dst"}, extra...)
+	args := append([]string{"cp", "--json", "--exec", "obs:dst"}, extra...)
 	args = append(args, "--", os.Args[0], "-test.run=^TestOutputHelper$", "--", "--profile", "topsecret", strconv.FormatInt(n, 10))
 	o, a, e := parse(args)
 	if e != nil {
@@ -65,7 +65,7 @@ func TestStreamDigestAndPending(t *testing.T) {
 	n := int64(100)
 	c, s := fetchFixture(t, n, 0, zeroSource(1))
 	run := func(flags ...string) error {
-		o, a, e := parse(append([]string{"put", "--json", "--stdin", "obs:dst"}, flags...))
+		o, a, e := parse(append([]string{"cp", "--json", "--stdin", "obs:dst"}, flags...))
 		if e != nil {
 			return e
 		}
@@ -134,7 +134,7 @@ func TestStreamDryDoesNotLaunch(t *testing.T) {
 	}
 	c, _ := fetchFixture(t, 1, 0, zeroSource(1))
 	p := filepath.Join(t.TempDir(), "probe")
-	o, a, e := parse([]string{"put", "--exec", "--dry-run", "obs:dst", "--", sh, "-c", "touch " + p})
+	o, a, e := parse([]string{"cp", "--exec", "--dry-run", "obs:dst", "--", sh, "-c", "touch " + p})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -36,11 +36,11 @@ with tempfile.TemporaryDirectory() as work:
     (second/"子目录"/"x").write_bytes(b"hello")
     (second/"子目录"/"y").write_bytes(b"later")
     try:
-        run("sync", "local:"+str(first), plain)
+        run("sync", "local:"+str(first)+"/", plain)
         preview = run("bundle", "create", plain, target, "--dry-run")
         assert preview["temporary_obs_payload_bytes"] == 0 and preview["files"] == 2
         old = run("bundle", "create", plain, target)
-        add = ["bundle", "create", "local:"+str(second), target, "--append"]
+        add = ["bundle", "append", "local:"+str(second), target]
         diff = run(*add, "--dry-run")
         assert diff["output_payload_bytes"] == 5 and diff["skipped_files"] == 1
         updated = run(*add)
@@ -56,6 +56,10 @@ with tempfile.TemporaryDirectory() as work:
             if not cursor:
                 break
         assert len(entries) == 2
+        clone = prefix + "/clone"
+        assert run("cp", "-r", target, clone)["data_version"] == updated["data_version"]
+        assert run("bundle", "verify", clone, "--checksum-data")["verified_files"] == 3
+        run("mv", target, prefix+"/unsafe-move", reject=True)
         run("bundle", "reindex", target)
         assert run("bundle", "repack", target, sibling)["data_version"] == updated["data_version"]
         (second/"子目录"/"x").write_bytes(b"wrong")
@@ -75,6 +79,6 @@ with tempfile.TemporaryDirectory() as work:
         run("bundle", "create", plain, plain+"/inside", reject=True)
         print("OBS directory, append, conflict, dependency, shard list, reindex, repack and tar passed")
     finally:
-        for folder in (sibling, target, plain):
+        for folder in (prefix+"/clone", sibling, target, plain):
             sp.run([*cmd, "rm", "-r", folder], stdout=sp.DEVNULL, check=False)
-        run("rm", "-r", prefix)
+        run("stat", prefix, reject=True)

@@ -14,20 +14,23 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type mirrorFixture struct {
 	*Backend
-	mu            sync.Mutex
-	data          map[string][]byte
-	url           string
-	reads, writes int
-	noHash        bool
+	mu                   sync.Mutex
+	data                 map[string][]byte
+	url                  string
+	reads, writes        int
+	noHash               bool
+	times                map[string]string
+	failCopy, failDelete string
 }
 
 func (m *mirrorFixture) metadata(k string, b []byte) Info {
 	tag := md5Hex(md5String(b))
-	i := Info{Key: path.Base(k), ETag: tag, Size: int64(len(b)), Modified: "stable", SHA: dsHash(b)}
+	i := Info{Key: path.Base(k), ETag: tag, Size: int64(len(b)), Mtime: m.times[k], Modified: "2025-01-02T03:04:05Z", SHA: dsHash(b)}
 	if m.noHash {
 		i.SHA = ""
 	}
@@ -71,8 +74,24 @@ func (m *mirrorFixture) Call(r Request) (Answer, error) {
 		if _, ok := m.data[r.Path]; r.Op == "put" && ok && !r.Overwrite {
 			return Answer{}, fault("exists", "collision")
 		}
-		return Answer{Ticket: &Ticket{URL: m.url, Headers: map[string]string{"X-Object": r.Path}}}, nil
+		return Answer{Ticket: &Ticket{URL: m.url, Headers: map[string]string{"X-Object": r.Path, "X-Mtime": r.Mtime}}}, nil
+	case "delete":
+		if r.Path == m.failDelete {
+			return Answer{}, fail("interrupted cleanup")
+		}
+		if b, found := m.data[r.Path]; !found || r.Expected != nil && !m.metadata(r.Path, b).same(*r.Expected) {
+			return Answer{}, fault("conflict", "changed")
+		}
+		delete(m.data, r.Path)
+		return Answer{}, nil
 	case "copy":
+		if r.Path == m.failCopy {
+			return Answer{}, fail("interrupted copy")
+		}
+		if m.times == nil {
+			m.times = map[string]string{}
+		}
+		m.times[r.To] = m.metadata(r.Path, m.data[r.Path]).fileTime()
 		if _, ok := m.data[r.To]; ok && !r.Overwrite {
 			return Answer{}, fault("exists", "collision")
 		}
@@ -93,6 +112,10 @@ func (m *mirrorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.data[k] = b
+		if m.times == nil {
+			m.times = map[string]string{}
+		}
+		m.times[k] = r.Header.Get("X-Mtime")
 		m.writes++
 		w.Header().Set("ETag", m.metadata(k, b).ETag)
 		return
@@ -120,7 +143,7 @@ func TestSyncEndToEnd(t *testing.T) {
 		t.Fatal(e)
 	}
 	dir := t.TempDir()
-	src, dst := "local:"+dir, "obs:dst"
+	src, dst := "local:"+dir+"/", "obs:dst/"
 	mk := func(k, b string) {
 		t.Helper()
 		if e := os.WriteFile(filepath.Join(dir, k), []byte(b), 0600); e != nil {
@@ -158,22 +181,29 @@ func TestSyncEndToEnd(t *testing.T) {
 	if v := chk(src, dst); v.Created != 2 || f.writes != 3 {
 		t.Fatal(v, f.writes)
 	}
-	if v := chk(src, dst, "--overwrite"); v.Skipped != 2 || f.writes != 3 || f.reads != 0 {
+	if v := chk(src, dst); v.Skipped != 2 || f.writes != 3 || f.reads != 0 {
 		t.Fatal(v)
 	}
 	f.data["/home/alice/dst/keep"] = []byte("keep")
 	mk("a", "zyx")
-	if v, e := run(src, dst); !isCode(e, "incomplete") || v.Conflicts != 1 || f.writes != 3 {
+	tm := time.Now().Add(time.Hour)
+	if e := os.Chtimes(filepath.Join(dir, "a"), tm, tm); e != nil {
+		t.Fatal(e)
+	}
+	if v, e := run(src, dst, "--ignore-existing"); e != nil || v.Ignored != 2 || f.writes != 3 {
 		t.Fatal(v, e)
 	}
-	if v := chk(src, dst, "--overwrite", "--dry-run"); v.Updated != 1 || f.writes != 3 {
+	if v := chk(src, dst, "--size-only"); v.Skipped != 2 || v.Updated != 0 {
 		t.Fatal(v)
 	}
-	if v := chk(src, dst, "--overwrite"); v.Updated != 1 || f.writes != 4 {
+	if v := chk(src, dst, "--dry-run"); v.Updated != 1 || f.writes != 3 {
+		t.Fatal(v)
+	}
+	if v := chk(src, dst); v.Updated != 1 || f.writes != 4 {
 		t.Fatal(v)
 	}
 	f.noHash = true
-	if v := chk(src, dst); v.Skipped != 2 || v.Readback != 3 || f.reads != 2 {
+	if v := chk(src, dst); v.Skipped != 2 || v.Readback != 0 || f.reads != 0 {
 		t.Fatal(v, f.reads)
 	}
 	f.noHash = false
@@ -200,7 +230,7 @@ func TestSyncEndToEnd(t *testing.T) {
 		}
 	}
 	if err := os.Symlink(dir, filepath.Join(root, "link")); err == nil {
-		if v, e := run(local, dst, "--overwrite"); e == nil || v.Conflicts == 0 {
+		if v, e := run(local+"/", dst); e == nil || v.Conflicts == 0 {
 			t.Fatal(v, e)
 		}
 	}

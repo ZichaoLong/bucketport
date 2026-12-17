@@ -24,9 +24,72 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		return nil, fail("use help bundle")
 	}
 	switch a[0] {
-	case "create", "repack":
+	case "create", "append", "replace", "repack":
 		if e := need(a, 3, "bundle "+a[0]+" SOURCE DEST"); e != nil {
 			return nil, e
+		}
+		if o.b == nil {
+			o.b = map[string]bool{}
+		}
+		if o.v == nil {
+			o.v = map[string]string{}
+		}
+		if !o.b["abort"] {
+			mode := a[0]
+			root, e := c.path(a[2])
+			if e != nil {
+				return nil, e
+			}
+			if _, e = c.s.Call(Request{Op: "allow-write", Path: root}); e != nil {
+				return nil, e
+			}
+			_, e = latestPublication(c, root)
+			exists := e == nil
+			if e != nil && !isCode(e, "not_found") {
+				return nil, e
+			}
+			if exists && mode == "create" && interactive(o) {
+				choice, e := c.ask("已有 bundle。追加新路径 [a]  完整替换，旧文件将不再可见 [r]  取消 [回车] ")
+				if e != nil {
+					return nil, e
+				}
+				switch choice {
+				case "a":
+					mode = "append"
+				case "r":
+					mode = "replace"
+				default:
+					return nil, fail("已取消")
+				}
+			}
+			if exists && (mode == "create" || mode == "repack") {
+				return nil, fault("exists", "已有 bundle。追加请用 bundle append，完整替换请用 bundle replace")
+			}
+			if !exists && (mode == "append" || mode == "replace") {
+				return nil, fault("not_found", "目标需要已有 bundle，首批请用 bundle create")
+			}
+			if !exists {
+				if _, e := c.stat(root); e == nil {
+					return nil, fail("目标文件已存在")
+				} else if !isCode(e, "not_found") {
+					return nil, e
+				}
+				pg, e := c.readPage(root, "", 3)
+				if e != nil {
+					return nil, e
+				}
+				if pg.MarkerObject || pg.Next != "" {
+					return nil, fail("目标目录已存在")
+				}
+				for _, x := range pg.Entries {
+					if !x.Dir || x.Key != datasetObjects {
+						return nil, fail("目标目录已存在")
+					}
+				}
+			}
+			o.v["build-kind"] = mode
+			o.b["append"] = mode == "append"
+			o.b["overwrite"] = mode == "replace"
 		}
 		return c.buildDataset(a[1], a[2], o, a[0] == "repack")
 	case "retire":
