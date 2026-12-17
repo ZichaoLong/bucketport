@@ -19,15 +19,15 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 | 并发、文件传输和云内复制 | `command.go`、`limits.go`、`limits_linux.go`、`progress.go`、`transfer.go`、`parallel.go`、`tree.go`、`sync.go` | 本机系统入口使用站点数据名额，个人和 SSH 入口使用客户机并发。站点另行调度控制请求。普通上传、下载的文件与分段共用名额。检查乱序返回、断点和身份变化。跨入口复制还要核对物理位置和云身份 |
 | HTTPS 直链存入 OBS | `fetch.go`、`fetch_source.go`、`fetch_stream.go`、`fetch_progress.go` | 只在客户机打开来源。检查中断时已确认的 SHA-256 状态、OBS 分段回执链、发布与回读重试。运行 `go test -run Fetch ./...`，可选大文件测试见[验收](ACCEPTANCE.md) |
 | OBS 目录容量 | `du.go`、`cloud.go`、`session.go` | 服务端逐页统计，客户机合并并排序。检查对象与标记的大小、虚拟根的权限、分组和控制消息内容。用 `go test -run DirectoryUsage ./...` 运行专项用例 |
-| OBS 目录打包和浏览器链接 | `pack.go`、`pack_tar.go`、`cloud.go`、`session.go` | 私有分页清单固定输入，分段回执与 OBS 列表核对后跳过正文。合并确认用对象上的任务 ID。浏览器签名独立于普通传输票据。对应测试见 `pack_test.go`、`pack_live_test.go` 和 `link_test.go` |
+| OBS 目录打包和浏览器链接 | `pack.go`、`pack_tar.go`、`tar_export.go`、`cloud.go`、`session.go` | 私有分页清单固定输入，分段回执与 OBS 列表核对后跳过正文。合并确认用对象上的任务 ID。浏览器签名独立于普通传输票据。对应测试见 `pack_test.go`、`pack_live_test.go` 和 `link_test.go` |
 | 训练数据布局、挂载和采样 | `dataset_build.go`、`dataset_index.go`、`dataset_mount_linux.go`、`dataset_cache.go`、`dataset_order.go`、`dataset_shuffle.go`、`bundle_layout.go`、`bundle_map.go`、`bundle_stats.go`、`python/bucketport/` | 核对逻辑版本与布局摘要、只读挂载和预取的 UID 授权、全局排序临时空间，以及本地盘、NFS 与挂载回放的一致性。[训练数据集](TRAINING.md) |
-| bundle 与恢复 | `bundle_versions.go`、`bundle_copy.go`、`bundle_restore.go`、`bundle_bulk.go`、`member.go`、`quota_linux.go` | 检查发布冲突、清理、恢复预演、整份和局部恢复 |
+| bundle 与恢复 | `bundle_versions.go`、`bundle_append.go`、`bundle_source.go`、`bundle_copy.go`、`bundle_restore.go`、`bundle_bulk.go`、`member.go`、`quota_linux.go` | 检查发布冲突、清理、恢复预演、整份和局部恢复 |
 
 程序版本和控制协议号在 `config.go`，bundle 的格式和发布顺序见 `dataset_index.go` 和 `bundle_versions.go`。首次连接系统站点会持久化 UID、登录名和随机前缀的绑定。空家目录可立即浏览，首个对象写入时才在 OBS 中出现实际键。重建站点时，同一区域、桶和前缀还需配合原绑定才能找回原目录。[成员备份与恢复](ADMIN.md#保存账户绑定)
 
 ## 中断与冲突
 
-安装收据记录 pending 状态，按文件身份恢复。分段下载在目标盘保留 .part.resume。重试时首先核对源与已经同步的前缀。bundle 的每代内容独立写入，描述文件使用仅创建 PUT 竞争修订。桶必须支持并实际执行禁止覆盖请求。冲突方保留本地源。发布结果未知时先用原参数重试，确认无活动发布者再清理。[生命周期](BUNDLE.md)
+安装收据记录 pending 状态，按文件身份恢复。分段下载在目标盘保留 .part.resume。重试时首先核对源与已经同步的前缀。bundle 每代有独立索引，追加代复用前代分片，回收需验证引用，描述文件使用仅创建 PUT 竞争修订。桶必须支持并实际执行禁止覆盖请求。冲突方保留本地源。发布结果未知时先用原参数重试，确认无活动发布者再清理。[生命周期](BUNDLE.md)
 
 ## 容量、运维与许可
 

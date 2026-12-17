@@ -150,10 +150,10 @@ func (d *dsRead) verify(data bool) (any, error) {
 			size += f.Bytes
 		}
 		for _, x := range f.Extents {
-			if prev, ok := objects[x.Object.Hash]; ok && prev != x.Object {
+			if prev, ok := objects[x.Object.Owner+x.Object.Hash]; ok && prev != x.Object {
 				return fail("inconsistent shard identity")
 			}
-			objects[x.Object.Hash] = x.Object
+			objects[x.Object.Owner+x.Object.Hash] = x.Object
 		}
 		return nil
 	})
@@ -217,7 +217,7 @@ func (d *dsRead) verify(data bool) (any, error) {
 	return map[string]any{"verified_files": count, "verified_directories": dirs, "verified_bytes": size, "verified_unique_shards": len(objects), "checked_payload_sha256": data, "data_version": d.m.Version}, nil
 }
 func (d *dsRead) verifyShard(c *Client, o dsObject, data bool) error {
-	key := dsBlobPath(d.m.storage(d.root), "shards", o.Hash)
+	key := shardKey(d.m.storage(d.root), o)
 	a, err := c.s.Call(Request{Op: "stat", Path: key, Expected: &Info{Version: o.Version}})
 	if err != nil {
 		return err

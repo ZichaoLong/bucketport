@@ -196,7 +196,8 @@ func (p *progress) draw() {
 			return r
 		}, focus.name), float64(pos)/(1<<20), float64(focus.size)/(1<<20))
 	}
-	fmt.Fprintf(os.Stderr, "\r\x1b[2K已核验 %d/%s 文件  跳过 %d  %.2f/%.2f MiB（复用 %.2f）  %.1f 文件/s  %.1f MiB/s%s", p.done, total, p.skipped, float64(count+reused)/(1<<20), float64(p.bytes)/(1<<20), float64(reused)/(1<<20), float64(p.done)/secs, float64(count)/(1<<20)/secs, phase)
+	line := fmt.Sprintf("已核验 %d/%s 文件  跳过 %d  %.2f/%.2f MiB（复用 %.2f）  %.1f 文件/s  %.1f MiB/s%s", p.done, total, p.skipped, float64(count+reused)/(1<<20), float64(p.bytes)/(1<<20), float64(reused)/(1<<20), float64(p.done)/secs, float64(count)/(1<<20)/secs, phase)
+	fmt.Fprint(os.Stderr, "\r\x1b[2K", clipped(line, columns(os.Stderr)-1))
 }
 
 type observedReader struct {

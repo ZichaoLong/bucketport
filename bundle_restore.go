@@ -86,7 +86,7 @@ func (d *dsRead) restore(rel, local string, f dsFile, o options) (any, error) {
 		if !f.Dir {
 			return yield(filepath.Base(local), f)
 		}
-		return d.walk("", "", func(v dsFile) error {
+		return d.subtree(rel, func(v dsFile) error {
 			if rel != "" && !strings.HasPrefix(v.Path, rel+"/") {
 				return nil
 			}

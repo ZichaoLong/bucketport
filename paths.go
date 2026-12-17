@@ -31,7 +31,7 @@ var pathsFor = map[string][]pathRole{
 	"ls":   {browsePath}, "cd": {browsePath}, "stat": {browsePath}, "du": {browsePath},
 	"cat": {browsePath}, "less": {browsePath}, "head": {browsePath}, "tail": {browsePath},
 	"put": {localPath, remotePath}, "abort-put": {localPath, remotePath}, "get": {remotePath, localPath},
-	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {remotePath, remotePath},
+	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {remotePath, browsePath},
 	"rm": {remotePath}, "mkdir": {remotePath}, "rmdir": {remotePath}, "link": {remotePath}, "checksum": {remotePath},
 	"object stat": {remotePath}, "object checksum": {remotePath},
 	"bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
@@ -138,6 +138,9 @@ func (c *Client) route(args []string, o options) ([]string, bool, error) {
 			}
 		}
 		return a, false, nil
+	}
+	if key == "tar" && local[1] {
+		o.b["local-tar"] = true
 	}
 	if key == "bundle abort" {
 		a[1] = "create"

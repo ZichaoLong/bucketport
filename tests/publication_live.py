@@ -86,7 +86,29 @@ def main():
                     run("bundle","info",dst,expect=1)
                 run("bundle", "create", "local:"+str(src), "obs:"+dst, "--overwrite", "--remove-source")
                 assert not any(src.iterdir())
-            print(json.dumps({"first_race": True, "overwrite_race": True, "loser_retained": True,
+            # Compete for a single immutable append descriptor. A losing writer
+            # must not accidentally retire or modify the winner's parent shards.
+            gate = work / "append-gate"
+            gate.mkdir()
+            batches = [work / ("append" + str(i)) for i in range(2)]
+            for batch in batches:
+                batch.mkdir()
+                (batch / batch.name).write_text(batch.name)
+            def add(batch):
+                return run("bundle", "create", "local:"+str(batch), "obs:"+key, "--append", expect=None,
+                           BUCKETPORT_TEST_PUBLISH_GATE=str(gate))
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(add, batches))
+            assert sorted(x[0] for x in results) == [0, 1], results
+            loser = next(batch for batch, state in zip(batches, results) if state[0])
+            assert run("bundle","verify",key,"--checksum-data")[1]["verified_files"] == 2
+            run("bundle", "abort", "local:"+str(loser), "obs:"+key)
+            run("bundle","create","local:"+str(loser),"obs:"+key,"--append",expect=1,
+                BUCKETPORT_TEST_PUBLICATION_FAILURE="after-put")
+            gen = run("bundle","info",key)[1]["generation"]
+            assert run("bundle","create","local:"+str(loser),"obs:"+key,"--append")[1]["generation"] == gen
+            assert run("bundle","verify",key,"--checksum-data")[1]["verified_files"] == 3
+            print(json.dumps({"append_race": True, "first_race": True, "overwrite_race": True, "loser_retained": True,
                               "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))
         finally:
             for leaf in ("bundle", "cancel"):

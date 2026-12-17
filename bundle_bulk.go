@@ -47,7 +47,7 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 			}
 		}
 		x := f.Extents[0]
-		key := fmt.Sprintf("%s/%020d/%s", x.Object.Hash, x.At, name)
+		key := fmt.Sprintf("%s/%020d/%s", x.Object.Owner+x.Object.Hash, x.At, name)
 		data, err := json.Marshal(f)
 		if err != nil {
 			return err

@@ -1,5 +1,12 @@
 # 兼容性与传输验收
 
+## v3.1.0 目录制包、分批追加与 tar 下载
+
+- `go test -run 'TerminalColumns|InheritedShard|SealedTar|AppendIncompatible'` 验证字符宽度、补全、代号边界和清单变化。`go test -bench PagedInventory -benchtime=1x` 生成 100 至 100 万条目录记录，仅测客户端清单处理。
+- 在授权的临时空间运行 `tests/publication_live.py --binary ./bucketport --host SSH_ALIAS` 测试首次发布、替换、追加的并发竞争与回执丢失。`tests/ingest_live.py ./bucketport PROFILE` 检查新旧分片、增量冲突、空目录和打包导出。`BUCKETPORT_LIVE_PACK_PROFILE=PROFILE go test -run TestLiveOBSPack` 验证 OBS 目标的分段、重新连接和清理。
+- 真实目录测试应确认源和目标的文件摘要、相对路径、恢复后空目录及总计。记录各批新增量、累计量、发布时间和核验范围。对照需保持训练帧号、次序、预取策略、CPU 线程数一致，分别标出新挂载和第二次读取。结果只适用于实测规模。
+- 中断本地 tar 导出，检查 `pending` 和本地前缀。恢复文件应与完整导出逐字节相同。更改源或破坏已确认前缀必须阻止发布。管道断开应返回失败，目标已存在时应保留原文件。
+
 ## v3.0.0 程序输出、个人挂载与恢复
 
 | 场景 | 核验方法 |

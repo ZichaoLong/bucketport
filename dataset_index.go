@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const datasetBranch = 128
 const datasetPageMax = 8 << 20
 
 type dsObject struct {
+	Owner   string `json:"owner,omitempty"`
 	Hash    string `json:"sha256"`
 	ETag    string `json:"etag"`
 	Version string `json:"version,omitempty"`
@@ -44,7 +46,7 @@ func (o dsObject) info() Info {
 	return Info{SHA: o.Hash, ETag: o.ETag, Version: o.Version, Size: o.Bytes}
 }
 func (o dsObject) valid() bool {
-	return validDigest(o.Hash, 32) && etagRE.MatchString(o.ETag) && o.Bytes >= 0
+	return (o.Owner == "" || validDigest(o.Owner, 16)) && validDigest(o.Hash, 32) && etagRE.MatchString(o.ETag) && o.Bytes >= 0
 }
 
 type dsExtent struct {
@@ -104,6 +106,7 @@ type dsPage struct {
 	Children []dsEdge `json:"children,omitempty"`
 }
 type dsManifest struct {
+	Parents     []string   `json:"parents,omitempty"`
 	Statistics  *dsObject  `json:"statistics,omitempty"`
 	Generation  string     `json:"generation,omitempty"`
 	Revision    int64      `json:"revision,omitempty"`
@@ -266,6 +269,11 @@ func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 			return nil, fail("unsorted index entries")
 		}
 		prev = k
+		for _, x := range f.Extents {
+			if x.Object.Owner != "" && !slices.Contains(d.m.Parents, x.Object.Owner) {
+				return nil, fail("unlisted shard generation")
+			}
+		}
 		if e = f.validate(); e != nil {
 			return nil, e
 		}
@@ -387,7 +395,7 @@ func ranged(c *Client, cache *dsCache, scope, key string, obj Info, lo, hi, star
 	return result, err
 }
 func (d *dsRead) span(x dsExtent, off, n int64) ([]byte, error) {
-	key := dsBlobPath(d.m.storage(d.root), "shards", x.Object.Hash)
+	key := shardKey(d.m.storage(d.root), x.Object)
 	lo, hi := x.At+off, x.At+off+n
 	if d.bulk {
 		// One verified request per normal shard. Larger custom shards use capped windows.

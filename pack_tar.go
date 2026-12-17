@@ -52,7 +52,7 @@ func (o *packOrder) add(key string) error {
 	return nil
 }
 func packHeader(i Info) ([]byte, error) {
-	if !packName(i.Key) || i.Size < 0 || i.Size > maxPackSize || !etagRE.MatchString(i.ETag) ||
+	if !packName(i.Key) || i.Size < 0 || i.Size > 1<<60 || !etagRE.MatchString(i.ETag) ||
 		i.Version != "" && (!validID(i.Version) || badChars(i.Version)) {
 		return nil, fail("invalid OBS member %q", i.Key)
 	}
@@ -194,7 +194,7 @@ func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (pack
 				return s, err
 			}
 			s.TarBytes += int64(len(header)) + i.Size + packPadding(i.Size)
-			if s.TarBytes > maxPackSize {
+			if s.TarBytes > maxPackSize && j.Target != "" {
 				return s, fail("单个 pack 的 tar 上限为 625 GiB，请按子目录分别打包")
 			}
 			if !strings.HasSuffix(i.Key, "/") {
@@ -340,47 +340,53 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 		return nil, err
 	}
 	var zeros [1024]byte
-	got, err := j.walkInventory(false, func(i Info, header []byte) error {
-		remote := j.Source + "/" + i.Key
-		reader := *j.Client
-		if !strings.HasSuffix(i.Key, "/") {
-			reader.activity = j.progress.start(i.Key, i.Size)
-		}
-		// Even a zero-length object must be conditionally read before accepting
-		// its header. A reused part already contains the verified header.
-		if j.tarSource == nil && i.Size == 0 && !w.reuse {
-			if e := reader.readIdentifiedRange(remote, i, 0, -1, io.Discard, &checksumReceipt{}); e != nil {
-				reader.activity.end(false, false)
-				return packSourceError(remote, e)
+	var got packSummary
+	var err error
+	if len(have) == 0 {
+		got, err = j.orderedTar(j.walkInventory, 0, w.literal)
+	} else {
+		got, err = j.walkInventory(false, func(i Info, header []byte) error {
+			remote := j.Source + "/" + i.Key
+			reader := *j.Client
+			if !strings.HasSuffix(i.Key, "/") {
+				reader.activity = j.progress.start(i.Key, i.Size)
 			}
-		}
-		err := w.literal(header)
-		if err == nil {
-			err = w.feed(i.Size, reader.activity, func(out []byte, off int64) error {
-				if j.tarSource != nil {
-					f, e := j.tarSource.lookup(path.Join(j.tarRelative, i.Key))
-					if e != nil {
+			// Even a zero-length object must be conditionally read before accepting
+			// its header. A reused part already contains the verified header.
+			if j.tarSource == nil && i.Size == 0 && !w.reuse {
+				if e := reader.readIdentifiedRange(remote, i, 0, -1, io.Discard, &checksumReceipt{}); e != nil {
+					reader.activity.end(false, false)
+					return packSourceError(remote, e)
+				}
+			}
+			err := w.literal(header)
+			if err == nil {
+				err = w.feed(i.Size, reader.activity, func(out []byte, off int64) error {
+					if j.tarSource != nil {
+						f, e := j.tarSource.lookup(path.Join(j.tarRelative, i.Key))
+						if e != nil {
+							return e
+						}
+						_, e = j.tarSource.readAt(f, out, off)
 						return e
 					}
-					_, e = j.tarSource.readAt(f, out, off)
-					return e
-				}
-				err := reader.readBlockInto(remote, i, off, out, &checksumReceipt{})
-				if err != nil {
-					return packSourceError(remote, err)
-				}
-				return nil
-			})
-		}
-		if err == nil {
-			err = w.literal(zeros[:packPadding(i.Size)])
-		}
-		reader.activity.end(err == nil, false)
-		if err != nil {
-			return err
-		}
-		return nil
-	})
+					err := reader.readBlockInto(remote, i, off, out, &checksumReceipt{})
+					if err != nil {
+						return packSourceError(remote, err)
+					}
+					return nil
+				})
+			}
+			if err == nil {
+				err = w.literal(zeros[:packPadding(i.Size)])
+			}
+			reader.activity.end(err == nil, false)
+			if err != nil {
+				return err
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +413,7 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 	s := packSummary{Pages: 1, TarBytes: 1024, Digest: dsHash([]byte(d.m.Root.Hash + "\x00" + j.tarRelative))}
 	d.reorder = true
 	d.cache = newDatasetCache(256 << 20)
-	err = d.walk("", "", func(f dsFile) error {
+	err = d.subtree(j.tarRelative, func(f dsFile) error {
 		if j.tarRelative != "" && !strings.HasPrefix(f.Path, j.tarRelative+"/") {
 			return nil
 		}
@@ -426,7 +432,7 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 			return e
 		}
 		s.TarBytes += int64(len(header)) + i.Size + packPadding(i.Size)
-		if s.TarBytes > maxPackSize {
+		if s.TarBytes > maxPackSize && j.Target != "" {
 			return fail("tar 超过 625 GiB，请按子目录导出")
 		}
 		if yield != nil {

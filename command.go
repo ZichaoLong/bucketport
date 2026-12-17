@@ -99,6 +99,13 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		return c.here()
 	}
 	if op == "bundle" {
+		if len(args) > 1 && (args[1] == "create" || args[1] == "repack") {
+			policy, err := c.transferPolicy(o, hostStatus)
+			if err != nil {
+				return nil, err
+			}
+			c.jobs = policy.Jobs
+		}
 		if len(args) > 1 && args[1] == "verify" {
 			c.jobs = 4
 		}
@@ -147,6 +154,20 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
 		c.progress = startProgress(!o.b["json"])
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
+	}
+	if op == "pack" && (o.b["local-tar"] || o.b["stdout"]) {
+		if o.b["stdout"] && len(args) != 2 || !o.b["stdout"] && len(args) != 3 {
+			return nil, fail("用法 tar obs:目录 local:文件.tar 或 tar obs:目录 --stdout")
+		}
+		src, err := c.path(args[1])
+		if err != nil {
+			return nil, err
+		}
+		target := ""
+		if len(args) == 3 {
+			target = args[2]
+		}
+		return c.exportTar(src, target, o)
 	}
 	if op == "sync" {
 		return c.syncCommand(args, o)

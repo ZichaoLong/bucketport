@@ -341,6 +341,15 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			}
 		}
 		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
+			if cmd == "tar" && ((flag == "stdout" && (c != nil || len(pos) > 2 || slices.Contains(before, "--abort") || slices.Contains(before, "--json"))) || (flag == "abort" && slices.Contains(before, "--stdout"))) {
+				continue
+			}
+			if cmd == "bundle" && sub == "create" {
+				conflict := []string{"overwrite", "remove-source", "samples", "preview-index"}
+				if slices.Contains(before, "--append") && slices.Contains(conflict, flag) || flag == "append" && slices.ContainsFunc(conflict, func(v string) bool { return slices.Contains(before, "--"+v) }) {
+					continue
+				}
+			}
 			if cmd == "put" {
 				if c != nil && slices.Contains([]string{"trust-eof", "sha256", "stdin", "exec", "verify"}, flag) {
 					continue
@@ -433,6 +442,12 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case pathAt(pos) != noPath:
 		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && (cmd == "put" || cmd == "get")
 		role := pathAt(pos)
+		if cmd == "tar" && len(pos) == 2 {
+			if slices.Contains(before, "--stdout") {
+				return nil, false
+			}
+			role = sourcePath
+		}
 		if (role == copyPath || cmd == "sync") && len(pos) == 2 && strings.HasPrefix(pos[1], "local:") {
 			role = targetPath
 		}

@@ -31,7 +31,7 @@ var guides = map[string]string{
   @bundle info obs:images                      查看挂载位置
   @get -r obs:images local:./restored          取回目录
 
-内部文件只读。挂载后按原路径打开即可。更新请重新发布。
+内部文件只读。后续目录批次可加 --append。整包下载见 @help tar。
   @help bundle create     布局和预演
   @help training          训练读取
   @help bundle verify     校验

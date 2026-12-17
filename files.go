@@ -370,7 +370,7 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 			return nil, e
 		}
 		if o.b["shards"] || c.shardView && p == c.bundleRoot {
-			return c.list(path.Join(d.m.storage(d.root), datasetObjects, "shards"), o.v["cursor"], limit, true)
+			return d.listShards(o.v["cursor"], limit)
 		}
 		if !f.Dir {
 			return Page{Entries: []Info{{Key: path.Base(rel), Size: f.Bytes, SHA: f.Hash}}}, nil

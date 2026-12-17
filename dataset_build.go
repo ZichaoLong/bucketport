@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -25,6 +24,7 @@ type buildSpan struct {
 	At, Size int64
 }
 type dsInput struct {
+	OBS    *Info `json:",omitempty"`
 	File   dsFile
 	Mark   *fileMark   `json:",omitempty"`
 	Staged []buildSpan `json:",omitempty"`
@@ -137,6 +137,9 @@ var dsResults = []byte("results")
 var dsRanks = []byte("ranks")
 
 type dsBuild struct {
+	remote, snapshot   string
+	base               *dsRead
+	skipped            int64
 	simulatedSizes     []int64
 	explicit           int64
 	roster             []byte
@@ -369,6 +372,9 @@ func scanBolt(db *bolt.DB, bucket []byte, fn func(k, v []byte) error) error {
 		after = batch[len(batch)-1].k
 	}
 }
+func (b *dsBuild) input(k []byte, in *dsInput) error {
+	return b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(k), in) })
+}
 func (b *dsBuild) makeData() error {
 	var pending []struct{ key, val []byte }
 	write := func() error {
@@ -388,7 +394,9 @@ func (b *dsBuild) makeData() error {
 		return e
 	}
 	last := ""
-	e := scanBolt(b.db, dsSort, func(seq, key []byte) error {
+	e := b.orderedInputs(func(item buildItem) error {
+		seq, key, in := item.seq, item.key, item.in
+		var e error
 		group, _, _ := bytes.Cut(seq, []byte{0})
 		if string(group) != last {
 			last = string(group)
@@ -402,16 +410,17 @@ func (b *dsBuild) makeData() error {
 				}
 			}
 		}
-		var in dsInput
-		e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(key), &in) })
-		if e != nil {
-			return e
-		}
 		var spans []buildSpan
 		var h string
 		accept := func(r io.Reader) error { var err error; spans, h, err = b.packed.append(r, in.File.Bytes); return err }
 		if b.local != nil {
 			e = b.localMember(in, accept)
+		} else if b.remote != "" {
+			if item.data != nil {
+				e = accept(bytes.NewReader(item.data))
+			} else {
+				e = accept(&objectReader{c: b.c, name: path.Join(b.remote, in.File.Path), info: *in.OBS})
+			}
 		} else {
 			f := in.File
 			if b.staging != nil {
@@ -473,27 +482,16 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 	stats := folderTotals{}
 	var num uint64
 	tree := pageBuilder{client: b.c, root: b.root}
-	e := scanBolt(b.db, dsInputs, func(key, val []byte) error {
-		var in dsInput
-		if e := json.Unmarshal(val, &in); e != nil {
-			return e
-		}
-		f := in.File
-		if !f.Dir {
-			var finished struct {
-				Spans []buildSpan
-				Hash  string
-			}
-			if e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsResults).Get(key), &finished) }); e != nil {
-				return e
-			}
-			var e error
-			f.Extents, e = b.packed.extents(finished.Spans)
-			if e != nil {
-				return e
-			}
-			f.Hash = finished.Hash
-		}
+	if b.base != nil {
+		old := b.base.m
+		m.Format = appendFormat
+		m.Parents = append(append([]string{}, old.Parents...), old.Generation)
+		m.Files += old.Files
+		m.Bytes += old.Bytes
+		m.Dirs += old.Dirs
+		m.Shards += old.Shards
+	}
+	e := b.merged(func(f dsFile) error {
 		if e := f.validate(); e != nil {
 			return e
 		}
@@ -534,6 +532,9 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if o.v["layout"] != "" && o.v["order"] != "" {
 		return nil, fail("choose --order or --layout")
 	}
+	if o.b["append"] && (repack || o.b["overwrite"] || o.b["remove-source"] || o.b["samples"] || o.v["order"] != "" || o.v["preview-index"] != "") {
+		return nil, fail("--append 只接受目录批次，不能与覆盖、删除源、采样或预览索引一起使用")
+	}
 	if o.b["samples"] && o.v["layout"] == "" {
 		return nil, fail("--samples requires --layout")
 	}
@@ -568,7 +569,30 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if !o.b["abort"] {
+			if absolute == "/" || absolute == "/home" || within(absolute, root) || within(root, absolute) || hiddenDatasetPath(absolute) || within(absolute, path.Join(c.h.Home, packSpace)) {
+				return nil, fail("请选择互不重叠的普通目录和目标")
+			}
+			if d, _, err := c.findDataset(absolute); err != nil {
+				return nil, err
+			} else if d != nil {
+				return nil, fail("已有 bundle 请用 bundle repack")
+			}
+		}
 		src = "obs:" + absolute
+	}
+	var base *dsRead
+	if o.b["append"] {
+		base, e = openDataset(c, root, nil, newPageCache(32<<20))
+		if isCode(e, "not_found") {
+			return nil, fail("--append 需要已有 bundle，首批请直接 bundle create")
+		}
+		if e != nil {
+			return nil, e
+		}
+		if base.m.Generation == "" || base.m.Samples != 0 || len(base.m.SamplePages) > 0 {
+			return nil, fail("旧格式或带采样清单的 bundle 请先用 bundle repack 制作独立的无采样版本")
+		}
 	}
 	var j buildJournal
 	var finish func(bool) error
@@ -614,15 +638,33 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			if published.Generation != j.ID {
 				return nil, fault("conflict", "已有其他用户发布了此版本，保留本地源。请用 bundle abort 清理未发布的构建。")
 			}
+			if base != nil {
+				if published.id() != base.m.id() {
+					return nil, fault("conflict", "原追加已经发布，当前版又有变化，请用 pending 核对")
+				}
+				// The original acknowledgement was lost. Rescan against the committed
+				// version. Never report success for a fresh batch at the same local path.
+				if e = finish(true); e != nil {
+					return nil, e
+				}
+				return c.buildDataset(src, dest, o, repack)
+			}
 			return c.completeBuild(root, src, published, o, finish)
 		}
+	}
+	if base != nil && !o.b["dry-run"] && base.m.Revision+1 != j.Revision {
+		return nil, fault("conflict", "待追加的版本发生变化，请检查 pending")
 	}
 	storage := (dsManifest{Generation: j.ID}).storage(root)
 	layout, e := readLayout(o.v["layout"])
 	if e != nil {
 		return nil, e
 	}
-	shardMiB, e := intOpt(o, "shard-mib", 128, 1, 512)
+	defaultShard := 128
+	if base != nil {
+		defaultShard = base.m.ShardMiB
+	}
+	shardMiB, e := intOpt(o, "shard-mib", defaultShard, 1, 512)
 	if e != nil {
 		return nil, e
 	}
@@ -636,7 +678,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	defer db.Close()
-	b := dsBuild{samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
+	b := dsBuild{base: base, samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
 	defer func() {
 		b.packed.drain()
 		if b.staging != nil {
@@ -720,8 +762,22 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 					return nil, er
 				}
 				info, er := c.stat(k)
+				if isCode(er, "not_found") {
+					if er = b.scanRemote(k); er != nil {
+						return nil, er
+					}
+					break
+				}
 				if er != nil {
 					return nil, er
+				}
+				if pg, err := c.readPage(k, "", 1); err != nil {
+					return nil, err
+				} else if len(pg.Entries) != 0 || pg.Next != "" {
+					return nil, fail("OBS 源路径同时存在普通文件和目录，请先消除歧义")
+				}
+				if base != nil {
+					return nil, fail("--append 需要普通目录")
 				}
 				pr, pw := io.Pipe()
 				go func() { pw.CloseWithError(c.readObject(k, info, pw)) }()
@@ -730,8 +786,8 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 				if statErr != nil {
 					return nil, statErr
 				}
-				if !st.Mode().IsRegular() {
-					return nil, fail("expected a directory or tar")
+				if base != nil || !st.Mode().IsRegular() {
+					return nil, fail("请指定普通目录，非追加模式也支持 tar")
 				}
 				reader, e = os.Open(src)
 				if e != nil {
@@ -769,6 +825,38 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if o.v["layout"] != "" && o.v["order"] != "" {
 		return nil, fail("choose --order or --layout")
 	}
+	if base != nil {
+		if e = b.filterAppend(); e != nil {
+			return nil, e
+		}
+		if b.files == 0 && b.dirs == 0 && !dry {
+			if e = b.checkRemote(); e != nil {
+				return nil, e
+			}
+			current, err := latestPublication(c, root)
+			if err != nil {
+				return nil, err
+			}
+			if current.id() != base.m.id() {
+				return nil, fault("conflict", "追加期间版本已变化")
+			}
+			if !j.fresh {
+				if _, e = c.removePrivateTree(storage); e != nil {
+					return nil, e
+				}
+			}
+			v, err := c.completeBuild(root, src, base.m, o, finish)
+			if err == nil {
+				r := v.(map[string]any)
+				r["unchanged"] = true
+				r["skipped_files"] = b.skipped
+				r["added_bytes"] = int64(0)
+				r["added_files"] = int64(0)
+				r["added_shards"] = 0
+			}
+			return v, err
+		}
+	}
 	if e = b.arrange(); e != nil {
 		return nil, e
 	}
@@ -780,10 +868,17 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		}
 		temp := int64(0)
 		stats := db.Stats()
-		if !repack && b.local == nil {
+		if !repack && b.local == nil && b.remote == "" {
 			temp = b.bytes
 		}
-		return map[string]any{"layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
+		var remoteBytes, previous int64
+		if b.remote != "" || repack {
+			remoteBytes = b.bytes
+		}
+		if base != nil {
+			previous = base.m.Files
+		}
+		return map[string]any{"obs_directory": b.remote, "obs_source_payload_bytes": remoteBytes, "append": base != nil, "previous_files": previous, "skipped_files": b.skipped, "layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
 	}
 	if j.fresh && j.Revision > 0 && o.b["overwrite"] {
 		old, err := latestPublication(c, root)
@@ -798,6 +893,9 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			return nil, err
 		}
 		if same {
+			if e = b.checkRemote(); e != nil {
+				return nil, e
+			}
 			if expected != "" && expected != old.Version {
 				return nil, fail("source contents differ from the sampling order")
 			}
@@ -827,6 +925,9 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if expected != "" && expected != m.Version {
 		return nil, fail("source contents differ from the sampling order")
 	}
+	if e = b.checkRemote(); e != nil {
+		return nil, e
+	}
 	m.Generation = j.ID
 	m.Revision = j.Revision
 	body, e := json.Marshal(m)
@@ -841,7 +942,15 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			return m, e
 		}
 	}
-	return c.completeBuild(root, src, m, o, finish)
+	v, err := c.completeBuild(root, src, m, o, finish)
+	if err == nil && base != nil {
+		r := v.(map[string]any)
+		r["added_files"] = b.files
+		r["added_bytes"] = b.bytes
+		r["added_shards"] = len(b.packed.objects)
+		r["skipped_files"] = b.skipped
+	}
+	return v, err
 }
 
 // A retry reuses immutable staged chunks. The private locked journal owns its temporary prefix.

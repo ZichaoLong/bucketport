@@ -303,13 +303,17 @@ func (r duReport) print(w io.Writer) error {
 	if r.Logical {
 		unit, label = "个文件", "逻辑合计"
 	}
-	row := func(label string, v duRow) error {
+	sizeWidth, countWidth := len(readableSize(r.Bytes)), len(fmt.Sprint(r.Objects))
+	for _, v := range r.Directories {
+		sizeWidth = max(sizeWidth, len(readableSize(v.Bytes)))
+	}
+	row := func(tag string, v duRow) error {
 		size := readableSize(v.Bytes)
 		name := v.Path
 		if strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 			name = strconv.QuoteToGraphic(name)
 		}
-		_, err := fmt.Fprintf(w, "%s  %s  %d %s  %s\n", label, size, v.Objects, unit, name)
+		_, err := fmt.Fprintf(w, "%s  %*s  %*d %s  %s\n", padCells(tag, len([]rune(label))*2), sizeWidth, size, countWidth, v.Objects, unit, name)
 		return err
 	}
 	for _, v := range r.Directories {

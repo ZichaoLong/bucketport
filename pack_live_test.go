@@ -212,7 +212,10 @@ func TestLiveOBSPack(t *testing.T) {
 		send(t, src+"/file", []byte("original source"), false)
 		other := src + "-other"
 		send(t, other+"/file", []byte("second source"), false)
+		// These clients represent distinct machines. Give the losing writer its
+		// own checkpoint directory, otherwise the local lock prevents the OBS race.
 		loser := newClient(t)
+		loser.checkpoints = t.TempDir()
 		original := loser.s
 		var lostID string
 		var winner packReceipt
@@ -220,7 +223,7 @@ func TestLiveOBSPack(t *testing.T) {
 			if r.Op == "put" && strings.Contains(r.Path, "/runs/") {
 				v, err := newClient(t).pack(other, dst, false)
 				if err != nil {
-					t.Fatal(err)
+					return Answer{}, err
 				}
 				winner = v.(packReceipt)
 			}

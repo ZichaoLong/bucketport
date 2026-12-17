@@ -15,6 +15,35 @@ bundle verify obs:images --checksum-data
 
 目录输入直接读取文件，排序使用临时索引。tar 输入在个人 OBS 暂存约一份解包大小，完成后清理。预演会扫描输入，估算索引、暂存和新数据量。普通 `verify` 检查目录索引、逻辑版本、采样页、文件计数和分片身份。`--checksum-data` 另从 OBS 完整回读每个不同分片，核对 SHA-256，产生相应的下载流量。
 
+## 已有 OBS 目录
+
+```text
+bundle create obs:datasets/images obs:training/images --dry-run
+bundle create obs:datasets/images obs:training/images
+```
+
+输入可来自只读公共目录，输出需要写权限，两者不能互相包含。源根目录的**内容**进入 bundle。已有 bundle 请用 `bundle repack`。包含嵌套 bundle、内部保留名称或同名文件和目录的输入需先拆开。
+
+普通 OBS 目录只在执行端暂存索引。文件经执行端下载、合并后上传，不必在本地展开，也不额外写一份 OBS 暂存正文。尽量在靠近桶的机器运行。预演会列目录。执行时按列表中的 ETag 和大小检查读取结果，发布前再比对清单。多次列举没有全局快照保证，请保持源目录稳定。
+
+## 本地只能容纳一批
+
+先选保存方式。希望单独增删每个文件时，反复执行 `sync local:./batch obs:images`。目标独有的名字会保留。同名内容不同默认报冲突。需要按原路径读取大量稳定小文件时，可分批加入同一个 bundle。
+
+```text
+bundle create local:./batch01 obs:images
+bundle verify obs:images
+bundle create local:./batch02 obs:images --append --dry-run
+bundle create local:./batch02 obs:images --append
+bundle verify obs:images
+```
+
+- **每批保留相对路径。** `batch01/a/1.jpg` 和 `batch02/a/2.jpg` 合并成 `a/1.jpg` 和 `a/2.jpg`。同名同内容跳过，内容或类型冲突会停止发布。目录可合并。想保留批次名，需将它放在输入根目录里面。
+- **先核对，再释放空间。** 对照预演、成功回执和 `bundle info` 的计数。`verify` 会核验累计索引和分片身份。抽取新旧文件比对 SHA-256，重要数据保留独立副本。全量回读加 `--checksum-data`。只有确认完整并且不再需要本地副本时才自行清理本批。追加和 `--remove-source` 互斥。
+- **追加保留旧分片。** 新批次从新分片开始，`--layout` 只用于本批，同一组文件尽量放在同一批。单个文件不能分批追加。重复提交相同批次会重读重名输入来核对摘要，文件与目录都没有变化时不会新建发布代。`--overwrite` 会用本次输入完整替换目录，不能与 `--append` 混用。
+- **规模取舍。** 新正文随本批增长，合并索引和目录统计随累计文件数增长，旧代索引也保留。100 份等大批次累计要写约 50.5 份最终索引的条目。超大数据集建议按日期、场景或批次创建多个独立 bundle，避免反复重建全量索引。
+- **使用范围。** 追加支持本地或 OBS 普通目录。tar 或 tar.zst 请创建独立 bundle。先升级全部读端、挂载和管理客户端至 3.1 或更新版本。没有独立代号的早期包或带采样清单的包请先用 `bundle repack` 发布到新路径，按需要重新生成采样清单。旧 order 绑定原内容版本。当前包依赖的旧代不能回收。要恢复独立存储或复制整包，用 `bundle repack obs:images obs:images-new`。这会读写全量正文。
+
 ## 看容量和加速索引
 
 `du --max-depth 1 obs:images` 显示逻辑总量和子目录，读取目录统计页。Linux 的 du 在挂载中会逐项访问元数据，耗时和流量可能大得多。普通 OBS 父目录按真实对象计数，包含索引和未清理的旧代。
@@ -41,7 +70,7 @@ link obs:preview.jpg
 
 `get -r` 可以指定整个 bundle 或任意子目录。目标目录直接承接其内容。按需下载只读取相关范围，整份恢复按分片安排读取。预演统计字节、磁盘块、可用空间和可查询的 inode、配额。已有同长度文件可能需要额外替换空间，实际恢复还会核对内容。请预留余量。中断后重复命令，已验证相同的文件可复用。普通文件会恢复所记录的普通权限位，属主、ACL、扩展属性等系统信息不在备份范围内。
 
-单个成员没有独立的 OBS 链接。先复制为普通对象即可分享。分享整份内容可用 `tar obs:images obs:images.tar` 和 `link obs:images.tar`。`cp -r obs:images obs:copy` 复制当前代并保留 bundle 形态。跨桶复制若不能保留分片身份，可在同一空间用 `bundle repack` 重建，或下载后重建。含 bundle 的普通父目录需分开处理。
+单个成员没有独立的 OBS 链接。先复制为普通对象即可分享。分享整份内容可用 `tar obs:images obs:images.tar` 和 `link obs:images.tar`。独立存储的 bundle 可用 `cp -r obs:images obs:copy` 复制当前代并保留 bundle 形态。跨桶复制若不能保留分片身份，可在同一空间用 `bundle repack` 重建，或下载后重建。含 bundle 的普通父目录需分开处理。
 
 ## 更新、重试与清理
 

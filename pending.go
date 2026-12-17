@@ -89,6 +89,17 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		loc = s.Pending
 		args = []string{loc.Source, s.Target, loc.Tag, loc.Version, loc.Modified}
 		r.Kind = "get"
+		if strings.HasPrefix(loc.Source, "tar:") {
+			r.Kind = "tar-local"
+			if side, err := os.OpenRoot(filepath.Dir(s.Target)); err == nil {
+				cp, err := readDownloadAt(side, ".bucketport-"+filepath.Base(p)+".part.resume")
+				side.Close()
+				if err == nil && cp.ObjectID == s.ObjectID && cp.Inode == s.Inode {
+					r.Bytes = cp.Size
+				}
+			}
+			r.Advice = "重跑原 tar 命令续传。源已变化时先放弃旧断点"
+		}
 		r.token = fmt.Sprint(s.ObjectID, s.Birth, s.Device, s.Inode)
 		r.Target = "local:" + s.Target
 		loc.Target = s.Target
@@ -165,7 +176,7 @@ func (c *Client) pending(a []string) (any, error) {
 			return nil, e
 		}
 		if r.ID != "" && (len(a) == 0 || a[1] == r.ID) {
-			if r.Kind == "get" {
+			if r.Kind == "get" || r.Kind == "tar-local" {
 				lock := filepath.Join(filepath.Dir(r.loc.Target), ".bucketport-"+digestID("download-lock", filepath.Base(r.loc.Target))+".lock")
 				if file, err := os.OpenFile(lock, os.O_RDWR, 0); err == nil {
 					if tryLockFile(file) != nil {
@@ -217,7 +228,7 @@ func (c *Client) discardPending(r pendingItem) error {
 	var done func()
 	var d *os.Root
 	var e error
-	if r.Kind == "get" {
+	if r.Kind == "get" || r.Kind == "tar-local" {
 		var err error
 		d, err = os.OpenRoot(filepath.Dir(l.Target))
 		if err != nil {
@@ -256,7 +267,7 @@ func (c *Client) discardPending(r pendingItem) error {
 		if e != nil && !isCode(e, "not_found") {
 			return e
 		}
-	case "get":
+	case "get", "tar-local":
 		var cp downloadState
 		if e = readJSON(p, &cp); e != nil {
 			return e

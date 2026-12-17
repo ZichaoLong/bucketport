@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -49,7 +50,10 @@ func readPublication(c *Client, root string, n int64) (dsManifest, error) {
 	if e = json.Unmarshal(data, &m); e != nil {
 		return m, e
 	}
-	if (m.Format != datasetFormat && m.Format != jsonDatasetFormat && m.Format != legacyDatasetFormat) || m.Format != legacyDatasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
+	if err := m.validateParents(); err != nil {
+		return m, err
+	}
+	if (m.Format != appendFormat && m.Format != datasetFormat && m.Format != jsonDatasetFormat && m.Format != legacyDatasetFormat) || m.Format != legacyDatasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
 		return m, fail("invalid bundle descriptor at %s", root)
 	}
 	return m, nil
@@ -78,6 +82,7 @@ func latestPublication(c *Client, root string) (dsManifest, error) {
 }
 
 type buildJournal struct {
+	Append   bool
 	fresh    bool
 	Pending  locator
 	ID       string `json:"id"`
@@ -121,13 +126,16 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		}
 		m, e := latestPublication(c, root)
 		if e == nil {
-			if !o.b["overwrite"] {
-				return j, finish, fault("exists", "bundle 已存在。新版本请加 --overwrite 或使用新路径")
+			if !o.b["overwrite"] && !o.b["append"] {
+				return j, finish, fault("exists", "bundle 已存在。添加新文件用 --append，完整替换用 --overwrite，或另选路径")
 			}
 			j.Revision = m.Revision + 1
 		} else if !isCode(e, "not_found") {
 			return j, finish, e
 		} else {
+			if o.b["append"] {
+				return j, finish, fail("--append 需要已有 bundle，首批请直接 bundle create")
+			}
 			pg, err := c.list(root, "", 3, true)
 			if err != nil {
 				return j, finish, err
@@ -144,9 +152,13 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 			}
 		}
 		j.Pending = locator{Source: source, Target: root, Tag: o.v["shard-mib"]}
+		j.Append = o.b["append"]
 		j.fresh = true
 		j.ID = hexID()
 		err = writeJSON(journal, j)
+	}
+	if err == nil && !o.b["abort"] && j.Append != o.b["append"] {
+		return j, finish, fail("已有不同模式的构建断点，请先查看 pending")
 	}
 	if err == nil && (!validDigest(j.ID, 16) || j.Revision < 0 || j.Revision >= lastRevision) {
 		err = fail("invalid bundle journal")
@@ -172,6 +184,9 @@ func (c *Client) retireBundle(name string, o options) (any, error) {
 	id := o.v["generation"]
 	if id == "" || id == m.id() {
 		return nil, fail("请用 --generation 指定已经停用的旧版本，当前版本不能回收")
+	}
+	if slices.Contains(m.Parents, id) {
+		return nil, fail("当前 bundle 仍引用该版本的分片，不能回收。可用 bundle repack 创建独立副本。")
 	}
 	for n := int64(0); n < m.Revision; n++ {
 		old, err := readPublication(c, root, n)

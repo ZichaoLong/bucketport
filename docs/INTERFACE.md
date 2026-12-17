@@ -28,11 +28,13 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
+| `tar OBS_DIR local:文件.tar [--abort]` | 成功返回 path、bytes、sha256 和 route，断点类型为 tar-local。`--stdout` 替代文件名时只输出 tar，不能加 `--json` |
 | `tar OBS_DIR OBS.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
 | `link OBS` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `put -r`、`get -r`、`rm [-r]` | 分别返回 `uploaded`、`entries`、`removed` 的条数 |
 | 普通 OBS 对象间的 `cp [-r]`、`mv [-r]` | `objects`、`moved`、`route`，云端复制的路由值为 `OBS service-side copy` |
 | `bundle create`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
+| `bundle create --append` | 新增时另有 added_files、added_bytes、added_shards、skipped_files。未变时有 unchanged、added_bytes 和 skipped_files。预演数字为本批净增量，previous_files 为之前的文件数 |
 | `bundle verify` | verified_files、verified_directories、verified_bytes、verified_unique_shards、checked_payload_sha256、data_version |
 | `get -r` 指定 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
 | `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
@@ -90,7 +92,7 @@ bucketport --profile east put ./output.bin runs/output.bin --json
 
 支持打包的服务在 `hello` 中返回 `pack: true`。`pack-list` 按原始键序分页返回授权前缀内的相对路径，`start` 接受随机 `pack_id`，`pack-finish` 在 OBS 端禁止覆盖。对象身份上的 `pack_id` 用于提交响应丢失后的归属核对。传输请求仍经原有数据票据和调度。
 
-普通传输的 `--jobs` 是同时传输的文件和分段总数上限。单个大文件、目录和整包恢复的窗口最多 16 路。大文件下载以 8 MiB 为区间，乱序完成，顺序校验和写入。多路时最多每 32 MiB 同步确认前缀。普通递归下载中，新建且不超过 1 MiB 的小文件用列表的 ETag 约束读取，并在发布前核对实际返回版本、最新对象身份和已有摘要。重试可以核对已发布的相同内容。CLI 回执、控制协议和 bundle 格式不变。
+普通传输的 `--jobs` 是同时传输的文件和分段总数上限。单个大文件、目录和整包恢复的窗口最多 16 路。大文件下载以 8 MiB 为区间，乱序完成，顺序校验和写入。多路时最多每 32 MiB 同步确认前缀。普通递归下载中，新建且不超过 1 MiB 的小文件用列表的 ETag 约束读取，并在发布前核对实际返回版本、最新对象身份和已有摘要。重试可以核对已发布的相同内容。普通文件传输继续使用原有 CLI 回执和控制协议。
 
 ## 逻辑路径与物理对象
 

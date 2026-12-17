@@ -748,6 +748,9 @@ func (c *Client) getKnown(p, local string, i Info, overwrite bool) (receipt, err
 	return result, e
 }
 func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bool) (receipt, error) {
+	return c.downloadAt(p, dir, name, i, overwrite, nil)
+}
+func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwrite bool, export *tarExport) (receipt, error) {
 	canonicalTarget := filepath.Join(dir.Name(), name)
 	result := receipt{Path: canonicalTarget, Route: "obs-to-client"}
 	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
@@ -759,6 +762,9 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	part := ".bucketport-" + filepath.Base(journal) + ".part"
 	side := part + ".resume"
 	expected := downloadState{Pending: locator{Source: p, Tag: i.ETag, Version: i.Version, Modified: i.Modified}, ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
+	if export != nil {
+		expected.ObjectID = digestID(expected.ObjectID, "tar-v1", export.summary.Digest)
+	}
 	// A crash can occur after publishing the verified payload and before removing
 	// its receipt. Only finalize a file with the recorded identity and full digest.
 	if _, err := dir.Lstat(name); err == nil {
@@ -806,7 +812,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	if cp.Device != id.Device || cp.Inode != id.Inode || cp.Birth != 0 && cp.Birth != downloadBirth(f, st) {
 		return result, fail("partial download was replaced")
 	}
-	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > downloadSync {
+	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > downloadSync && (export == nil || st.Size()-cp.Size > downloadSync+block) {
 		return result, fail("invalid partial download")
 	}
 	sha := sha256.New()
@@ -819,7 +825,7 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 	// A crash can leave data flushed before its receipt. Validate that tail
 	// against the source before reusing the space, including on filesystems
 	// without a persistent inode birth time.
-	if tail := st.Size() - cp.Size; tail > 0 {
+	if tail := st.Size() - cp.Size; tail > 0 && export == nil {
 		local, remote := sha256.New(), sha256.New()
 		if _, e = io.CopyN(local, io.NewSectionReader(f, cp.Size, tail), tail); e != nil {
 			return result, e
@@ -859,12 +865,40 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 			return err
 		}
 		cp.Size += int64(len(*b))
-		if cp.Size == i.Size || cp.Size-last >= downloadSync || c.jobs <= 1 {
+		if cp.Size == i.Size || cp.Size-last >= downloadSync || (c.jobs <= 1 && export == nil) {
 			return syncPrefix()
 		}
 		return nil
 	}
-	if e = pump(c, int((i.Size-start+block-1)/block), nil, read, commit); e != nil {
+	if export == nil {
+		e = pump(c, int((i.Size-start+block-1)/block), nil, read, commit)
+	} else {
+		if e = export.checkSpace(dir.Name(), st.Size()); e != nil {
+			return result, e
+		}
+		e = export.stream(start, func(data []byte) error {
+			if len(data) == 0 {
+				return nil
+			}
+			if int64(len(data)) > i.Size-cp.Size {
+				return fail("tar size changed")
+			}
+			if n := min(int64(len(data)), st.Size()-cp.Size); n > 0 {
+				buf := make([]byte, n)
+				if _, err := f.ReadAt(buf, cp.Size); err != nil {
+					return err
+				}
+				if !bytes.Equal(buf, data[:n]) {
+					return fail("无法核验中断时的 tar 尾部，保留原文件")
+				}
+			}
+			return commit(0, &data)
+		})
+		if e == nil && cp.Size != i.Size {
+			e = fail("incomplete tar stream")
+		}
+	}
+	if e != nil {
 		// Flush a contiguous prefix even when a later Range failed.
 		if cp.Size > last {
 			_ = syncPrefix()
@@ -880,12 +914,22 @@ func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bo
 		return result, e
 	}
 	c.activity.stage("最终核验")
-	current, e := c.stat(p)
-	if e != nil {
-		return result, e
-	}
-	if !i.same(current) {
-		return result, fail("source changed during download")
+	if export == nil {
+		current, e := c.stat(p)
+		if e != nil {
+			return result, e
+		}
+		if !i.same(current) {
+			return result, fail("source changed during download")
+		}
+	} else {
+		h := sha256.New()
+		if _, e = io.Copy(h, io.NewSectionReader(f, 0, i.Size)); e != nil {
+			return result, e
+		}
+		if !bytes.Equal(h.Sum(nil), sha.Sum(nil)) {
+			return result, fail("local tar checksum mismatch")
+		}
 	}
 	if e = f.Close(); e != nil {
 		return result, e

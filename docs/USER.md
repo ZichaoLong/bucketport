@@ -95,6 +95,8 @@ bucketport sync obs:runs obs:backup/runs
 - 仅同步普通文件和目录。会创建空目录。符号链接、类型冲突、bundle 和受保护路径会报错。取回整个 bundle 用 `get -r`。
 - 执行期间保持源和目标稳定。整棵目录没有事务或快照，部分失败时已完成的文件会保留。排除问题后重跑原命令即可。脚本应检查退出码及 `--json` 摘要。
 
+分批上传时可以每次更换本地目录，并保持相同的 OBS 目标。大量小文件也可以[分批追加到 bundle](BUNDLE.md#本地只能容纳一批)。
+
 ## 直接上传程序输出
 
 没有空间先写完整 tar 时，在系统终端运行下面的命令。
@@ -175,7 +177,18 @@ bucketport --host obs-site link /public/datasets/example.tar
 
 ## 将 OBS 目录打成单个 tar
 
-在服务器的 `bucketport shell` 中，下面两条命令将公共数据集放进自己的 OBS 目录，然后为只有浏览器的机器生成下载链接。
+普通目录、bundle 及其子目录都可以打包。选择要保存的位置。
+
+**直接下载**　在 `bucketport shell` 运行 `tar obs:images local:./images.tar`。只需 OBS 读取权限，客户端要能容纳成品。成功后返回字节数和 SHA-256。目标已存在会停止。重复原命令可以从已核验的本地前缀继续，源目录变化时保留断点。确认放弃时用 `pending discard ID` 或原命令加 `--abort`。本地 tar 不受 OBS 分段上限约束。
+
+**边下边压缩**　在 Bash 运行下面的管道。标准输出只含 tar，进度在标准错误中。管道中断后需重新导出，失败时不要把部分压缩文件当作成品。
+
+```bash
+set -o pipefail
+bucketport tar obs:images --stdout | zstd -T4 -o images.tar.zst
+```
+
+**在 OBS 生成可分享的 tar**　在服务器的 `bucketport shell` 中，下面两条命令将公共数据集放进自己的 OBS 目录，然后为只有浏览器的机器生成下载链接。
 
 ```text
 tar /public/datasets/example exports/example.tar
@@ -186,11 +199,11 @@ link exports/example.tar
 
 打包进程使用内存和 OBS 空间，另保存一份小型本地任务记录。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site tar ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system tar /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east tar data exports/data.tar`。
 
-每条 `tar` 复用一块上传缓冲，源文件按最多 8 MiB 的区间直接读进这块内存。分段通常为 8 MiB，随成品大小按需增加，上限为 64 MiB。例如 200 GiB 的 tar 使用 24 MiB 分段。进程总内存还包括 Go 运行时、网络连接、分页清单和分段收据。Linux ARM64 上打包 256 MiB 单文件时，实测打包进程峰值约 50 MiB。[实测记录](ACCEPTANCE.md#v080-目录容量与打包内存)
+新建 tar 会并发读取、按目录清单顺序输出。`--jobs` 可限制读取并发，最多 16 个在途区间，每个至多 8 MiB。导出 bundle 时另有分片缓存。写到 OBS 时使用一块上传缓冲，分段通常为 8 MiB，上限 64 MiB。内存紧张时可用 `--jobs 2`。本地和管道输出无需 OBS 暂存。以下续传方式和容量上限仅适用于 OBS 目标。
 
 终端显示文件数、字节和速度。重复原命令可在能访问同一空间的另一台机器继续，已核验的分段直接复用。对同一份未变的成品再次运行会返回原回执。其他同名文件会阻止发布。要放弃任务并回收已上传的分段，在原命令加 `--abort`。取消与最终发布同时发生时，以 OBS 已完成的操作为准，回执会显示成品或取消状态。打包记录在本人 OBS 家目录的 `.bucketport-packs/`，完成或取消后只保留小型任务与结果回执。
 
-清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。单包上限 625 GiB，更大的目录可按子目录分别打包。目标是 bundle 时，输入其根目录或子目录，导出的是可见文件。普通父目录内含有 bundle 时需分开处理。
+清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。写入 OBS 的单包上限 625 GiB，更大的目录可按子目录分别打包。源是 bundle 时，输入其根目录或子目录，导出的是可见文件。普通父目录内含有 bundle 时需分开处理。
 
 ## 脚本和大文件
 

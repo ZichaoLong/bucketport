@@ -240,7 +240,7 @@ func appendMemberRange(spans []dsPlanned, root string, file dsFile, offset, leng
 			continue
 		}
 		size := min(length, extent.Bytes-offset)
-		spans = appendReadRange(spans, dsBlobPath(root, "shards", extent.Object.Hash), extent.Object, extent.At+offset, size)
+		spans = appendReadRange(spans, shardKey(root, extent.Object), extent.Object, extent.At+offset, size)
 		length -= size
 		offset = 0
 	}

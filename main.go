@@ -49,7 +49,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " append stdout exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -358,6 +358,7 @@ func emit(v any, machine bool) error {
 			_, err := fmt.Fprintln(os.Stdout, r.URL)
 			return err
 		case Page:
+			width := columns(os.Stdout)
 			for _, i := range r.Entries {
 				suffix := ""
 				if i.Dir {
@@ -374,7 +375,11 @@ func emit(v any, machine bool) error {
 				if i.Dir && i.Bundle == "" {
 					size = ""
 				}
-				fmt.Printf("%12s  %s%s\n", size, name, suffix)
+				if width < 36 {
+					fmt.Printf("%s%s  %s\n", name, suffix, size)
+				} else {
+					fmt.Printf("%12s  %s%s\n", size, name, suffix)
+				}
 			}
 			if r.Next != "" {
 				fmt.Println("--cursor", r.Next)
@@ -581,7 +586,7 @@ func (c *Client) shell() error {
 			io.Writer
 		}{transform.NewReader(os.Stdin, encoding.UTF8Validator), os.Stderr}, "")
 		editor.AutoCompleteCallback = c.tabComplete(editor)
-		if _, err := fmt.Fprint(os.Stderr, shellHelp); err != nil {
+		if err := welcome(os.Stderr); err != nil {
 			return err
 		}
 	}

@@ -127,6 +127,9 @@ func (d *dsRead) objectDigest(key string, info Info) string {
 // Copy only the pinned generation, with the destination descriptor published
 // last. Cloud-side copies must preserve each referenced object identity.
 func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
+	if len(d.m.Parents) > 0 {
+		return nil, fail("该 bundle 跨多代分片，请用 bundle repack obs:%s obs:%s 创建独立副本", d.root, target)
+	}
 	j, finish, err := c.beginBuild(target, "obs:"+d.root, o)
 	defer finish(false)
 	if err != nil {

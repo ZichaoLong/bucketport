@@ -118,7 +118,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	record := c.state("tar-runs", dst)
 	unlock, err := fileLockWith(lockPath(record), tryLockFile)
 	if err != nil {
-		return nil, err
+		return nil, busyCheckpoint("tar", err)
 	}
 	defer unlock()
 	defer func() {

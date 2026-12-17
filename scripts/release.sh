@@ -17,6 +17,7 @@ for module in net sys term text; do
     install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/Go-x-$module.txt"
 done
 
+install -m 0644 "$(go list -m -f '{{.Dir}}' github.com/rivo/uniseg)/LICENSE.txt" "$scratch/licenses/uniseg.txt"
 for module in github.com/hanwen/go-fuse/v2 github.com/klauspost/compress go.etcd.io/bbolt; do
     source_dir=$(go list -m -f '{{.Dir}}' "$module")
     install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/${module//\//-}.txt"
