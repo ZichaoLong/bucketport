@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise interactive Tab, clean exits and piped output without a cloud account."""
+import json
 import os
 from pathlib import Path
 import pty
@@ -38,15 +39,51 @@ with tempfile.TemporaryDirectory() as work:
         master, slave = pty.openpty()
         try:
             saved = termios.tcgetattr(slave)
-            with subprocess.Popen(start, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+            with subprocess.Popen(start, cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"obs:/home/alice> ")
                 for hint in ("local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
                     assert hint.encode() in welcome, hint
                 os.write(master, b"help\r")
                 for page in (welcome, until(master, b"obs:/home/alice> ")):
+                    assert b"pending" not in page and b"Ctrl+D" in page and b"help bundle" in page
                     positions = [page.index(k) for k in (b"cp   mv   rm   mkdir", b"sync local:",
-                                                         b"fetch ", b"link obs:", b"tar local:", b"tar -x obs:")]
+                                                         b"fetch ", b"link obs:", b"tar [-x]")]
                     assert positions == sorted(positions), page
+                    hints = [s for s in page.splitlines() if s.lstrip().startswith(b"tar ")]
+                    assert len(hints) == 1 and "本地 ↔ OBS 和 OBS 内操作".encode() in hints[0], page
+                if start == command:
+                    prompt = b"obs:/home/alice> "
+                    target = Path(work, "test-entries")
+                    os.write(master, b"mkdir local:test-entries\r")
+                    until(master, prompt)
+                    (target/"keep").write_text("unchanged")
+                    os.write(master, b"rm -r local:test-entries --dry-run\r")
+                    preview = until(master, prompt)
+                    assert b"[y/N]" not in preview and "预演删除".encode() in preview
+                    for answer in (b"\r", b"n\r", b"yes\r"):
+                        os.write(master, b"rm -r local:test-entries\r")
+                        confirm = until(master, b"[y/N]")
+                        assert b"local:/" in confirm and b"test-entries" in confirm, confirm
+                        os.write(master, answer)
+                        until(master, prompt)
+                        assert (target/"keep").read_text()=="unchanged"
+                    os.write(master, b"rm -r local:test-entries\r")
+                    until(master, b"[y/N]")
+                    target.rename(Path(work, "old"))
+                    target.mkdir()
+                    (target/"keep").write_text("replacement")
+                    os.write(master, b"y\r")
+                    until(master, prompt)
+                    assert (target/"keep").read_text()=="replacement"
+                    assert Path(work, "old", "keep").read_text()=="unchanged"
+                    os.write(master, b"rm -r local:test-entries\r")
+                    until(master, b"[y/N]")
+                    os.write(master, b"y\r")
+                    until(master, prompt)
+                    assert not target.exists()
+                    os.write(master, b"rm -r local:old --json\r")
+                    reply = until(master, prompt)
+                    assert not Path(work,"old").exists() and b"[y/N]" not in reply
                 os.write(master, b"fet\t--url-stdin obs:file\r")
                 until(master, "不回显".encode())
                 os.write(master, b"http://invalid/?token=hidden-value\r")
@@ -84,10 +121,30 @@ with tempfile.TemporaryDirectory() as work:
         finally:
             os.close(slave)
             os.close(master)
+    for keypress in (b"\x03", b"\x04"):
+        guarded = Path(work, "keep-" + keypress.hex())
+        guarded.mkdir()
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen(command, cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+                until(master, b"obs:/home/alice> ")
+                os.write(master, ("rm -r local:" + guarded.name + "\r").encode())
+                until(master, b"[y/N]")
+                os.write(master, keypress)
+                until(master, "已取消删除".encode())
+                assert child.wait(timeout=8) == 0
+                assert guarded.is_dir()
+        finally:
+            os.close(slave)
+            os.close(master)
     no_shell = subprocess.run([binary], env=env, input=b"pwd --json\n", capture_output=True, check=True)
     assert b"bucketport help" in no_shell.stdout and b"/home/alice" not in no_shell.stdout
     piped = subprocess.run(command, env=env, input=b"pwd --json\nquit\n", capture_output=True, check=True)
-    assert __import__("json").loads(piped.stdout)["obs"] == "/home/alice" and not piped.stderr, piped
+    assert json.loads(piped.stdout)["obs"] == "/home/alice" and not piped.stderr, piped
+    batch = subprocess.run(command, env=env, cwd=work, capture_output=True, check=True,
+                           input=b"mkdir local:batch --json\nrm -r local:batch --json\npwd --json\nexit\n")
+    results = [json.loads(row) for row in batch.stdout.splitlines()]
+    assert len(results) == 3 and results[1]["removed"] == 1 and not batch.stderr, batch
     for raw in (b"pwd --host unrelated --json\n", b"pwd --profile other --json\n", b"pwd \xff\n"):
         refused = subprocess.run(command, env=env, input=raw, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout, raw

@@ -91,7 +91,11 @@ func (m mountRecord) virtual(local string) string {
 	return path.Join(m.Root, filepath.ToSlash(rel))
 }
 func visibleDatasetMount(p string) bool { return mountedSource(p) != "" }
-func mountedSource(p string) string {
+func mountedSource(p string) string     { return bucketportMountSource(p, false) }
+
+// Match the mount itself or, for local writes, a path below any Bucketport
+// mount. The selected CLI profile can differ from the mounted profile.
+func bucketportMountSource(p string, descendants bool) string {
 	if !filepath.IsAbs(p) {
 		return ""
 	}
@@ -103,7 +107,11 @@ func mountedSource(p string) string {
 	for _, line := range strings.Split(string(table), "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		fields := strings.Fields(left)
-		if ok && strings.HasPrefix(right, "fuse.bucketport ") && len(fields) > 4 && unescape.Replace(fields[4]) == p {
+		if ok && strings.HasPrefix(right, "fuse.bucketport ") && len(fields) > 4 {
+			root := unescape.Replace(fields[4])
+			if root != p && !(descendants && covers(root, p)) {
+				continue
+			}
 			if v := strings.Fields(right); len(v) > 1 {
 				return v[1]
 			}

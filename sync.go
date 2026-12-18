@@ -256,12 +256,23 @@ func interactive(o options) bool {
 	return !o.b["json"] && !o.b["dry-run"] && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
 }
 func (c *Client) ask(msg string) (string, error) {
+	return c.askWithNotice("", msg)
+}
+
+// Print a long target separately while progress is paused. The line editor
+// only needs to redraw the short prompt, even on a split terminal.
+func (c *Client) askWithNotice(notice, msg string) (string, error) {
 	if p := c.progress; p != nil && p.terminal {
 		p.mu.Lock()
 		p.paused = true
 		fmt.Fprint(os.Stderr, "\r\x1b[2K")
 		p.mu.Unlock()
 		defer func() { p.mu.Lock(); p.paused = false; p.mu.Unlock() }()
+	}
+	if notice != "" {
+		if _, e := fmt.Fprintln(os.Stderr, notice); e != nil {
+			return "", e
+		}
 	}
 	var answer string
 	var e error

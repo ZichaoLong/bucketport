@@ -18,7 +18,7 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		render func(*bytes.Buffer) error
 		words  []string
 	}{
-		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "管理文件", "生成临时下载链接", "打包，可反向", "解包，也支持"}},
+		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "复制、移动、删除", "生成浏览器临时下载链接", "打包，-x 解包"}},
 		{"groups", func(b *bytes.Buffer) error { return printCommandGroups(b, true) }, []string{"pwd ls", "cp mv", "mkdir rmdir", "bundle prefetch", "status"}},
 	} {
 		var out bytes.Buffer
@@ -57,6 +57,26 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		t.Fatal("incompatible overwrite suggested")
 	}
 }
+func TestTarHintSingleLine(t *testing.T) {
+	for _, width := range []int{24, 40, 56, 64, 72, 80, 120} {
+		line := tarHint(width, 30)
+		if strings.Contains(line, "\n") || uniseg.StringWidth(line) > width {
+			t.Fatalf("tar help wraps at %d columns: %q", width, line)
+		}
+		for _, word := range []string{"tar", "打包", "-x", "解包"} {
+			if !strings.Contains(line, word) {
+				t.Fatalf("missing %s at %d columns: %q", word, width, line)
+			}
+		}
+		if width >= 40 && (!strings.Contains(line, "OBS 内") || !(strings.Contains(line, "双向") || strings.Contains(line, "↔"))) {
+			t.Fatalf("missing directions at %d columns: %q", width, line)
+		}
+		if width >= 80 && !strings.Contains(line, "本地 ↔ OBS 和 OBS 内操作") {
+			t.Fatalf("missing directions at %d columns: %q", width, line)
+		}
+	}
+}
+
 func TestInheritedShardLocation(t *testing.T) {
 	root := "/home/reader/data"
 	id := hexID()

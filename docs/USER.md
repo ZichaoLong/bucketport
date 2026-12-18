@@ -41,10 +41,21 @@ exit
 | 下载到客户机 | `cp obs:notes.txt local:./copy.txt` |
 | OBS 内复制、改名 | `cp notes.txt draft.txt`、`mv draft.txt final.txt` |
 | 跨空间复制或移动 | `cp -r local:./weights obs:weights`、`mv obs:final.txt local:./final.txt` |
-| 创建空目录、删除空目录 | `mkdir experiments`、`rmdir experiments` |
-| 预演、删除 | `rm -r obs:old --dry-run`、确认后 `rm -r obs:old` |
+| 创建、删除本地空目录 | `mkdir local:./experiments`、`rmdir local:./experiments` |
+| 创建、删除 OBS 空目录 | `mkdir experiments`、`rmdir experiments` |
+| 预演递归删除 | `rm -r local:./old --dry-run` 或 `rm -r obs:old --dry-run` |
 
 `cat` 输出原始内容。长文本可用 `less`，交互翻页需安装该程序。跨空间 `cp`、`mv` 必须写出两端前缀。移动分步执行，过程中请暂停修改源与目标。预演不会锁定对象。挂载只读，Linux 写入操作会收到系统的只读或权限错误。用 `stat local:/mnt/bucketport/public/示例路径` 查看对应的 OBS 路径和 bundle 归属，再用上述命令管理。
+
+## 目录与删除
+
+**省略前缀时始终操作 OBS。** 即使刚执行过 `cd local:./work`，`rm report.txt` 也会删除 OBS 当前目录里的文件。删除本地文件用 `rm local:report.txt`。不确定位置时先运行 `pwd`。
+
+- `mkdir local:./downloads` 创建一层目录，父目录需已存在。`rmdir` 只删除空目录。OBS 目录沿用对象前缀和空目录标记。
+- `rm -r obs:old --dry-run` 查看目标路径、数量和内容大小。确认范围后去掉 `--dry-run` 执行。预演不会锁定目录，操作期间请暂停修改目标。
+- 交互终端递归删除会显示完整路径，输入小写 `y` 才执行，回车默认取消。**脚本和 `--json` 直接执行，不询问。** 删除逐项进行，中断或出错后先核对剩余文件，已删除的内容无法自动恢复。
+- 本地递归删除不跟随目录内的符号链接。单独删除链接时去掉末尾的 `/`。拒绝删除文件系统根目录、家目录、当前工作目录及其上级目录。Linux 下还会检查挂载点和嵌套挂载。设备和命名管道等特殊文件会使操作停止。
+- OBS 空间根目录受保护。遇到包含 bundle 的普通目录时，请单独核对每份 bundle。bundle 只能整份删除，预演显示其中的逻辑文件和目录数量。
 
 ## 挂载到自己的目录
 
@@ -264,7 +275,7 @@ bucketport --host obs-site rm --recursive archived/weights
 
 每条非交互命令独立运行。需要在多条命令间保持目录和 SSH 会话时，可以用 `bucketport --host obs-site shell` 读取标准输入。如果已设置 OpenSSH 的 `ControlMaster`、`ControlPath` 与 `ControlPersist`，独立命令也可以复用 SSH 传输连接。
 
-进入交互终端后，首屏列出常用命令。在里面输入 `help cp` 或 `help sync`，可看到能直接输入的示例。提示符显示本次会话的入口与当前目录，输入 `status` 可查看当前身份和并发。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。
+进入交互终端后，首屏先列常用命令，再简要介绍 bundle。用 `help` 重看首页，`help all` 查看完整命令，输入 `exit` 或在空行按 Ctrl+D 退出。输入 `help cp` 或 `help sync`，可看到能直接输入的示例。提示符显示本次会话的入口与当前目录，输入 `status` 可查看当前身份和并发。切换站点或个人区域时，请先 `exit`，再执行 `bucketport --host obs-site shell` 或 `bucketport --profile east shell`。
 
 站点以 UTF-8 传递文件名。Linux 上若有沿用旧编码的文件名，不同名称可能在上传时映射到同一对象键。迁移这类目录应先保留原件，确认名称已转换为互不冲突的 UTF-8，再上传和清理源。
 

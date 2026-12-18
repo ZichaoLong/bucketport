@@ -182,7 +182,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 	}
 	if op == "mkdir" || op == "rmdir" {
 		if len(a) != 2 {
-			return nil, true, fail("use %s obs:DIR", op)
+			return nil, true, fail("用法 %s local:目录 或 %s obs:目录", op, op)
 		}
 		v, e := c.directoryCommand(op, p)
 		return v, true, e
@@ -318,12 +318,19 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 				files = 1
 				n = i.Size
 			}
-			return map[string]any{"dry_run": true, "remove": "obs:" + p, "recursive": o.b["recursive"], "bundle": d != nil, "files": files, "directories": dirs, "bytes": n}, true, nil
+			return removalPlan{Dry: true, Target: "obs:" + p, Recursive: o.b["recursive"], Bundle: d != nil, Files: files, Directories: dirs, Bytes: n}, true, nil
+		}
+		if o.b["recursive"] {
+			if err := c.confirmRemoval("obs:"+p, o); err != nil {
+				return nil, true, err
+			}
 		}
 		if d != nil {
 			v, e := c.removePublication(d)
 			return v, true, e
 		}
+		v, err := c.remove(p, o.b["recursive"])
+		return v, true, err
 	}
 	return nil, false, nil
 }
@@ -431,3 +438,32 @@ func (c *Client) checkLeaf(p string) error {
 	}
 	return bundleReadOnly(p)
 }
+
+type removalPlan struct {
+	Dry         bool   `json:"dry_run"`
+	Target      string `json:"remove"`
+	Recursive   bool   `json:"recursive"`
+	Bundle      bool   `json:"bundle"`
+	Files       int64  `json:"files"`
+	Directories int64  `json:"directories"`
+	Bytes       int64  `json:"bytes"`
+	Links       int64  `json:"links,omitempty"`
+}
+
+func (p removalPlan) print() {
+	kind := ""
+	if p.Bundle {
+		kind = "  [bundle]"
+	}
+	fmt.Printf("预演删除  %s%s\n  %d 个文件  %d 个目录", safeLabel(p.Target), kind, p.Files, p.Directories)
+	if p.Links != 0 {
+		fmt.Printf("  %d 个符号链接", p.Links)
+	}
+	fmt.Printf("  文件内容 %s\n", readableSize(p.Bytes))
+}
+
+type removalResult struct {
+	Removed int64 `json:"removed"`
+}
+
+func (r removalResult) print() { fmt.Printf("已删除 %d 项\n", r.Removed) }

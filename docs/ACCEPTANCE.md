@@ -1,5 +1,12 @@
 # 兼容性与传输验收
 
+## v4.3.0 本地文件管理与删除保护
+
+- `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`。检查真实与链接家目录、工作目录、空目录、重名路径、跨页遍历、链接及失效链接。危险路径只调用保护检查或使用临时目录模拟。
+- `python3 tests/terminal.py ./bucketport` 测试欢迎页和帮助、方向提示、默认取消、确认期间替换目录、脚本输入、Ctrl+D 和终端恢复。用不同宽度查看首页，确认打包和解包在同一行。
+- 在具备读写权限的个人空间运行 `python3 tests/manage_live.py ./bucketport --profile PROFILE`，或换为 `--host SSH_ALIAS`。用随机前缀验证客户端路径、默认 OBS 位置、空目录、预演、普通目录和整份 bundle 的两种确认结果。测试产生 OBS 请求，结束后核对清理结果。
+- Linux 在隔离的私有挂载命名空间中创建临时绑定挂载、只读目录和嵌套挂载。核对拒绝删除时相邻文件仍在。用独立测试目录验证权限不足、特殊文件和部分删除的反馈。
+
 ## v4.2.0 进度与归档
 
 - `go test -count=1 ./...`、`go test -race -count=1 ./...` 和 `go vet ./...`。检查 tar 结束标记、压缩帧、特殊成员、越界、同名冲突、复用前的内容与目录身份核验。`python3 tests/terminal.py ./bucketport` 检查 shell 欢迎页、首页帮助、命令顺序和专页用法。

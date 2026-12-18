@@ -21,6 +21,7 @@ const (
 	remotePath
 	localPath
 	browsePath
+	managePath
 	copyPath
 	sourcePath
 	targetPath
@@ -32,7 +33,7 @@ var pathsFor = map[string][]pathRole{
 	"cat": {browsePath}, "less": {browsePath}, "head": {browsePath}, "tail": {browsePath},
 
 	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {browsePath, browsePath},
-	"rm": {remotePath}, "mkdir": {remotePath}, "rmdir": {remotePath}, "link": {remotePath}, "checksum": {remotePath},
+	"rm": {managePath}, "mkdir": {managePath}, "rmdir": {managePath}, "link": {remotePath}, "checksum": {remotePath},
 	"object stat": {remotePath}, "object checksum": {remotePath},
 	"bundle append": {sourcePath, targetPath}, "bundle replace": {sourcePath, targetPath}, "bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
 	"bundle repack": {targetPath, targetPath}, "bundle index": {remotePath}, "bundle reindex": {remotePath}, "bundle info": {remotePath}, "bundle verify": {remotePath},
@@ -67,6 +68,11 @@ func (c *Client) parsePath(s string, role pathRole) (string, bool, error) {
 		return "", false, fail("路径方向有误，跨空间请用 cp local:源 obs:目标 或 cp obs:源 local:目标")
 	}
 	local := prefix == "local" || role == localPath
+	if local && role == managePath {
+		// Preserve the last component (including . and ..) for destructive
+		// operations. Only localChange can resolve it against the local cwd.
+		return p, true, nil
+	}
 	if local {
 		p = c.localPath(p)
 		if role == sourcePath {
@@ -143,6 +149,9 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		if (has || o.b[flag]) && obsOnlyFlag(a[0], flag) {
 			return nil, fail("--%s 仅适用于 OBS 路径", flag)
 		}
+	}
+	if a[0] == "mkdir" || a[0] == "rmdir" || a[0] == "rm" {
+		return c.localChange(a[0], a[1], o)
 	}
 	p, e := filepath.Abs(a[1])
 	if e != nil {

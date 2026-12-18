@@ -483,8 +483,8 @@ func (c *Client) execute(args []string, o options) (any, error) {
 		return c.objectChecksum(p, o)
 	case "pwd":
 		return c.cwd, nil
-	case "cd", "ls", "stat", "rm":
-		if len(a) > 1 || len(a) == 0 && (op == "stat" || op == "rm") {
+	case "cd", "ls", "stat":
+		if len(a) > 1 || len(a) == 0 && op == "stat" {
 			return nil, fail("expected a virtual path")
 		}
 		p := c.cwd
@@ -518,8 +518,6 @@ func (c *Client) execute(args []string, o options) (any, error) {
 			return p, nil
 		case "stat":
 			return c.stat(p)
-		case "rm":
-			return c.remove(p, o.b["recursive"])
 		}
 
 	}

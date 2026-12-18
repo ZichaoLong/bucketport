@@ -445,8 +445,15 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			items, local = pathMatches(c, targetPath, word, false)
 		}
 	case pathAt(pos) != noPath:
-		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && (len(pos) == 1 && !extract || len(pos) == 2 && extract) || recursive && cmd == "cp"
+		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "mkdir" || cmd == "tar" && (len(pos) == 1 && !extract || len(pos) == 2 && extract) || recursive && cmd == "cp"
 		role := pathAt(pos)
+		if role == managePath {
+			// Offer explicit locations first. Never default to local names.
+			role = browsePath
+			if word == "" {
+				role = sourcePath
+			}
+		}
 		if cmd == "tar" {
 			if slices.Contains(before, "--stdout") {
 				if len(pos) > 1 {

@@ -21,6 +21,8 @@ Check `bucketport version`, `bucketport help bundle` and the selected station or
 
 ## Streams and local mounts
 
+- `mkdir`, `rmdir` and `rm` default to OBS, even after `cd local:DIR`. A `local:` path refers to the computer running Bucketport, including when using `--host`. Local mkdir creates a single level. Use `rmdir` for an empty directory.
+- Before deleting a directory, verify the intended endpoint and scope with `pwd` and `rm -r PATH --dry-run`. Only proceed for an authorized target. Interactive recursive deletion requires lowercase `y`. **Scripts and `--json` do not prompt.** Deletion is incremental and can leave partial results. A bundle can only be removed as a whole. Consult the [deletion rules](../../docs/USER.md#目录与删除).
 - For generated output, run `bucketport cp --exec obs:images/env.tar -- docker save env:dev` in the system terminal. Keep stdout binary. For external stdin require a known `--sha256`. Only select `--trust-eof` with explicit acceptance of truncation risk. See `bucketport help stream`. Verify the archive and restored image identity before removing any originals.
 - Run `bucketport pending` in the original environment. Check the target and job ID before discarding temporary state. A previous stream may already be published. Never infer producer success from an EOF or assume that a pipe can resume at an offset.
 - On Linux use `bucketport --host my-site mount obs:/ ~/obs` or `bucketport --profile east mount obs:. ~/east` with an empty directory. Use `bucketport mount --json` to check the source. Direct writes use the CLI. Keep mount ownership and SSH authorization separate. Do not copy station keys or ticket URLs. Unmount only paths created for this task.

@@ -46,11 +46,14 @@ func clipped(s string, n int) string {
 type textRows [][2]string
 
 func (rows textRows) print(w io.Writer) error {
+	return rows.render(w, columns(w), rows.labelWidth())
+}
+func (rows textRows) labelWidth() int {
 	widest := 0
 	for _, row := range rows {
 		widest = max(widest, uniseg.StringWidth(row[0]))
 	}
-	return rows.render(w, columns(w), widest)
+	return widest
 }
 func (rows textRows) render(w io.Writer, width, widest int) error {
 	for _, row := range rows {
@@ -71,23 +74,76 @@ func safeLabel(v string) string {
 	return v
 }
 func welcome(w io.Writer) error {
-	fmt.Fprintln(w, "Bucketport\n\n  local:  运行 Bucketport 的机器\n  obs:    OBS 文件，省略前缀时的默认位置")
+	return renderWelcome(w, columns(w))
+}
+
+func renderWelcome(w io.Writer, width int) error {
+	fmt.Fprintln(w, "Bucketport\n\n  local:  本地文件或目录\n  obs:    OBS 文件或目录，默认位置")
 	fmt.Fprintln(w)
 	rows := textRows{
 		{"ls   cd   pwd   cat   less", "浏览本地或 OBS 文件"},
 		{"cp local:文件 obs:目录/", "上传"},
 		{"cp obs:文件 local:目录/", "下载"},
-		{"cp   mv   rm   mkdir", "管理文件"},
-		{"sync local:源目录/ obs:目标目录/", "单向同步，也可反向"},
-		{"fetch 链接 obs:目标文件", "从 HTTPS 直链传入 OBS"},
-		{"link obs:文件", "生成临时下载链接"},
-		{"tar local:目录 obs:文件.tar", "打包，可反向或在 OBS 内"},
-		{"tar -x obs:文件.tar local:新目录", "解包，也支持 .tar.zst"},
+		{"cp   mv   rm   mkdir", "复制、移动、删除、创建目录"},
+		{"sync local:源目录/ obs:目标目录/", "单向同步，可交换源和目标"},
+		{"fetch 链接 obs:目标文件", "从 HTTPS 链接直接下载到 OBS"},
+		{"link obs:文件", "生成浏览器临时下载链接"},
 	}
-	if e := rows.print(w); e != nil {
-		return e
+	widest := rows.labelWidth()
+	if err := rows.render(w, width, widest); err != nil {
+		return err
 	}
-	fmt.Fprintln(w, "\n  cp 复制目录加 -r。sync 默认更新同名文件，详见 help sync\n  [bundle] 内部只读。大量小文件如何打包，见 help bundle")
-	_, e := fmt.Fprint(w, "\n  help all 查看更多命令，help <命令> 查看用法\n\n")
+	if _, err := fmt.Fprintln(w, tarHint(width, widest)); err != nil {
+		return err
+	}
+	fmt.Fprintln(w)
+	// Break only between complete hints when the terminal is narrow.
+	notes := func(sep string, items ...string) error {
+		line := "  " + items[0]
+		for _, item := range items[1:] {
+			if uniseg.StringWidth(line+sep+item) > width {
+				if _, err := fmt.Fprintln(w, line); err != nil {
+					return err
+				}
+				line = "  " + item
+			} else {
+				line += sep + item
+			}
+		}
+		_, err := fmt.Fprintln(w, line)
+		return err
+	}
+	if err := notes("", "cp 复制目录加 -r。", "sync 按大小和修改时间更新，", "默认保留目标独有文件。"); err != nil {
+		return err
+	}
+	fmt.Fprint(w, "\nbundle · 大量小文件的高性能存储与读取\n\n")
+	if err := notes("", "将大量小文件合并存储，", "保留原有目录结构，", "批量读取时可减少 OBS 请求。"); err != nil {
+		return err
+	}
+	if err := notes("", "ls 中标记为 [bundle] 的目录内部只读。", "创建和使用方法见 help bundle。"); err != nil {
+		return err
+	}
+	fmt.Fprintln(w)
+	if err := notes("    ", "help all 查看全部命令", "help <命令> 查看用法", "exit 或 Ctrl+D 退出"); err != nil {
+		return err
+	}
+	_, e := fmt.Fprintln(w)
 	return e
+}
+
+// Keep both directions together even in a split terminal.
+func tarHint(width, labelWidth int) string {
+	label := padCells("tar [-x] 源 目标", labelWidth)
+	for _, text := range []string{"打包，-x 解包。支持本地 ↔ OBS 和 OBS 内操作", "打包，-x 解包。双向及 OBS 内"} {
+		line := "  " + label + "  " + text
+		if uniseg.StringWidth(line) <= width {
+			return line
+		}
+	}
+	for _, line := range []string{"  tar [-x] 源 目标  打包，-x 解包。双向及 OBS 内", "  tar 打包，-x 解包，双向及 OBS 内"} {
+		if uniseg.StringWidth(line) <= width {
+			return line
+		}
+	}
+	return "  tar 打包，-x 解包"
 }

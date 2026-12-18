@@ -11,12 +11,12 @@ import (
 
 func TestLocationRules(t *testing.T) {
 	c := &Client{cwd: "/home/member", localDir: t.TempDir()}
-	for _, line := range []string{"cp obs://bucket/a obs:b", "bundle create images obs:run", "bundle repack obs:a b", "rm local:name", "cat obs:a/" + datasetMarker, "bundle create local:dir local:bad"} {
+	for _, line := range []string{"cp obs://bucket/a obs:b", "bundle create images obs:run", "bundle repack obs:a b", "rm local:", "link local:name", "cat obs:a/" + datasetMarker, "bundle create local:dir local:bad"} {
 		if _, _, e := c.route(strings.Fields(line), options{}); e == nil {
 			t.Errorf("accepted %q", line)
 		}
 	}
-	for _, line := range []string{"cp obs:old obs:new", "mv obs:x local:y", "mv local:y obs:x", "bundle create local:dir obs:run", "bundle repack obs:a obs:b", "bundle abort local:images obs:run"} {
+	for _, line := range []string{"rm local:name", "mkdir local:empty", "rmdir local:empty", "cp obs:old obs:new", "mv obs:x local:y", "mv local:y obs:x", "bundle create local:dir obs:run", "bundle repack obs:a obs:b", "bundle abort local:images obs:run"} {
 		o := options{b: map[string]bool{}}
 		a, _, e := c.route(strings.Fields(line), o)
 		if e != nil {

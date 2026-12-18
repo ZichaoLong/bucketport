@@ -187,7 +187,7 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 	if e != nil {
 		return nil, fail("已删除完整批次中的 %d 个对象。%w", removed, e)
 	}
-	return map[string]int{"removed": removed}, nil
+	return removalResult{int64(removed)}, nil
 }
 
 // Only callers that proved ownership of the exact unpublished, retired,
@@ -243,13 +243,13 @@ func (c *Client) removePublication(d *dsRead) (any, error) {
 	if e != nil {
 		return nil, fail("已撤下 bundle，仍有内部对象待清理。%w", e)
 	}
-	return map[string]int{"removed": ret["removed"] + 1}, nil
+	return removalResult{ret.Removed + 1}, nil
 }
-func (c *Client) deleteKeys(files []string) (map[string]int, error) {
+func (c *Client) deleteKeys(files []string) (*removalResult, error) {
 	c.progress.phase("删除", "对象", int64(len(files)))
 	return c.deleteBatch(files)
 }
-func (c *Client) deleteBatch(files []string) (map[string]int, error) {
+func (c *Client) deleteBatch(files []string) (*removalResult, error) {
 	var removed atomic.Int64
 	e := parallelParts(c, len(files), func(worker *Client, k int) error {
 		f := files[k]
@@ -269,7 +269,7 @@ func (c *Client) deleteBatch(files []string) (map[string]int, error) {
 		return nil, fail("removed %d objects: %w", removed.Load(), e)
 	}
 	clear(c.pages)
-	return map[string]int{"removed": len(files)}, nil
+	return &removalResult{int64(len(files))}, nil
 }
 
 func localMatchesAt(dir *os.Root, name string, remote Info) (bool, error) {
