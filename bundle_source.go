@@ -36,7 +36,7 @@ func (c *Client) scanSnapshot(root string, guard func(*Page) error, visit func(I
 			}
 		}
 		if cursor == "" {
-			if !p.MarkerObject && len(p.Entries) == 0 && p.Next == "" && root != c.h.Home && root != "/public" {
+			if !p.MarkerObject && len(p.Entries) == 0 && p.Next == "" && !c.h.space(root) {
 				return "", fault("not_found", "未找到 OBS 目录或归档 "+root)
 			}
 			if e = enc.Encode(p.MarkerObject); e != nil {

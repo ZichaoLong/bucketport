@@ -212,7 +212,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	if err != nil {
 		return nil, err
 	}
-	if c.tarSource == nil && len(probe.Entries) == 0 && !probe.MarkerObject && probe.Next == "" && src != c.h.Home && src != "/public" {
+	if c.tarSource == nil && len(probe.Entries) == 0 && !probe.MarkerObject && probe.Next == "" && !c.h.space(src) {
 		return nil, fault("not_found", "源目录不存在或指定了单个文件: "+src)
 	}
 

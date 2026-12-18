@@ -130,7 +130,7 @@ func copyMember(d *dsRead, f dsFile, dst *Client, dp string, overwrite bool) err
 		}
 		_, e = dst.send(Request{Op: "put", Path: dp, SHA: f.Hash, MD5: md5String(buf), Overwrite: overwrite}, bytes.NewReader(buf), f.Bytes)
 	} else {
-		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, overwrite, nil, nil)
+		e = dst.uploadMulti(reader, "bundle:"+sp, dp, f.Hash, f.Bytes, overwrite, nil, nil, nil)
 	}
 	if e != nil {
 		return e

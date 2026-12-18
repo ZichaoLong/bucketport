@@ -81,7 +81,7 @@ func manPage() string {
 		d := commands[key]
 		fmt.Fprintf(&s, ".TP\n.B %s\n%s\n", d.usage, d.description)
 		for _, f := range strings.Fields(d.flags) {
-			fmt.Fprintf(&s, ".br\n--%s  %s\n", f, flagHints[f])
+			fmt.Fprintf(&s, ".br\n--%s  %s\n", f, optionHint(key, f))
 		}
 	}
 	return s.String()

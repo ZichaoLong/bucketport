@@ -40,19 +40,19 @@ var commands = map[string]commandDoc{
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":               {"pwd", "显示 local 和 obs 工作目录。", "", "pwd"},
-	"cd":                {"cd [OBS_DIR]", "切换 OBS 工作目录。cd local:./data 只切换客户端工作目录。", "", "cd /public"},
-	"du":                {"du [OBS_DIR]", "统计目录内当前可见 OBS 对象的总字节数和对象数。指定 bundle 时统计逻辑文件。", "max-depth", "du --max-depth 1 ."},
-	"ls":                {"ls [OBS_DIR]", "浏览本身份可见的目录。[bundle] 目录内只读。", "refresh limit cursor shards", "ls /public"},
+	"cd":                {"cd [DIR]", "切换工作目录。两边互相独立，pwd 查看两边。无参数回到 OBS 家目录。", "", "cd /public"},
+	"du":                {"du [DIR]", "统计大小和数量。本地统计普通文件，OBS 统计对象，bundle 统计逻辑文件。", "max-depth", "du --max-depth 1 ."},
+	"ls":                {"ls [PATH]", "浏览本身份可见的目录。[bundle] 目录内只读。", "refresh limit cursor shards", "ls /public"},
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
-	"stat":              {"stat OBS", "查看对象大小和身份。", "", "stat runs/log.txt"},
+	"stat":              {"stat PATH", "查看文件或目录的属性。", "", "stat runs/log.txt"},
 
-	"sync": {"sync SOURCE DESTINATION", "单向更新普通目录。以源为准，大小或修改时间不同就更新，目标独有文件默认保留。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。无需读取文件正文来判断变化。\n  分批汇入同一目录请勿使用 --delete。清理本地数据前请核对跳过项。\n  可选的 --record 与 --check-record 使用同一对路径，记录文件放在同步范围外。", "size-only ignore-existing delete dry-run jobs record check-record", "sync local:./project/ obs:project/ --dry-run"},
+	"sync": {"sync SOURCE DESTINATION", "单向维护普通目录副本，适合重复同步和分批导入。\n  默认按大小和修改时间判断是否更新，保留目标独有文件。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。分批导入不要加 --delete。", "size-only ignore-existing delete dry-run jobs record check-record", "sync local:./project/ obs:project/ --dry-run"},
 
 	"link": {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
 
 	"cp": {"cp SOURCE TARGET", "上传、下载或在 OBS 内复制。跨空间写明两端，已有目录下保留源名。\n  cp -r local:./images/. obs:data/ 仅复制目录内容。冲突时询问，非交互默认拒绝覆盖。\n  在系统终端可直接上传程序输出，见 help stream。\n    bucketport cp --exec obs:images/env.tar -- docker save env:dev", "recursive overwrite dry-run jobs exec stdin sha256 verify trust-eof", "cp local:./notes.txt obs:notes.txt"},
 
-	"mv":              {"mv SOURCE TARGET", "移动文件或目录，跨空间写明两端。同名非空目录不合并。\n  先整体复制、核验，再清理源。请保持两端稳定并预留目标空间，中断后重跑原命令。", "overwrite dry-run jobs", "mv obs:old obs:new"},
+	"mv":              {"mv SOURCE TARGET", "移动文件或目录。先复制，核验后再清理源。同名非空目录不合并。\n  请保持两端稳定，中断后重跑原命令。重复同步或分批导入请用 sync。", "overwrite dry-run jobs", "mv obs:old obs:new"},
 	"rm":              {"rm OBS", "删除对象或整个前缀。bundle 仅可整份回收。", "recursive dry-run", "rm -r old-snapshot"},
 	"view":            {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
 	"pending":         {"pending [show ID | discard ID]", "只列当前电脑和入口有记录的未完成任务。重跑原命令可恢复可续传的任务。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
@@ -62,7 +62,7 @@ var commands = map[string]commandDoc{
 	"config":          {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
 	"config default":  {"config default [--profile NAME | --host SSH_ALIAS]", "查看或保存当前客户机的默认连接。", "", "config default --host obs-site"},
 	"config jobs":     {"config jobs [N]", "查看或设置个人和 SSH 客户机的直传并发。", "", "config jobs 8"},
-	"status":          {"status", "查看实际连接、身份来源、虚拟路径及传输并发。", "", "--profile system status"},
+	"status":          {"status", "查看当前身份、路径、组共享权限与传输并发。", "", "--profile system status"},
 	"profile":         {"profile ACTION", "管理个人 OBS 空间。", "", "profile list"},
 	"profile add":     {"profile add NAME --region REGION --root obs://BUCKET/PREFIX/ --credential REF", "登记个人空间，同名配置将更新。", "region root credential home", "profile add east --region cn-east-4 --root obs://example/work/ --credential mykey"},
 	"profile list":    {"profile list", "列出本机配置的个人空间。", "", "profile list --json"},
@@ -73,7 +73,7 @@ var commands = map[string]commandDoc{
 	"credential":      {"credential ACTION", "管理当前用户的凭据引用。", "", "help credential bind"},
 	"credential bind": {"credential bind REF --file CSV", "将引用绑定到当前用户的 AK/SK 文件。", "file", "credential bind mykey --file ./keys.csv"},
 	"site":            {"site ACTION", "管理当前 Linux 机器上的共享站点。", "", "site limits"},
-	"site configure":  {"site configure --region REGION --root URI --credentials-file CSV --admins LOGIN[,LOGIN]", "配置系统站点身份及访问范围。", "region root credentials-file admins members", "site configure --help"},
+	"site configure":  {"site configure --region REGION --root URI --credentials-file CSV --admins LOGIN[,LOGIN]", "配置站点身份和准入范围。按 Linux 组共享目录见管理手册的 shares 配置。", "region root credentials-file admins members", "site configure --help"},
 	"site limits":     {"site limits", "查看本机站点已生效的限额与占用。", "", "site limits --json"},
 	"site limits set": {"site limits set [--per-command N --per-user N --total N --control-uid N --control-total N]", "设置站点直传和控制请求限额，重启服务生效。", "per-command per-user total control-uid control-total", "site limits set --per-command 4 --per-user 8 --total 32"},
 	"completion":      {"completion bash|zsh|powershell", "输出指定命令行的补全脚本。", "", "completion bash"},
@@ -89,7 +89,29 @@ var commands = map[string]commandDoc{
 	"exit":            {"exit", "退出交互 shell。", "", "exit"}, "quit": {"quit", "退出交互 shell。", "", "quit"},
 }
 
+func obsOnlyFlag(key, flag string) bool {
+	return key == "ls" && slices.Contains([]string{"refresh", "cursor", "shards"}, flag) || key == "cat" && flag == "jobs"
+}
+func optionHint(key, flag string) string {
+	h := flagHints[flag]
+	if obsOnlyFlag(key, flag) {
+		return h + "（仅 OBS）"
+	}
+	return h
+}
 func init() {
+	for name, roles := range pathsFor {
+		if len(roles) != 1 || roles[0] != browsePath {
+			continue
+		}
+		d := commands[name]
+		example := "local:./README.md"
+		if name == "cd" || name == "du" || name == "ls" {
+			example = "local:."
+		}
+		d.description += "\n  支持 obs: 和 local:，默认操作 OBS。例如 " + name + " " + example
+		commands[name] = d
+	}
 	for _, op := range strings.Fields("enable disable start stop restart status") {
 		commands["service "+op] = commandDoc{"service " + op + " --user|--system", "对指定安装范围执行服务操作 " + op + "。", "user system", "service " + op + " --system"}
 	}
@@ -126,7 +148,7 @@ var flagHints = map[string]string{
 	"record":          "将本批文件及处理结果写到新的 local:文件",
 	"check-record":    "只读复核记录中的目标身份，跳过项不算已核验", "stdout": "输出原始 tar 流，仅限系统终端，不支持续传",
 	"exec": "上传 -- 后的程序输出，成功退出才发布", "stdin": "接收标准输入，需 --sha256 或 --trust-eof", "trust-eof": "明确接受输入结束即代表内容完整", "abort": "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "文件和分段共用的并发上限", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
-	"refresh": "刷新目录列表", "limit": "每页条数", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
+	"refresh": "刷新目录列表", "limit": "OBS 每页条数，local 只列前 N 项", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
 	"shard": "从 1 起的分片号", "path": "清单中的相对路径，可多次指定", "list": "仅查看目录与成员清单", "dry-run": "只读预演", "generation": "明确停用的 bundle 代号", "etag": "期望读取的对象 ETag", "version-id": "指定保留的对象版本", "checkpoints-only": "仅清理本地传输断点",
 	"file": "当前用户的 AK/SK CSV", "per-command": "本站本机每条命令的直传上限", "per-user": "同一 UID 的本站本机直传上限", "total": "本站本机所有 UID 的直传总上限", "control-uid": "每 UID 的站点在途控制请求上限", "control-total": "站点在途控制请求总上限",
 	"region": "OBS 区域", "root": "OBS 桶和授权前缀", "credential": "凭据引用", "credentials-file": "本机 AK/SK CSV", "home": "个人空间的稳定目录名",
@@ -213,7 +235,7 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 	if d.flags != "" {
 		var rows textRows
 		for _, f := range strings.Fields(d.flags) {
-			rows = append(rows, [2]string{"--" + f, flagHints[f]})
+			rows = append(rows, [2]string{"--" + f, optionHint(key, f)})
 		}
 		if e := rows.print(w); e != nil {
 			return e

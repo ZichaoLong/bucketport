@@ -1,6 +1,6 @@
 # CLI v4 与控制协议 v3
 
-脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
+脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。仅当标准输入、输出、错误均为终端时，裸命令或只选入口会进入 shell。其他场景无命令时显示帮助。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
 ```sh
 bucketport --version --json
@@ -17,7 +17,7 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | --- | --- |
 | `version`、`pwd` | 版本字符串 / 含 local 和 obs 的对象 |
 | `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。bundle 目录含 bundle 路径。仍有下一页时含 `next` 字符串 |
-| `du [OBS_DIR] [--max-depth 0或1]` | `path` 为虚拟绝对路径，`bytes`、`objects` 为总字节数、对象数。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
+| `du [PATH] [--max-depth 0或1]` | `path` 为虚拟或本地绝对路径，`bytes`、`objects` 为总字节数和数量（本地按普通文件）。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
 | `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `cp [-r]`、`mv` 普通文件或目录 | 操作摘要。`--overwrite` 授权替换已有文件。脚本冲突时不询问 |
@@ -36,7 +36,7 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `bundle append` | 新增时另有 added_files、added_bytes、added_shards、skipped_files。未变时有 unchanged、added_bytes 和 skipped_files。预演数字为本批净增量，previous_files 为之前的文件数 |
 | `bundle verify` | verified_files、verified_directories、verified_bytes、verified_unique_shards、checked_payload_sha256、data_version |
 | `cp -r` 下载 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
-| `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
+| `status` | `entry` 含 `profile` 或 `host`，`identity` 是 `site` 或 `personal`，`home`、`path` 是虚拟家目录和当前路径。`transfer.jobs` 是本次入口的默认并发，`transfer.source` 是 `local-site` 或 `client`。站点可有 `shares`（目录到 `ro` 或 `rw` 的映射）及 `manage_homes`。本机系统入口另有 `transfer.station`，结构同 `site limits` |
 | `config default [--profile NAME 或 --host SSH_ALIAS]` | 保存或读取当前客户机的选择，例如 `{"host":"obs-site"}`。未设置时，查询返回 `null` |
 | `config jobs [N]` | 客户机个人和 SSH 入口的并发整数，范围 1–256，默认 4 |
 | `profile list`、`profile show NAME` | 名称到个人 profile 的 JSON 对象，或指定 profile 的 `region`、`bucket`、`prefix`、`home`、`credential`。最后一项是个人凭据引用名 |
@@ -86,13 +86,13 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
 
-共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。访问其他成员目录由服务返回 `denied`。个人 profile 在该位置只列自己的逻辑家目录。
+共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。普通成员访问其他成员目录由服务返回 `denied`。站点 UID 0 的命令连接可管理已绑定且仍有效的家目录。个人 profile 在该位置只列自己的逻辑家目录。
 
-控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`cp`、`mv`、`sync` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端分两次执行 `cp`，先下载再上传。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
 
-支持目录容量的服务在 `hello` 中返回 `directory_usage: true`。`du` 控制请求指定已授权的实际虚拟目录、`max_depth`（0 或 1）和可选的 `marker`。每次处理一页最多 1,000 项的 OBS LIST。`usage` 响应含本页的 `bytes`、`objects`、可选的一级目录 `groups` 和用于下一页的私有标识 `next`。标识绑定身份、前缀和分组深度，客户端只在本次统计中使用。虚拟根按身份展开到家目录与可读公共目录。扫描成功时才输出最终 JSON；中断或列举失败时可重新运行命令。
+支持目录容量的服务在 `hello` 中返回 `directory_usage: true`。`du` 控制请求指定已授权的实际虚拟目录、`max_depth`（0 或 1）和可选的 `marker`。每次处理一页最多 1,000 项的 OBS LIST。`usage` 响应含本页的 `bytes`、`objects`、可选的一级目录 `groups` 和用于下一页的私有标识 `next`。标识绑定身份、前缀和分组深度，客户端只在本次统计中使用。虚拟根按身份展开到可管理的家目录、公共目录和可读共享目录。扫描成功时才输出最终 JSON；中断或列举失败时可重新运行命令。
 
 支持浏览器链接的服务在 `hello` 中返回 `download_links: true`。`link` 按普通用户的读取权限解析对象，控制响应的 `link` 字段包含上述 URL 和有效期。客户端检查对应能力，没有该能力时返回 `upgrade_required`。
 

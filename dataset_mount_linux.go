@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,9 @@ func (m *dsMount) client(id owner) (*Client, error) {
 		if m.session == nil {
 			return nil, syscall.EIO
 		}
+		if err := m.session.refreshRights(); err != nil {
+			return nil, err
+		}
 		v := *m.session
 		v.pages = map[string]cachedPage{}
 		v.delegate = nil
@@ -89,6 +93,9 @@ func (m *dsMount) client(id owner) (*Client, error) {
 		m.users[id.uid] = base
 	}
 	// Each operation has its own mutable client state and is charged to the FUSE caller.
+	if err := base.refreshRights(); err != nil {
+		return nil, err
+	}
 	c := *base
 	c.pages = map[string]cachedPage{}
 	c.delegate = &id
@@ -139,11 +146,15 @@ func mountScope(c *Client, p string) string {
 	if c.h.Site && within(p, "/public") {
 		return "site-public"
 	}
+	if g, ok := c.h.shared(p); ok {
+		return "group:" + spaceName(p) + ":" + strconv.FormatUint(uint64(g.GID), 10)
+	}
 	return c.h.Realm
 }
 func privatePath(p string) bool { return strings.HasPrefix(p, "/home/") }
 func mountAllowed(c *Client, p string) bool {
-	return p == "/" || p == "/home" || c.h.Site && within(p, "/public") || within(p, c.h.Home)
+	_, ok := c.h.shared(p)
+	return ok || p == "/" || p == "/home" || c.h.Site && within(p, "/public") || within(p, c.h.Home)
 }
 func hiddenComponent(n string) bool {
 	return n == datasetMarker || n == orderMarker || n == datasetObjects || n == ".bucketport-work"
@@ -175,6 +186,8 @@ type mountNode struct {
 	p        string
 	dir      bool
 	uid      uint32
+	gid      uint32
+	group    bool
 	root     string
 	manifest *dsManifest
 	file     dsFile
@@ -203,6 +216,12 @@ func (n *mountNode) reader(c *Client) *dsRead {
 	return &dsRead{demand: true, root: n.root, m: *n.manifest, client: c, cache: n.m.cache, pages: n.m.pages, scope: scope}
 }
 func (n *mountNode) mode() uint32 {
+	if n.group {
+		if n.dir {
+			return syscall.S_IFDIR | 0550
+		}
+		return syscall.S_IFREG | 0440
+	}
 	if n.dir {
 		if privatePath(n.p) {
 			return syscall.S_IFDIR | 0500
@@ -217,6 +236,7 @@ func (n *mountNode) mode() uint32 {
 func (n *mountNode) attr(a *fuse.Attr) {
 	a.Mode = n.mode()
 	a.Uid = n.uid
+	a.Gid = n.gid
 	a.Nlink = 1
 	if n.dir {
 		a.Nlink = 2
@@ -250,7 +270,7 @@ func (n *mountNode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.Attr
 		return ec
 	}
 	n.attr(&out.Attr)
-	if n.manifest != nil {
+	if n.manifest != nil && !n.group {
 		out.SetTimeout(5 * time.Minute)
 	}
 	return 0
@@ -269,8 +289,10 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		return nil, syscall.EACCES
 	}
 	if n.manifest != nil {
-		out.SetEntryTimeout(5 * time.Minute)
-		out.SetAttrTimeout(5 * time.Minute)
+		if _, shared := c.h.shared(p); !shared {
+			out.SetEntryTimeout(5 * time.Minute)
+			out.SetAttrTimeout(5 * time.Minute)
+		}
 		if prev := n.GetChild(name); prev != nil {
 			v := prev.Operations().(*mountNode)
 			v.attr(&out.Attr)
@@ -278,6 +300,10 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 	}
 	v := &mountNode{m: n.m, p: p}
+	if g, ok := c.h.shared(p); ok && n.m.personal == nil {
+		v.gid = g.GID
+		v.group = true
+	}
 	if privatePath(p) {
 		if n.m.personal != nil {
 			v.uid = uint32(os.Getuid())
@@ -303,7 +329,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		v.uid, v.dir = uid, true
 	case n.p == "/":
-		if p != "/public" && p != "/home" {
+		if !c.h.space(p) {
 			return nil, syscall.ENOENT
 		}
 		v.dir = true
@@ -338,7 +364,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 	v.attr(&out.Attr)
 	if prev := n.GetChild(name); prev != nil {
 		old := prev.Operations().(*mountNode)
-		if old.uid == v.uid && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || v.raw.same(old.raw)))) {
+		if old.uid == v.uid && old.gid == v.gid && old.group == v.group && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || v.raw.same(old.raw)))) {
 			return prev, 0
 		}
 	}
@@ -464,7 +490,7 @@ func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 		return nil, 0, ec
 	}
 	var opts uint32
-	if n.manifest != nil {
+	if _, shared := c.h.shared(n.p); n.manifest != nil && !shared {
 		opts = fuse.FOPEN_KEEP_CACHE
 	}
 	i := n.raw
@@ -701,7 +727,7 @@ func (m *dsMount) hintSource(c *Client, full string, directory bool, direct *dsR
 			if i == len(parts)-1 && !directory {
 				break
 			}
-			if prefix == "/public" || prefix == "/home" || prefix == c.h.Home {
+			if c.h.space(prefix) {
 				continue
 			}
 			var err error
@@ -746,7 +772,7 @@ func (m *dsMount) hintSource(c *Client, full string, directory bool, direct *dsR
 
 func (m *dsMount) hintPlan(c *Client, h dsHint) ([]dsPlanned, error) {
 	var direct *dsRead
-	if h.Root != "/" && h.Root != "/public" && h.Root != "/home" && h.Root != c.h.Home && !hiddenDatasetPath(h.Root) {
+	if !c.h.space(h.Root) && !hiddenDatasetPath(h.Root) {
 		var err error
 		direct, err = m.dataset(c, h.Root)
 		if err != nil && !isCode(err, "not_found") {
@@ -913,7 +939,7 @@ func serveMount(args []string, o options, rec *mountRecord, remote *Client, repo
 		name = rec.Name
 		r.p = rec.Root
 		r.uid = uint32(os.Getuid())
-		if r.p != "/" && r.p != "/home" && r.p != "/public" && r.p != remote.h.Home {
+		if !remote.h.space(r.p) {
 			d, rel, err := remote.findDataset(r.p)
 			if err != nil {
 				return err

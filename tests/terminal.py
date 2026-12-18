@@ -33,11 +33,12 @@ with tempfile.TemporaryDirectory() as work:
                   "obs://example/work/", "--home", "alice", "--credential", "demo"]):
         subprocess.run([binary, *args], env=env, check=True)
     command = [binary, "--profile", "lab", "shell"]
-    for end in (b"exit\r", b"quit\r", b"\x04"):
+    subprocess.run([binary, "config", "default", "--profile", "lab"], env=env, check=True)
+    for start, end in [(command, b"exit\r"), (command[:-1], b"quit\r"), ([binary], b"\x04")]:
         master, slave = pty.openpty()
         try:
             saved = termios.tcgetattr(slave)
-            with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+            with subprocess.Popen(start, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"obs:/home/alice> ")
                 for hint in ("local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
                     assert hint.encode() in welcome, hint
@@ -77,6 +78,8 @@ with tempfile.TemporaryDirectory() as work:
         finally:
             os.close(slave)
             os.close(master)
+    no_shell = subprocess.run([binary], env=env, input=b"pwd --json\n", capture_output=True, check=True)
+    assert b"bucketport help" in no_shell.stdout and b"/home/alice" not in no_shell.stdout
     piped = subprocess.run(command, env=env, input=b"pwd --json\nquit\n", capture_output=True, check=True)
     assert __import__("json").loads(piped.stdout)["obs"] == "/home/alice" and not piped.stderr, piped
     for raw in (b"pwd --host unrelated --json\n", b"pwd --profile other --json\n", b"pwd \xff\n"):

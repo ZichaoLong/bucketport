@@ -21,7 +21,7 @@ import (
 
 const usage = `Bucketport ` + version + `   ·   OBS 文件管理
 
-  bucketport [--host SSH_ALIAS | --profile ALIAS] shell
+  bucketport [--host SSH_ALIAS | --profile ALIAS]    进入交互终端
   bucketport ls obs:.                       查看个人目录
   bucketport cp  local:./file obs:file      上传文件
   bucketport cp  obs:file local:./copy      下载文件
@@ -299,7 +299,7 @@ func configureSite(p Profile, o options) (any, error) {
 	if e = readJSON(siteConfig, &previous); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
-	return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits})
+	return nil, writeJSON(siteConfig, Site{Store: p, Admins: admins, Members: members, Identity: identity, Limits: previous.Limits, Shares: previous.Shares})
 }
 func validAlias(s string) bool {
 	return nameRE.MatchString(s) && s != "system" && s != "user-service" && s != "obs" && s != "local"
@@ -336,6 +336,12 @@ func emit(v any, machine bool) error {
 			return nil
 		case syncResult:
 			r.print()
+			return nil
+		case localUsage:
+			for _, r := range r.Directories {
+				fmt.Printf("  %s  %d 个文件  %s\n", readableSize(r.Bytes), r.Files, safeLabel(r.Local))
+			}
+			fmt.Printf("合计  %s  %d 个文件  %s\n", readableSize(r.Bytes), r.Files, safeLabel(r.Local))
 			return nil
 		case duReport:
 			return r.print(os.Stdout)
@@ -397,7 +403,8 @@ func emit(v any, machine bool) error {
 }
 func (c *Client) list(p, marker string, limit int, refresh bool) (Page, error) {
 	key := fmt.Sprintf("%s\x00%s\x00%d", p, marker, limit)
-	if v, ok := c.pages[key]; ok && !refresh && time.Now().Before(v.expires) {
+	_, groupPath := c.h.shared(p)
+	if v, ok := c.pages[key]; ok && !groupPath && p != "/" && !refresh && time.Now().Before(v.expires) {
 		return v.p, nil
 	}
 	page, e := c.readPage(p, marker, limit)
@@ -495,12 +502,12 @@ func (c *Client) execute(args []string, o options) (any, error) {
 			}
 			return c.list(p, o.v["cursor"], n, o.b["refresh"])
 		case "cd":
-			if p != "/" && p != "/home" && p != c.h.Home && !(c.h.Site && p == "/public") {
+			if !c.h.space(p) || c.h.Manager && strings.HasPrefix(p, "/home/") && p != c.h.Home {
 				page, e := c.list(p, "", 1, false)
 				if e != nil {
 					return nil, e
 				}
-				if len(page.Entries) == 0 && !page.MarkerObject && page.Next == "" {
+				if len(page.Entries) == 0 && !page.MarkerObject && page.Next == "" && !c.h.space(p) {
 					return nil, fail("no visible objects in this prefix")
 				}
 			}
@@ -531,6 +538,15 @@ func (c *Client) shell() error {
 			io.Writer
 		}{transform.NewReader(os.Stdin, encoding.UTF8Validator), os.Stderr}, "")
 		editor.AutoCompleteCallback = c.tabComplete(editor)
+		where, err := c.here()
+		if err != nil {
+			return err
+		}
+		identity := strings.TrimPrefix(c.h.Home, "/home/")
+		if c.h.Manager {
+			identity += " · 站点管理"
+		}
+		fmt.Fprintf(os.Stderr, "连接  %s    身份  %s\nlocal %s\nobs   %s\n\n", safeLabel(c.target.label()), safeLabel(identity), safeLabel(where.Local), safeLabel(where.OBS))
 		if err := welcome(os.Stderr); err != nil {
 			return err
 		}
@@ -681,6 +697,21 @@ func run(a []string) (err error) {
 	}
 	if o.b["version"] {
 		return emit(version, o.b["json"])
+	}
+	if len(args) == 0 && !o.b["help"] {
+		for flag := range o.v {
+			if flag != "host" && flag != "profile" {
+				return fail("--%s 需要指定命令", flag)
+			}
+		}
+		for flag := range o.b {
+			if flag != "json" {
+				return fail("--%s 需要指定命令", flag)
+			}
+		}
+	}
+	if len(args) == 0 && len(o.b) == 0 && interactive(o) {
+		args = []string{"shell"}
 	}
 	if o.b["help"] || len(args) == 0 || args[0] == "help" {
 		return printHelp(os.Stdout, args, false)

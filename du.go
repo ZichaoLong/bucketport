@@ -143,8 +143,40 @@ func scanUsage(ctx context.Context, session Session, h Hello, p string, depth in
 	roots := []string{p}
 	if p == "/" || p == "/home" {
 		roots = []string{h.Home}
+		if h.Manager {
+			roots = nil
+			cursor := ""
+			for {
+				if e := ctx.Err(); e != nil {
+					return duReport{}, e
+				}
+				page, e := session.Call(Request{Op: "ls", Path: "/home", Limit: 1000, Marker: cursor})
+				if e != nil {
+					return duReport{}, e
+				}
+				if page.Page == nil {
+					return duReport{}, fail("无法获取站点目录")
+				}
+				for _, row := range page.Page.Entries {
+					if !row.Dir || !nameRE.MatchString(row.Key) {
+						return duReport{}, fail("无效站点目录")
+					}
+					roots = append(roots, "/home/"+row.Key)
+				}
+				if page.Page.Next == "" {
+					break
+				}
+				if page.Page.Next == cursor {
+					return duReport{}, fail("重复的站点目录分页标记")
+				}
+				cursor = page.Page.Next
+			}
+		}
 		if p == "/" && h.Site {
 			roots = append(roots, "/public")
+			for root := range h.Shares {
+				roots = append(roots, root)
+			}
 		}
 	}
 	for _, root := range roots {
@@ -202,7 +234,7 @@ func scanUsage(ctx context.Context, session Session, h Hello, p string, depth in
 			req.Marker = page.Next
 		}
 	}
-	if total.Objects == 0 && p != "/" && p != "/home" && p != h.Home && !(h.Site && p == "/public") {
+	if total.Objects == 0 && !h.space(p) {
 		return duReport{}, fault("not_found", "没有找到该 OBS 目录。查看单个文件请使用 stat")
 	}
 	for name, v := range groups {

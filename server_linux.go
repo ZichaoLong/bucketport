@@ -36,6 +36,7 @@ func loginName(uid uint32) (string, error) {
 }
 
 type siteMembers struct {
+	shares          map[string]Share
 	dir             string
 	admins, allowed []string
 	lookup          func(uint32) (string, error)
@@ -96,7 +97,11 @@ func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
 	if b.Name != name || !validDigest(b.ID, 16) {
 		return nil, fail("account binding changed; administrator must rebind")
 	}
-	return &Backend{cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberHomes: m.homes}, nil
+	backend := &Backend{groupAccess: m.rights(uid, name), cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberHomes: m.homes}
+	if uid == 0 {
+		backend.rootHome = m.managedHomes()
+	}
+	return backend, nil
 }
 func serve(system bool, profile string) error {
 	socket := userSocket()
@@ -131,7 +136,10 @@ func serve(system bool, profile string) error {
 		}
 		control = newPool(limits.ControlUID, limits.ControlUID, limits.ControlTotal)
 		realm := digestID(cfg.Store.Region, cfg.Store.Bucket, cfg.Store.Prefix)
-		registry = siteMembers{filepath.Join(siteState, "members", realm), cfg.Admins, cfg.Members, loginName}
+		if err := validateShares(cfg.Shares); err != nil {
+			return err
+		}
+		registry = siteMembers{dir: filepath.Join(siteState, "members", realm), admins: cfg.Admins, allowed: cfg.Members, lookup: loginName, shares: cfg.Shares}
 		socket = siteSocket
 	} else {
 		var e error

@@ -28,6 +28,7 @@ const downloadSync = 4 * block
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
+	grantsUpdated    time.Time
 	shellScanner     *bufio.Scanner
 	shellEditor      *term.Terminal
 	fetchContext     context.Context
@@ -65,7 +66,7 @@ func client(s Session, target entry) (*Client, error) {
 	if a.Hello == nil || a.Hello.Version != protocol {
 		return nil, fail("incompatible control protocol")
 	}
-	return &Client{s: s, h: *a.Hello, target: target, cwd: a.Hello.Home, pages: map[string]cachedPage{}, jobs: 1}, nil
+	return &Client{grantsUpdated: time.Now(), s: s, h: *a.Hello, target: target, cwd: a.Hello.Home, pages: map[string]cachedPage{}, jobs: 1}, nil
 }
 func (c *Client) path(p string) (string, error) { return absolute(c.cwd, p) }
 func (c *Client) stat(p string) (Info, error) {
@@ -301,10 +302,12 @@ type uploadState struct {
 	Step      int64
 }
 type receipt struct {
-	Path  string `json:"path"`
-	Size  int64  `json:"bytes"`
-	SHA   string `json:"sha256,omitempty"`
-	Route string `json:"route"`
+	source   *fileProof
+	verified *Info
+	Path     string `json:"path"`
+	Size     int64  `json:"bytes"`
+	SHA      string `json:"sha256,omitempty"`
+	Route    string `json:"route"`
 }
 
 func (c *Client) put(local, p string, overwrite, remove bool) (receipt, error) {
@@ -333,6 +336,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 	if e != nil {
 		return result, e
 	}
+	result.source = &fileProof{localInfo(st), &original}
 	c.activity.stage("计算本地哈希")
 	var sha, md string
 	var spans []uploadSpan
@@ -392,7 +396,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 		}
 		_, e = c.send(Request{Op: "put", Path: p, Mtime: stamp(st.ModTime()), SHA: sha, MD5: md, Overwrite: overwrite}, source, n)
 	} else {
-		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original, spans)
+		e = c.uploadMulti(f, lp, p, sha, n, overwrite, &original, spans, &result.verified)
 	}
 	if e != nil {
 		return result, e
@@ -406,6 +410,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 		if !verified(remote, sha, n) {
 			return result, fail("uploaded object verification failed")
 		}
+		result.verified = &remote
 	}
 	if remove {
 		if er := f.Close(); er != nil {
@@ -425,7 +430,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 	clear(c.pages)
 	return result, nil
 }
-func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark, spans []uploadSpan) error {
+func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark, spans []uploadSpan, verifiedTarget **Info) error {
 	mtime := ""
 	if original != nil {
 		mtime = stamp(time.Unix(0, original.ModTime))
@@ -443,6 +448,9 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 			return fail("upload checkpoint differs; see bucketport pending")
 		}
 		if final, er := c.stat(p); er == nil && verified(final, sha, n) {
+			if verifiedTarget != nil {
+				*verifiedTarget = &final
+			}
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: saved.ID})
 			c.activity.credited(n)
 			return os.Remove(journal)
@@ -595,6 +603,9 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	}
 	if !verified(i, sha, n) {
 		return fail("multipart verification failed")
+	}
+	if verifiedTarget != nil {
+		*verifiedTarget = &i
 	}
 	return os.Remove(journal)
 }

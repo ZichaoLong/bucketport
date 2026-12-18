@@ -138,6 +138,12 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 	if len(a) != 2 {
 		return nil, fail("use %s local:PATH", a[0])
 	}
+	for _, flag := range strings.Fields(commands[a[0]].flags) {
+		_, has := o.v[flag]
+		if (has || o.b[flag]) && obsOnlyFlag(a[0], flag) {
+			return nil, fail("--%s 仅适用于 OBS 路径", flag)
+		}
+	}
 	p, e := filepath.Abs(a[1])
 	if e != nil {
 		return nil, e
@@ -154,12 +160,19 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		c.localDir = p
 		return c.here()
 	case "ls":
+		limit, e := intOpt(o, "limit", 0, 1, 1000)
+		if e != nil {
+			return nil, e
+		}
 		if !st.IsDir() {
 			return Page{Entries: []Info{{Key: st.Name(), Size: st.Size()}}}, nil
 		}
 		entries, e := os.ReadDir(p)
 		if e != nil {
 			return nil, e
+		}
+		if limit > 0 && len(entries) > limit {
+			entries = entries[:limit]
 		}
 		var page Page
 		for _, v := range entries {
@@ -188,19 +201,66 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		}
 		return r, nil
 	case "du":
-		var n, count int64
-		e = filepath.WalkDir(p, func(_ string, f os.DirEntry, e error) error {
+		depth, err := intOpt(o, "max-depth", 0, 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		var total duCount
+		groups := duGroups{}
+		e = filepath.WalkDir(p, func(name string, f os.DirEntry, e error) error {
 			if e != nil {
 				return e
 			}
-			i, e := f.Info()
-			if e == nil && i.Mode().IsRegular() {
-				n += i.Size()
-				count++
+			key := ""
+			if depth == 1 && name != p {
+				rel, err := filepath.Rel(p, name)
+				if err != nil {
+					return err
+				}
+				first, _, nested := strings.Cut(filepath.ToSlash(rel), "/")
+				if nested || f.IsDir() {
+					key = filepath.Join(p, first)
+				}
 			}
-			return e
+			if f.IsDir() {
+				if key != "" {
+					return groups.add(key, duCount{})
+				}
+				return nil
+			}
+			i, err := f.Info()
+			if err != nil {
+				return err
+			}
+			if !i.Mode().IsRegular() {
+				return nil
+			}
+			v := duCount{i.Size(), 1}
+			if err = total.add(v); err != nil {
+				return err
+			}
+			if key != "" {
+				return groups.add(key, v)
+			}
+			return nil
 		})
-		return map[string]any{"local": p, "bytes": n, "files": count}, e
+		if e != nil {
+			return nil, e
+		}
+		result := localUsage{p, total.Bytes, total.Objects, nil}
+		for name, v := range groups {
+			result.Directories = append(result.Directories, localRow{name, v.Bytes, v.Objects})
+		}
+		slices.SortFunc(result.Directories, func(a, b localRow) int {
+			if a.Bytes > b.Bytes {
+				return -1
+			}
+			if a.Bytes < b.Bytes {
+				return 1
+			}
+			return strings.Compare(a.Local, b.Local)
+		})
+		return result, nil
 	default:
 		if !st.Mode().IsRegular() {
 			return nil, fail("需要普通文件")
@@ -212,4 +272,16 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		defer f.Close()
 		return display(a[0], st.Size(), f.ReadAt, o)
 	}
+}
+
+type localRow struct {
+	Local string `json:"local"`
+	Bytes int64  `json:"bytes"`
+	Files int64  `json:"files"`
+}
+type localUsage struct {
+	Local       string     `json:"local"`
+	Bytes       int64      `json:"bytes"`
+	Files       int64      `json:"files"`
+	Directories []localRow `json:"directories,omitempty"`
 }

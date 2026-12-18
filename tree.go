@@ -50,7 +50,7 @@ func (c *Client) walkEntries(prefix string, yield func(string, Info) error) erro
 			if e != nil {
 				return e
 			}
-			if pg.MarkerObject && cursor == "" && dir != "/public" && dir != c.h.Home {
+			if pg.MarkerObject && cursor == "" && !c.h.space(dir) {
 				if e = yield(dir+"/", Info{Dir: true}); e != nil {
 					return e
 				}
@@ -89,50 +89,102 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 	if e := c.ordinaryObject(p); e != nil {
 		return nil, e
 	}
-	files := []string{p}
-	var e error
-	if recursive {
-		if p == "/" || p == "/home" {
-			return nil, fail("choose a concrete home or public prefix")
-		}
-		files, e = c.walk(p)
-		if e != nil {
-			return nil, e
-		}
+	if c.h.space(p) {
+		return nil, fail("不能删除空间根目录")
 	}
-	if recursive {
-		for _, k := range files {
-			if k != path.Join(p, orderMarker) {
-				continue
-			}
-			_, order, err := openOrder(c, p)
-			if err != nil {
-				return nil, err
-			}
-			allowed := map[string]bool{k: true}
-			for _, v := range order.Pages {
-				if !v.valid() {
-					return nil, fail("invalid order page")
-				}
-				allowed[dsBlobPath(p, "samples", v.Hash)] = true
-			}
-			for _, f := range files {
-				if !allowed[f] {
-					return nil, fail("采样清单目录还有其他对象，已保留")
-				}
-			}
-			return c.deleteKeys(files)
-		}
+	if !recursive {
+		return c.deleteKeys([]string{p})
 	}
-	for _, k := range files {
+	// Protect special objects across the whole subtree before the first
+	// deletion. Large trees need another LIST pass, not an all-path journal
+	// or temporary disk proportional to the number of names.
+	const width = 1000
+	var batches [][32]byte
+	var keys []string
+	var order, protected bool
+	e := c.walkEntries(p, func(k string, _ Info) error {
+		if k == path.Join(p, orderMarker) {
+			order = true
+		}
 		if hiddenDatasetPath(k) || protectedShard(k) {
-			return nil, fail("目录中含 bundle，已保留。请单独处理该 bundle")
+			protected = true
 		}
-		if e = c.ordinaryObject(k); e != nil {
-			return nil, e
+		if err := c.ordinaryObject(k); err != nil {
+			return err
 		}
+		if len(keys) == width {
+			batches = append(batches, pageID(keys))
+			keys = keys[:0]
+		}
+		keys = append(keys, k)
+		return nil
+	})
+	if e != nil {
+		return nil, e
 	}
-	return c.deleteKeys(files)
+	if order {
+		// A sampling manifest owns a small, explicit set of internal pages.
+		_, index, err := openOrder(c, p)
+		if err != nil {
+			return nil, err
+		}
+		allowed := map[string]bool{path.Join(p, orderMarker): true}
+		for _, v := range index.Pages {
+			if !v.valid() {
+				return nil, fail("invalid order page")
+			}
+			allowed[dsBlobPath(p, "samples", v.Hash)] = true
+		}
+		keys = nil
+		if err = c.walkEntries(p, func(k string, _ Info) error {
+			if !allowed[k] {
+				return fail("采样清单目录还有其他对象，已保留")
+			}
+			keys = append(keys, k)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return c.deleteKeys(keys)
+	}
+	if protected {
+		return nil, fail("目录中含 bundle，已保留。请单独处理该 bundle")
+	}
+	if len(batches) == 0 {
+		return c.deleteKeys(keys)
+	}
+	batches = append(batches, pageID(keys))
+	keys = keys[:0]
+	removed := 0
+	flush := func() error {
+		if len(batches) == 0 || pageID(keys) != batches[0] {
+			return fail("目录清单已变化，停止删除")
+		}
+		if _, err := c.deleteKeys(keys); err != nil {
+			return err
+		}
+		removed += len(keys)
+		batches = batches[1:]
+		keys = keys[:0]
+		return nil
+	}
+	e = c.walkEntries(p, func(k string, _ Info) error {
+		keys = append(keys, k)
+		if len(keys) == width {
+			return flush()
+		}
+		return nil
+	})
+	if e == nil && len(keys) > 0 {
+		e = flush()
+	}
+	if e == nil && len(batches) != 0 {
+		e = fail("目录清单已缩短")
+	}
+	if e != nil {
+		return nil, fail("已删除完整批次中的 %d 个对象。%w", removed, e)
+	}
+	return map[string]int{"removed": removed}, nil
 }
 
 // Only callers that proved ownership of the exact unpublished, retired,

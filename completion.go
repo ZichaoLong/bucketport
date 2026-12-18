@@ -185,7 +185,7 @@ func (c *Client) remoteEntries(p string, onlyDirs bool) []string {
 	var out []string
 	var ds *dsRead
 	var rel string
-	if base != "/" && base != "/home" && base != "/public" && base != c.h.Home {
+	if !c.h.space(base) {
 		ds, rel, err = c.findDataset(base)
 		if err != nil {
 			return nil
@@ -341,6 +341,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			}
 		}
 		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
+			if len(pos) > 1 && strings.HasPrefix(pos[1], "local:") && obsOnlyFlag(cmd, flag) {
+				continue
+			}
 			if cmd == "tar" && ((flag == "stdout" && (c != nil || len(pos) > 2 || slices.Contains(before, "--abort") || slices.Contains(before, "--json"))) || (flag == "abort" && slices.Contains(before, "--stdout"))) {
 				continue
 			}

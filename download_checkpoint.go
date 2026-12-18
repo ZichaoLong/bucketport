@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Keep the lock in the destination directory: separate users, state directories
@@ -13,13 +14,39 @@ import (
 func downloadLock(dir *os.Root, target string) (func(), error) {
 	return acquireDownload(dir, target, lockFile)
 }
+
+// Publish a complete ownership marker, so a crash cannot leave a zero-byte
+// lock on filesystems supporting anonymous inodes. Never adopt an unknown lock.
+func openDownloadLock(dir *os.Root, name, marker string) (*os.File, bool, error) {
+	if tmp, publish, release := anonymousMember(dir, name); tmp != nil {
+		defer release()
+		if _, e := tmp.WriteString(marker); e != nil {
+			tmp.Close()
+			return nil, false, e
+		}
+		if _, e := tmp.Seek(0, 0); e != nil {
+			tmp.Close()
+			return nil, false, e
+		}
+		e := publish()
+		if e == nil {
+			return tmp, false, nil
+		}
+		tmp.Close()
+		if errors.Is(e, os.ErrExist) {
+			return nil, false, e
+		}
+	}
+	f, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	return f, err == nil, err
+}
+
 func acquireDownload(dir *os.Root, target string, acquire func(*os.File) error) (func(), error) {
 	id := digestID("download-lock", target)
 	name := ".bucketport-" + id + ".lock"
 	marker := "Bucketport download lock " + id + "\n"
 	for {
-		f, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-		created := err == nil
+		f, created, err := openDownloadLock(dir, name, marker)
 		if errors.Is(err, os.ErrExist) {
 			f, err = openRegularAt(dir, name, os.O_RDWR)
 			if errors.Is(err, os.ErrNotExist) {
@@ -71,11 +98,17 @@ func acquireDownload(dir *os.Root, target string, acquire func(*os.File) error) 
 			if owned {
 				// Detach the name before waking waiters. An open Windows handle
 				// may postpone deletion until the final waiter closes it.
-				discard := ".bp-" + hexID()
-				if st, err := dir.Lstat(name); err == nil && os.SameFile(held, st) && dir.Rename(name, discard) == nil {
-					f.Close()
-					_ = dir.Remove(discard)
-					return
+				if st, err := dir.Lstat(name); err == nil && os.SameFile(held, st) {
+					if runtime.GOOS != "windows" {
+						_ = dir.Remove(name)
+					} else {
+						discard := ".bp-" + hexID()
+						if dir.Rename(name, discard) == nil {
+							f.Close()
+							_ = dir.Remove(discard)
+							return
+						}
+					}
 				}
 			}
 			f.Close()

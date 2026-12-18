@@ -7,6 +7,12 @@ description: Manage OBS files with Bucketport, design and verify small-file bund
 
 Check `bucketport version`, `bucketport help bundle` and the selected station or personal profile. Keep commands scoped to the user's authorized data and requested effects. An OBS path in this tool is relative to that profile or station. A physical object for OMS and a logical member of a bundle have different identities. Never expose a credential, signed URL or unrelated filenames in reports.
 
+## Shared stations
+
+- Use `bucketport` in an interactive terminal. For scripted work run a specific command with an explicit entry. Browsing commands accept `local:` and `obs:`. Check `status --json` and `ls /` before choosing a destination.
+- A station may expose group roots under `shares` in status. A writer can change or remove other members' files there. Keep private data in the personal home. The station authenticates the SSH login and resolves groups. UID 0 management applies to CLI access to active homes. Mounts stay read-only.
+- Repeat the original cp or mv after interruption. Check source, destination and `pending` on any mismatch. The current batch needs free checkpoint space, and moves retain paths until cleanup. Favor sync for repeated or very large imports.
+
 ## File transfer in v4
 
 - Use `cp local:./file obs:file` to upload or reverse the endpoints to download. Use `cp -r` for directories, `mv` without -r to move after verification. An existing target directory takes the source name. To copy just the contents use `cp -r local:./dir/. obs:target/`. Existing files require a choice or explicit `--overwrite`. A conflict can leave partial results.

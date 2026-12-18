@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "4.0.0"
+const version = "4.1.0"
 const protocol = 3
 const siteConfig = "/etc/bucketport/site.json"
 
@@ -98,11 +98,12 @@ func (e entry) label() string {
 }
 
 type Site struct {
-	Limits   Limits      `json:"limits"`
-	Identity Credentials `json:"identity"`
-	Store    Profile     `json:"store"`
-	Admins   []string    `json:"admins"`
-	Members  []string    `json:"members,omitempty"`
+	Shares   map[string]Share `json:"shares,omitempty"`
+	Limits   Limits           `json:"limits"`
+	Identity Credentials      `json:"identity"`
+	Store    Profile          `json:"store"`
+	Admins   []string         `json:"admins"`
+	Members  []string         `json:"members,omitempty"`
 }
 type Credentials struct{ AK, SK string }
 

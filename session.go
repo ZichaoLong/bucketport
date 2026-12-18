@@ -43,14 +43,17 @@ type Request struct {
 	Expected  *Info   `json:"expected,omitempty"`
 }
 type Hello struct {
-	DirectoryUsage bool   `json:"directory_usage,omitempty"`
-	Pack           bool   `json:"pack,omitempty"`
-	Home           string `json:"home"`
-	Realm          string `json:"realm"`
-	Admin          bool   `json:"admin"`
-	Site           bool   `json:"site"`
-	Version        int    `json:"protocol"`
-	DownloadLinks  bool   `json:"download_links,omitempty"`
+	GroupSite      bool                  `json:"group_site,omitempty"`
+	Shares         map[string]shareGrant `json:"shares,omitempty"`
+	Manager        bool                  `json:"manager,omitempty"`
+	DirectoryUsage bool                  `json:"directory_usage,omitempty"`
+	Pack           bool                  `json:"pack,omitempty"`
+	Home           string                `json:"home"`
+	Realm          string                `json:"realm"`
+	Admin          bool                  `json:"admin"`
+	Site           bool                  `json:"site"`
+	Version        int                   `json:"protocol"`
+	DownloadLinks  bool                  `json:"download_links,omitempty"`
 }
 type Answer struct {
 	Usage    *duPage       `json:"usage,omitempty"`
@@ -70,6 +73,8 @@ type Session interface {
 	Close() error
 }
 type Backend struct {
+	groupAccess      func() map[string]shareGrant
+	rootHome         func(string) (string, error)
 	mountReadOnly    bool
 	cloud            *Cloud
 	name, homePrefix string
@@ -82,7 +87,7 @@ func (b *Backend) home() string { return "/home/" + b.name }
 func (b *Backend) hello() Hello {
 	return Hello{
 		Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
-		Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true, DirectoryUsage: true,
+		GroupSite: b.groupAccess != nil, Manager: b.manager(), Shares: b.grants(), Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true, DirectoryUsage: true,
 	}
 }
 func absolute(cwd, p string) (string, error) {
@@ -112,12 +117,29 @@ func (b *Backend) resolve(p string, write, dir bool) (string, error) {
 		}
 		base = b.cloud.profile.Prefix + "public/"
 		logical = "/public"
+	} else if b.site && b.manager() && strings.HasPrefix(p, "/home/") && !within(p, b.home()) {
+		name, _, _ := strings.Cut(strings.TrimPrefix(p, "/home/"), "/")
+		id, err := b.rootHome(name)
+		if err != nil {
+			return "", err
+		}
+		base = b.cloud.profile.Prefix + "users/" + id + "/"
+		logical = "/home/" + name
+	} else if b.site && spaceName(p) != "/home" {
+		root := spaceName(p)
+		if g, ok := b.grants()[root]; ok {
+			if write && !g.Write {
+				return "", fault("denied", "该共享目录只读")
+			}
+			base = b.cloud.profile.Prefix + "shares" + root + "/"
+			logical = root
+		}
 	}
 	if p != logical && !strings.HasPrefix(p, logical+"/") {
 		return "", fault("denied", "该路径超出你的访问范围，请使用自己的目录 "+b.home()+"。")
 	}
 	suffix := strings.TrimPrefix(strings.TrimPrefix(p, logical), "/")
-	if !dir && suffix == "" {
+	if (!dir || marker) && suffix == "" {
 		return "", fault("path", "expected an object below the directory")
 	}
 	key := base + suffix
@@ -138,6 +160,9 @@ func (b *Backend) homesPage(r Request) (*Page, error) {
 			return nil, fail("cannot list station members")
 		}
 	}
+	return virtualPage(homes, r)
+}
+func virtualPage(homes []Info, r Request) (*Page, error) {
 	start := 0
 	if r.Marker != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(r.Marker)
@@ -186,8 +211,12 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		entries := []Info{{Key: "home", Dir: true}}
 		if b.site {
 			entries = append(entries, Info{Key: "public", Dir: true})
+			for root := range b.grants() {
+				entries = append(entries, Info{Key: strings.TrimPrefix(root, "/"), Dir: true})
+			}
+			slices.SortFunc(entries, func(a, b Info) int { return strings.Compare(a.Key, b.Key) })
 		}
-		a.Page = &Page{Entries: entries}
+		a.Page, e = virtualPage(entries, r)
 		return
 	}
 	if r.Op == "allow-write" {
@@ -256,6 +285,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		}
 		a.Info = &i
 	case "link":
+		if _, shared := b.grants()[spaceName(r.Path)]; shared && !b.manager() {
+			return a, fault("denied", "组共享文件不直接签发公开下载链接")
+		}
 		a.Link, e = c.downloadLink(key)
 	case "get", "put", "part":
 		h := map[string]string{}
@@ -591,7 +623,7 @@ func selectedEntry(explicit entry, cfg Config, systemInstalled bool) (entry, err
 	if systemInstalled {
 		return entry{Profile: "system"}, nil
 	}
-	return entry{}, fail("select --profile NAME or --host SSH_ALIAS; save it with bucketport config default --profile NAME or --host SSH_ALIAS")
+	return entry{}, fail("请选择入口，运行 bucketport --host SSH_ALIAS 或 bucketport --profile NAME。保存默认入口见 bucketport help config default。")
 }
 
 func openClient(requested entry) (*Client, error) {

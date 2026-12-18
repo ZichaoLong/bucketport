@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/rivo/uniseg"
 	"golang.org/x/term"
@@ -62,11 +64,17 @@ func (rows textRows) render(w io.Writer, width, widest int) error {
 	}
 	return nil
 }
+func safeLabel(v string) string {
+	if strings.IndexFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return strconv.QuoteToGraphic(v)
+	}
+	return v
+}
 func welcome(w io.Writer) error {
-	fmt.Fprintln(w, "Bucketport\n\n  local  本地文件\n  obs    OBS 文件，默认操作位置")
+	fmt.Fprintln(w, "Bucketport\n\n  local:  运行 Bucketport 的机器\n  obs:    OBS 文件，省略前缀时的默认位置")
 	fmt.Fprintln(w)
 	rows := textRows{
-		{"ls   cd   pwd   cat   less", "浏览文件"},
+		{"ls   cd   pwd   cat   less", "浏览本地或 OBS 文件"},
 		{"cp local:文件 obs:目录/", "上传"},
 		{"cp obs:文件 local:目录/", "下载"},
 		{"sync local:源目录/ obs:目标目录/", "单向同步，也可反向"},

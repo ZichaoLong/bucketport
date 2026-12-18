@@ -47,7 +47,7 @@ func (s syncEnd) spaceRoot() bool {
 	if s.c == nil {
 		return filepath.Dir(s.root) == s.root
 	}
-	return s.root == s.c.h.Home || s.root == "/public" || s.root == "/" || s.root == "/home"
+	return s.c.h.space(s.root)
 }
 func (s syncEnd) parent(rel string, create bool) (*os.Root, string, error) {
 	root, sub, leaf := s.root, path.Dir(rel), path.Base(rel)
@@ -320,7 +320,7 @@ func (p *syncPlan) validate(directory bool) error {
 		if err := b.c.writable(b.root); err != nil {
 			return err
 		}
-		for k := path.Dir(b.root); k != "/" && k != "/public" && k != b.c.h.Home && k != "/home"; k = path.Dir(k) {
+		for k := path.Dir(b.root); !b.c.h.space(k); k = path.Dir(k) {
 			if _, e := b.c.stat(k); e == nil {
 				return fail("上级路径已有文件 %q", k)
 			} else if !isCode(e, "not_found") {
@@ -587,6 +587,9 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		err = p.directory("", !exists)
 	} else {
 		err = p.process([]Info{si}, "", true, !exists)
+	}
+	if err == nil && p.journal != nil && !p.journal.state.Cleaning && p.journal.unseen != 0 {
+		err = fail("已完成批次与当前目录不一致，已保留源和断点，请核对后查看 pending")
 	}
 	if err == nil && p.result.Failed+p.result.Conflicts == 0 {
 		if p.mirror {

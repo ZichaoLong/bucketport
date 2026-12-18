@@ -1,5 +1,12 @@
 # 兼容性与传输验收
 
+## v4.1.0 共享目录和断点
+
+- 在交互终端、管道、SSH 和本地个人配置验证无参数入口及显式 shell。用 `python3 tests/terminal.py ./bucketport` 检查提示、帮助、补全和退出。用 `PYTHONPATH=python python3 tests/test_python.py` 验证 Python 接口。
+- 在测试站点核对主组、附加组、非组员、只读组、公共发布者和 UID 0。用专用前缀测试双向复制、读取、移动、删除、外链、bundle、预取和挂载只读。撤权后再次尝试。核验测试范围已清理。
+- `BUCKETPORT_TEST_PAGE_SCALE=1 go test -timeout 30m -run TestPageIndex -v` 用合成身份测试至一亿项的摘要索引及十万条实际明细写入。同时设置 `BUCKETPORT_TEST_MILLION=1` 将每种操作的明细写入扩展到约 123 万条。摘要索引不含当前批次、目录、网络或对象正文。另测真实目录，记录占用峰值、耗时和内容摘要。
+- 在独立限制容量的状态目录模拟空间不足。在上传、取回、移动清理阶段分别终止测试进程，按原命令重跑。检查变更阻止源清理、文件身份、完整内容、任务收尾和目录清理。禁止对用户任务做故障注入。
+
 ## v4.0.0 目录操作与批次验收
 
 - `go test -race -count=1 ./...` 和 `go vet ./...`。`BUCKETPORT_TEST_MILLION=1 go test -run TestPagedInventory -count=1 -v` 是分页模拟，覆盖百万条目录记录。吞吐和费用另用实际 OBS 请求衡量。

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -106,6 +107,7 @@ func (s syncEnd) removePinned(rel string, want fileProof, dir bool) error {
 
 type copyState struct {
 	Key, ID, Op, Dest, BundleID    string
+	FrozenPages                    int `json:",omitempty"`
 	Directory, Cleaning, Overwrite bool
 }
 type transferJournal struct {
@@ -114,6 +116,8 @@ type transferJournal struct {
 	path, index       string
 	unlock            func()
 	resuming, started bool
+	unseen            int
+	encoder           *zstd.Encoder
 }
 
 var copied = []byte("copied")
@@ -169,7 +173,19 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 		if tx.Bucket(copied) == nil && j.state.Cleaning {
 			return fail("移动记录不完整")
 		}
-		_, e := tx.CreateBucketIfNotExists(copied)
+		if _, e := tx.CreateBucketIfNotExists(copied); e != nil {
+			return e
+		}
+		if _, e := tx.CreateBucketIfNotExists(intents); e != nil {
+			return e
+		}
+		b, e := tx.CreateBucketIfNotExists(sealed)
+		if e == nil && j.resuming {
+			j.unseen = b.Stats().KeyN
+			if j.state.Cleaning && j.state.FrozenPages != j.unseen {
+				return fail("移动批次清单不完整，保留源")
+			}
+		}
 		return e
 	})
 	if e != nil {
@@ -180,13 +196,16 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 }
 func (j *transferJournal) close(done bool) {
 	defer j.unlock()
+	if j.encoder != nil {
+		j.encoder.Close()
+	}
 	if j.db != nil {
 		if !j.resuming && !j.started && !j.state.Cleaning && !done {
 			_ = j.db.View(func(tx *bolt.Tx) error {
 				b := tx.Bucket(copied)
 				if b != nil {
 					k, _ := b.Cursor().First()
-					done = k == nil
+					done = k == nil && tx.Bucket(sealed) != nil && tx.Bucket(sealed).Stats().KeyN == 0
 				}
 				return nil
 			})
@@ -255,6 +274,9 @@ func absent(e error) bool { return errors.Is(e, os.ErrNotExist) || isCode(e, "no
 func (p *syncPlan) cleanupMove(resume bool) error {
 	j := p.journal
 	// No source removal until every destination has been checked.
+	if err := p.movePages(false); err != nil {
+		return err
+	}
 	err := j.each(func(pair filePair) error {
 		rel := pair.Relative
 		if pair.Action == "dir" {
@@ -284,8 +306,19 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 			return err
 		}
 	}
+	if !resume {
+		if err = j.db.View(func(tx *bolt.Tx) error {
+			j.state.FrozenPages = tx.Bucket(sealed).Stats().KeyN
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	j.state.Cleaning = true
 	if err = writeJSON(j.path, j.state); err != nil {
+		return err
+	}
+	if err := p.movePages(true); err != nil {
 		return err
 	}
 	return j.each(func(pair filePair) error {

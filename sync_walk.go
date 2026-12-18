@@ -244,7 +244,22 @@ func (p *syncPlan) window(batch []Info, rel string, missing bool) (targetWindow,
 	return w, nil
 }
 func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error {
-	w, e := p.window(batch, rel, missing)
+	var page *proofPage
+	var recoverWrites bool
+	var e error
+	if p.journal != nil {
+		page, e = p.journal.page(rel, batch)
+		if e != nil {
+			return e
+		}
+		if !page.replay() {
+			recoverWrites, e = p.journal.beginPage(page, batch, missing)
+			if e != nil {
+				return e
+			}
+		}
+	}
+	w, e := p.window(batch, rel, missing || page.replay())
 	if e != nil {
 		return e
 	}
@@ -281,6 +296,19 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 				d.c = &other
 			}
 		}
+		if page.replay() {
+			i := page.slots[f.local]
+			src, err := s.proof(f.local)
+			if err != nil {
+				return false, err
+			}
+			dst, err := d.proof(f.local)
+			if err != nil {
+				return false, err
+			}
+			page.pairs[i] = filePair{Relative: f.local, Source: src, Destination: dst}
+			return true, nil
+		}
 		old, exists := w.byName[f.key]
 		var err error
 		if !missing && !exists && !(w.byName != nil && f.key > w.after && (w.end || f.key+"/" <= w.last)) {
@@ -291,7 +319,7 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 		}
 		action := ""
 		if err == nil {
-			action, err = p.file(s, d, f, old, exists)
+			action, err = p.file(s, d, f, old, exists, recoverWrites)
 		}
 		if err != nil {
 			if p.op != "sync" && !p.dry {
@@ -330,6 +358,17 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 			return false, nil
 		}
 	})
+	if e == nil && page != nil {
+		if page.replay() {
+			if e = page.check(true); e == nil {
+				p.journal.unseen--
+				p.result.Resumed += int64(len(batch))
+				p.result.Skipped += int64(len(batch))
+			}
+		} else if !single {
+			e = p.journal.finishPage(page)
+		}
+	}
 	return e
 }
 
@@ -346,12 +385,26 @@ func (s syncEnd) current(rel string, list Info) (Info, error) {
 	}
 	return v, nil
 }
-func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists bool) (string, error) {
+func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists, recoverWrites bool) (string, error) {
 	rel := f.local
 	if p.journal != nil && p.journal.resuming {
 		ok, e := p.journal.reuse(rel, s, d)
 		if e != nil || ok {
 			return "resumed", e
+		}
+		if recoverWrites && exists {
+			if e = p.journal.recoverWrite(s, d, rel, f.listed); e != nil {
+				return "", e
+			}
+			p.mu.Lock()
+			if s.c != nil {
+				p.result.Readback += f.size
+			}
+			if d.c != nil {
+				p.result.Readback += f.size
+			}
+			p.mu.Unlock()
+			return "resumed", nil
 		}
 	}
 	if exists && p.op == "sync" && p.ignore {
@@ -407,18 +460,8 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists bool) (string
 		return action, nil
 	}
 	var src fileProof
-	if !small && (p.journal != nil || p.record != nil) {
-		if s.c != nil {
-			src = fileProof{Info: a}
-		} else {
-			src, e = s.proof(rel)
-		}
-		if e != nil {
-			return "", e
-		}
-		if src.Info.Size != a.Size || src.Info.fileTime() != a.fileTime() || s.c != nil && !src.Info.same(a) {
-			return "", fail("源文件已变化")
-		}
+	if !small && s.c != nil {
+		src = fileProof{Info: a}
 	}
 	sp, dp := s.name(rel), d.name(rel)
 	var sent receipt
@@ -473,9 +516,21 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists bool) (string
 		}
 		s.c.activity.credited(a.Size)
 		sent.SHA = t.SHA
+		sent.verified = &t
 	}
 	if p.journal != nil || p.record != nil {
-		dest, e := d.proof(rel)
+		if sent.source != nil {
+			src = *sent.source
+			if src.Info.Size != a.Size || src.Info.fileTime() != a.fileTime() {
+				return "", fail("本地源文件已变化")
+			}
+		}
+		var dest fileProof
+		if sent.verified != nil {
+			dest.Info = *sent.verified
+		} else {
+			dest, e = d.proof(rel)
+		}
 		if e != nil {
 			return "", e
 		}

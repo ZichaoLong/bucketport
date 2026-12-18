@@ -27,7 +27,7 @@ func (c *Client) writable(p string) error {
 	return nil
 }
 func (c *Client) directoryCommand(op, p string) (any, error) {
-	if p == "/" || p == "/public" || p == c.h.Home || p == "/home" {
+	if c.h.space(p) {
 		return nil, fail("请选择具体目录")
 	}
 	if err := c.writable(p); err != nil {
@@ -108,7 +108,7 @@ func (c *Client) ordinaryPage(p string, o options) (Page, error) {
 	if first != nil {
 		return Page{}, first
 	}
-	if len(pg.Entries) == 0 && pg.Next == "" && o.v["cursor"] == "" && !pg.MarkerObject && p != "/public" && p != c.h.Home {
+	if len(pg.Entries) == 0 && pg.Next == "" && o.v["cursor"] == "" && !pg.MarkerObject && !c.h.space(p) {
 		if i, err := c.stat(p); err == nil {
 			i.Key = path.Base(p)
 			pg.Entries = []Info{i}
@@ -133,7 +133,7 @@ func (c *Client) readLocation(p string) (*dsRead, string, Info, error) {
 		var roots [3]string
 		var errs [3]error
 		for j := range roots {
-			if cur == "/" || cur == "/home" || cur == "/public" || cur == c.h.Home {
+			if c.h.space(cur) {
 				break
 			}
 			roots[j] = cur
@@ -226,7 +226,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		if op == "stat" && d == nil {
 			if isCode(e, "not_found") || isCode(e, "path") {
 				pg, er := c.list(p, "", 1, true)
-				if er == nil && (pg.MarkerObject || len(pg.Entries) > 0 || pg.Next != "" || p == c.h.Home || p == "/public") {
+				if er == nil && (pg.MarkerObject || len(pg.Entries) > 0 || pg.Next != "" || c.h.space(p)) {
 					return Info{Dir: true, Key: p}, true, nil
 				}
 			}
@@ -275,7 +275,7 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 		return v, true, e
 	}
 	if op == "rm" {
-		if p == "/" || p == "/home" || p == c.h.Home || p == "/public" {
+		if c.h.space(p) {
 			return nil, true, fail("不能删除空间根目录")
 		}
 		if o.b["dry-run"] {

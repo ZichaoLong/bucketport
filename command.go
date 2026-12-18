@@ -65,6 +65,11 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if o.v == nil {
 		o.v = map[string]string{}
 	}
+	if c.shellEditor != nil || c.shellScanner != nil {
+		if err := c.refreshRights(); err != nil {
+			return nil, err
+		}
+	}
 	if args[0] == "pending" {
 		return c.pending(args[1:])
 	}
@@ -147,7 +152,21 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			if c.h.Site {
 				identity = "site"
 			}
-			return map[string]any{"entry": c.target, "identity": identity, "home": c.h.Home, "path": c.cwd, "transfer": policy}, nil
+			status := map[string]any{"entry": c.target, "identity": identity, "home": c.h.Home, "path": c.cwd, "transfer": policy}
+			if c.h.Manager {
+				status["manage_homes"] = true
+			}
+			if len(c.h.Shares) > 0 {
+				grants := map[string]string{}
+				for k, v := range c.h.Shares {
+					grants[k] = "ro"
+					if v.Write {
+						grants[k] = "rw"
+					}
+				}
+				status["shares"] = grants
+			}
+			return status, nil
 		}
 	}
 	if _, checking := o.v["check-record"]; !checking && transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {

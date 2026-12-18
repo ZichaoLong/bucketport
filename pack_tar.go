@@ -158,7 +158,7 @@ func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (pack
 			if err != nil {
 				return s, err
 			}
-			if s.Pages == 0 && !pg.MarkerObject && len(pg.Entries) == 0 && pg.Next == "" && j.Source != j.h.Home && j.Source != "/public" {
+			if s.Pages == 0 && !pg.MarkerObject && len(pg.Entries) == 0 && pg.Next == "" && !j.h.space(j.Source) {
 				return s, fail("源目录在扫描期间消失: %s", j.Source)
 			}
 			if err = j.saveWork(key, pg); err != nil {

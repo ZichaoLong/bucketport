@@ -542,7 +542,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		return nil, e
 	}
-	if hiddenDatasetPath(root) || root == "/" || root == "/public" || root == c.h.Home || strings.Contains(root, "/"+datasetObjects+"/") {
+	if hiddenDatasetPath(root) || c.h.space(root) || strings.Contains(root, "/"+datasetObjects+"/") {
 		return nil, fail("choose a new bundle directory")
 	}
 	if _, e = c.s.Call(Request{Op: "allow-write", Path: root}); e != nil {

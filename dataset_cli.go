@@ -300,7 +300,7 @@ func (d *dsRead) verifyShard(c *Client, o dsObject, data bool) error {
 	return nil
 }
 func (c *Client) findDataset(p string) (*dsRead, string, error) {
-	for cur := p; cur != "/" && cur != "/home" && cur != "/public" && cur != c.h.Home; cur = path.Dir(cur) {
+	for cur := p; !c.h.space(cur); cur = path.Dir(cur) {
 		d, e := openDataset(c, cur, nil, newPageCache(32<<20))
 		if e == nil {
 			return d, datasetRelative(cur, p), nil
