@@ -204,7 +204,10 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 		if !f.Dir && prog != nil {
 			input = observedReader{input, prog.advance}
 		}
-		return publishMember(dir, path.Base(name), member, input, ow, d.client.checkpointBase())
+		if err := publishMember(dir, path.Base(name), member, input, ow, d.client.checkpointBase()); err != nil {
+			return err
+		}
+		return applyStamp(dir, path.Base(name), Info{Mtime: v.Mtime})
 	}
 	if f.Dir && rel == "" {
 		e = d.inShardOrder(visit, write)
@@ -247,8 +250,8 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 		if err != nil {
 			return nil, err
 		}
-		if m.id() != d.m.id() || m.Revision != 0 {
-			return nil, fail("已下载，源有多个版本或已经改变，保留 OBS 源")
+		if m.id() != d.m.id() {
+			return nil, fail("已下载，源已经改变，保留 OBS 源")
 		}
 		if _, e = d.removeMovedBundle(); e != nil {
 			return nil, e

@@ -24,6 +24,9 @@ type tarExport struct {
 // from that page, so even an interrupted export cannot splice inventories.
 func (x *tarExport) localInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
 	j := x.job
+	if len(j.tarBundles) > 0 {
+		return j.mixedInventory(build, yield)
+	}
 	if j.tarSource != nil {
 		return j.bundleInventory(build, yield)
 	}
@@ -101,6 +104,24 @@ func (j packJob) orderedTar(inventory func(bool, func(Info, []byte) error) (pack
 			i := v.i
 			key := j.Source + "/" + i.Key
 			v.data = make([]byte, v.n)
+			if i.Bundle != "" && len(j.tarBundles) > 0 {
+				if v.n == 0 {
+					return nil
+				}
+				d := j.tarBundles[i.Bundle]
+				if d == nil {
+					return fail("missing bundle")
+				}
+				f, e := d.lookup(datasetRelative(i.Bundle, i.Key))
+				if e != nil {
+					return e
+				}
+				n, e := d.readAt(f, v.data, v.off)
+				if e == nil && n != len(v.data) {
+					return io.ErrUnexpectedEOF
+				}
+				return e
+			}
 			if j.tarSource != nil {
 				if i.Size == 0 {
 					return nil
@@ -210,7 +231,7 @@ func (x *tarExport) stream(start int64, write func([]byte) error) error {
 	if s != x.summary {
 		return fault("conflict", "目录清单已变化，未完成导出。请检查源和 pending")
 	}
-	if j.tarSource == nil {
+	if j.tarSource == nil && len(j.tarBundles) == 0 {
 		j.progress.phase("复查源目录", "项", 0)
 		latest, e := j.directorySnapshot(j.Source, func(Info) error { j.progress.advance(1); return nil })
 		if e != nil {
@@ -279,6 +300,12 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 	}
 	reader := *c
 	reader.tarSource, reader.tarRelative = d, rel
+	if d == nil {
+		reader.tarBundles, e = c.nestedBundles(src)
+		if e != nil {
+			return nil, e
+		}
+	}
 	j := packJob{Client: &reader, packRun: packRun{Source: src}}
 	x := tarExport{job: j}
 	c.progress.transfer("扫描目录", true)

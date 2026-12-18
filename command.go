@@ -70,6 +70,29 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			return nil, err
 		}
 	}
+	if pos := namedBrowsePosition(args); pos > 0 {
+		if name, k, ok := qualified(args[pos]); ok {
+			e, err := namedEntry(name)
+			if err != nil {
+				return nil, err
+			}
+			other := c
+			if e != c.target {
+				other, err = openClient(e)
+				if err != nil {
+					return nil, err
+				}
+				defer other.s.Close()
+				other.localDir = c.localDir
+			}
+			next := slices.Clone(args)
+			next[pos] = "obs:" + k
+			return other.cmd(next, o)
+		}
+	}
+	if len(args) == 4 && args[0] == "bundle" && (args[1] == "export" && !strings.HasPrefix(args[3], "local:") || args[1] == "import" && !strings.HasPrefix(args[2], "local:")) {
+		return nil, fail("迁移卷目录请写 local: 前缀")
+	}
 	if args[0] == "pending" {
 		return c.pending(args[1:])
 	}

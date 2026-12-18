@@ -37,6 +37,9 @@ func shardKey(storage string, o dsObject) string {
 	return dsBlobPath(storage, "shards", o.Hash)
 }
 func (d *dsRead) listShards(cursor string, limit int) (Page, error) {
+	if d.m.Format == portableFormat {
+		return d.portableShards(cursor, limit)
+	}
 	gens := append([]string{d.m.Generation}, d.m.Parents...)
 	offset := 0
 	if len(gens) > 1 && cursor != "" {
@@ -147,77 +150,38 @@ func (b *dsBuild) filterAppend() error {
 	return flush()
 }
 
-// Merge a stream of old leaves with the new batch on disk. Check the original
-// logical digest before publishing the replacement index.
-func (b *dsBuild) merged(visit func(dsFile) error) error {
+// Iterate only this batch. The radix writer supplies unchanged subtrees.
+func (b *dsBuild) batchRows(visit func(dsFile) error) error {
 	return b.db.View(func(tx *bolt.Tx) error {
 		cur := tx.Bucket(dsInputs).Cursor()
-		k, v := cur.First()
-		drain := func(before string) error {
-			for k != nil && (before == "" || string(k) < before) {
-				var in dsInput
-				if e := json.Unmarshal(v, &in); e != nil {
-					return e
-				}
-				f := in.File
-				if !f.Dir {
-					var r struct {
-						Spans []buildSpan
-						Hash  string
-					}
-					if e := json.Unmarshal(tx.Bucket(dsResults).Get(k), &r); e != nil {
-						return e
-					}
-					spans, e := b.packed.extents(r.Spans)
-					if e != nil {
-						return e
-					}
-					f.Extents, f.Hash = spans, r.Hash
-				}
-				if e := visit(f); e != nil {
-					return e
-				}
-				k, v = cur.Next()
-			}
-			return nil
-		}
-		if b.base != nil {
-			h := sha256.New()
-			enc := json.NewEncoder(h)
-			var files, dirs, size int64
-			e := b.base.walk("", "", func(f dsFile) error {
-				key := dsKey(f.Path)
-				if e := drain(key); e != nil {
-					return e
-				}
-				if string(k) == key {
-					return fail("duplicate append path %q", f.Path)
-				}
-				if e := enc.Encode([]any{f.Path, f.Dir, f.Bytes, f.Hash}); e != nil {
-					return e
-				}
-				if f.Dir {
-					dirs++
-				} else {
-					files++
-					size += f.Bytes
-				}
-				f.Extents = append([]dsExtent(nil), f.Extents...)
-				for i, x := range f.Extents {
-					if x.Object.Owner == "" {
-						f.Extents[i].Object.Owner = b.base.m.Generation
-					}
-				}
-				return visit(f)
-			})
-			if e != nil {
+		for k, v := cur.First(); k != nil; k, v = cur.Next() {
+			var in dsInput
+			if e := json.Unmarshal(v, &in); e != nil {
 				return e
 			}
-			m := b.base.m
-			if hex.EncodeToString(h.Sum(nil)) != m.Version || files != m.Files || dirs != m.Dirs || size != m.Bytes {
-				return fail("original bundle index differs from descriptor")
+			f := in.File
+			if !f.Dir {
+				var r struct {
+					Spans []buildSpan
+					Hash  string
+					Mtime string
+				}
+				if e := json.Unmarshal(tx.Bucket(dsResults).Get(k), &r); e != nil {
+					return e
+				}
+				spans, e := b.packed.extents(r.Spans)
+				if e != nil {
+					return e
+				}
+				f.Extents, f.Hash = spans, r.Hash
+				if r.Mtime != "" {
+					f.Mtime = r.Mtime
+				}
+			}
+			if e := visit(f); e != nil {
+				return e
 			}
 		}
-		return drain("")
+		return nil
 	})
 }

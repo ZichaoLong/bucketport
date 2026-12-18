@@ -36,6 +36,8 @@ exit
 
 **管理本地和 OBS 文件**　`mkdir`、`rmdir`、`rm` 默认操作 OBS。用 `mkdir local:./downloads` 在运行命令的电脑上建目录。用 `rm -r local:./old --dry-run` 核对删除范围。交互终端递归删除需确认，脚本和 `--json` 不询问。[目录与删除](docs/USER.md#目录与删除)
 
+**迁移 bundle**　`cp -r obs:images obs:copy` 保留布局，`cp -r obs:images local:./images` 恢复文件树。也可用 `bundle export` 和 `bundle import` 分卷搬运。[复制与迁移](docs/BUNDLE.md)
+
 **反复备份同一个目录**　先用 `sync local:./runs/ obs:runs/ --dry-run` 看差异。去掉 `--dry-run` 后补齐缺少的文件，大小或修改时间不同就更新，目标独有的文件默认保留。分批上传时不要加 `--delete`。[单向同步与批次记录](docs/USER.md#单向同步普通目录)
 
 **手上有下载链接，磁盘放不下整个文件**　运行 `bucketport --host obs-site fetch --url-stdin obs:downloads/data.bin`，按提示粘贴 HTTPS 文件直链。下载和上传都走发起端的网络。中断后重跑可续传。详见[直链存入 OBS](docs/USER.md#直链存入-obs)。
@@ -103,7 +105,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v4.3.1-darwin-arm64
+package=bucketport-v5.0.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -113,7 +115,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v4.3.1-windows-amd64'
+$package = 'bucketport-v5.0.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -242,11 +244,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v4.3.1
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v5.0.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/bucketport-v5.0.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v5.0.0/SHA256SUMS

@@ -35,6 +35,8 @@ const datasetBranch = 128
 const datasetPageMax = 8 << 20
 
 type dsObject struct {
+	Logical string `json:"logical,omitempty"`
+	Layout  string `json:"layout,omitempty"`
 	Owner   string `json:"owner,omitempty"`
 	Hash    string `json:"sha256"`
 	ETag    string `json:"etag"`
@@ -46,7 +48,7 @@ func (o dsObject) info() Info {
 	return Info{SHA: o.Hash, ETag: o.ETag, Version: o.Version, Size: o.Bytes}
 }
 func (o dsObject) valid() bool {
-	return (o.Owner == "" || validDigest(o.Owner, 16)) && validDigest(o.Hash, 32) && etagRE.MatchString(o.ETag) && o.Bytes >= 0
+	return (o.Owner == "" || validDigest(o.Owner, 16)) && validDigest(o.Hash, 32) && (etagRE.MatchString(o.ETag) || o.ETag == "" && o.Version == "" && o.Owner == "") && o.Bytes >= 0
 }
 
 type dsExtent struct {
@@ -55,6 +57,7 @@ type dsExtent struct {
 	Bytes  int64    `json:"bytes"`
 }
 type dsFile struct {
+	Mtime    string     `json:"mtime,omitempty"`
 	Totals   *duCount   `json:"totals,omitempty"`
 	Number   uint64     `json:"number,omitempty"`
 	Mode     *uint32    `json:"mode,omitempty"`
@@ -68,7 +71,7 @@ type dsFile struct {
 }
 
 func (f dsFile) validate() error {
-	if !safeRelative(f.Path) || len(f.Path) > 4096 || f.Bytes < 0 || (f.Sample != "" && !safeRelative(f.Sample)) {
+	if canonicalTime(f.Mtime) != f.Mtime || !safeRelative(f.Path) || len(f.Path) > 4096 || f.Bytes < 0 || (f.Sample != "" && !safeRelative(f.Sample)) {
 		return fail("invalid bundle member")
 	}
 	if f.Dir {
@@ -106,6 +109,7 @@ type dsPage struct {
 	Children []dsEdge `json:"children,omitempty"`
 }
 type dsManifest struct {
+	Instance    string     `json:"instance,omitempty"`
 	Parents     []string   `json:"parents,omitempty"`
 	Statistics  *dsObject  `json:"statistics,omitempty"`
 	Generation  string     `json:"generation,omitempty"`
@@ -224,7 +228,7 @@ func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 		return nil, fail("invalid index page")
 	}
 	key := dsBlobPath(d.m.storage(d.root), "pages", o.Hash)
-	cacheKey := d.scope + "\x00" + key
+	cacheKey := d.scope + "\x00" + key + o.Logical + o.Layout
 	pc := d.pages
 	if pc != nil {
 		pc.mu.Lock()
@@ -263,8 +267,13 @@ func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 	if e = json.Unmarshal(data, &p); e != nil {
 		return nil, e
 	}
-	if len(p.Rows) > datasetPageRows || len(p.Children) > datasetBranch || len(p.Rows) > 0 && len(p.Children) > 0 {
+	if len(p.Rows) > datasetPageRows || len(p.Children) > 257 || len(p.Rows) > 0 && len(p.Children) > 0 {
 		return nil, fail("invalid index page structure")
+	}
+	if d.m.Format == portableFormat {
+		if err := validateRadix(o, &p); err != nil {
+			return nil, err
+		}
 	}
 	prev := ""
 	for _, f := range p.Rows {
@@ -317,7 +326,7 @@ func (d *dsRead) page(o dsObject) (result *dsPage, err error) {
 func (d *dsRead) walk(low, high string, visit func(dsFile) error) error {
 	var descend func(dsObject, int) error
 	descend = func(obj dsObject, level int) error {
-		if level > 12 {
+		if level > 96 {
 			return fail("bundle index too deep")
 		}
 		p, e := d.page(obj)

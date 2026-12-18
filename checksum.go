@@ -7,6 +7,7 @@ import (
 )
 
 type checksumReceipt struct {
+	mtime   string
 	listed  bool   // LIST has no version ID. Caller validates the GET version against HEAD.
 	Path    string `json:"path"`
 	Bytes   int64  `json:"bytes"`

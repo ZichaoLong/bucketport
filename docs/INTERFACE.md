@@ -1,4 +1,4 @@
-# CLI v4 与控制协议 v3
+# CLI v5 与控制协议 v3
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。仅当标准输入、输出、错误均为终端时，裸命令或只选入口会进入 shell。其他场景无命令时显示帮助。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -35,7 +35,10 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `mkdir PATH`、`rmdir PATH` | 成功返回带 `local:` 或 `obs:` 的完整路径字符串。本地只创建一层，`rmdir` 仅删除空目录 |
 | `rm [-r] PATH` | `removed` 为实际删除的项数。本地含选中的根目录、子目录、文件和链接。OBS 按删除的对象计数 |
 | `rm [-r] PATH --dry-run` | `dry_run`、`remove`（完整路径）、`recursive`、`bundle`、`files`、`directories`、`bytes`。本地有链接时另列 `links`。普通 OBS 目录只计实际目录标记，bundle 按逻辑内容统计 |
-| `bundle create`、`bundle replace`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
+| 整包 `cp -r`、`mv`、`sync` | 成功回执可含 `route`（metadata、cloud-copy 或 client-relay）、`transferred_bytes`、`reused_bytes`、`unchanged`。只迁移当前内容。筛选成员需先选择 `--expand` |
+| `bundle export` | plan、volumes、total_bytes、selected_bytes、required_bytes、available_bytes、recommended_volumes、dry_run |
+| `bundle import`、`pending show obs:目标` | plan、volumes、missing_volumes、published。导入单卷成功仍可能缺卷，以 published 为准。重复导入已发布的相同包可返回 unchanged |
+| `bundle create`、`bundle append`、`bundle replace`、`bundle info` | `type` 为 bundle，另有 path、generation、revision、data_version、layout_sha256、files、directories、bytes、shards、samples |
 | `bundle append` | 新增时另有 added_files、added_bytes、added_shards、skipped_files。未变时有 unchanged、added_bytes 和 skipped_files。预演数字为本批净增量，previous_files 为之前的文件数 |
 | `bundle verify` | verified_files、verified_directories、verified_bytes、verified_unique_shards、checked_payload_sha256、data_version |
 | `cp -r` 下载 bundle | files、bytes、local。加 --dry-run 时返回 destination、estimated_disk_bytes、estimated_new_inodes、available_bytes、quota_checked 等 |
@@ -63,7 +66,7 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 
 普通文件的 `cp`、`mv` 和普通目录的 `sync` 至少一端是 OBS。跨空间写明 `local:` 与 `obs:`。OBS 到 OBS 可用 `NAME:/绝对路径`，要求同一区域、有可访问两端的身份、物理前缀互不包含。`cp` 和 `mv` 遇到已有目标目录时保留源名，`cp -r 源/. 目标` 合并内容。`sync` 源末尾的 `/` 决定仅复制内容，省略时带上目录名。始终检查解析后的目标。
 
-`sync` 按大小、修改时间比较。上传在 `x-obs-meta-bucketport-mtime` 中保留源文件时间，采用 UTC RFC 3339，保留可表示的小数秒。下载恢复到目标文件系统精度。缺失或无效时采用 OBS 最后修改时间。`modified`、版本和 ETag 仍指物理对象。相同大小可能需要 HEAD，比较阶段不读取文件正文。时间相同且长度相同无法发现等长改写。`--ignore-existing` 跳过已有文件，`--size-only` 跳过同大小文件，二者互斥。`--delete` 只在源完整且允许清理目标时选用。清理阶段会扫描目标、重新核对源和待删项。
+`sync` 按大小、修改时间比较。上传在 `x-obs-meta-bucketport-mtime` 中保留源文件时间，采用 UTC RFC 3339，保留可表示的小数秒。下载恢复到目标文件系统精度。缺失或无效时采用 OBS 最后修改时间。`modified`、版本和 ETag 仍指物理对象。相同大小可能需要 HEAD，默认比较阶段不读取文件正文。`--checksum` 改为比较摘要。可重复使用 `--exclude`，含斜线的模式按相对路径匹配，其他按末级名称匹配。时间相同且长度相同无法发现等长改写。`--ignore-existing` 跳过已有文件，`--size-only` 跳过同大小文件，二者互斥。`--delete` 只在源完整且允许清理目标时选用。清理阶段会扫描目标、重新核对源和待删项。
 
 | JSON 字段 | 含义 |
 | --- | --- |
@@ -85,15 +88,15 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 
 **处理不确定结果**　上游非零退出、输入损坏或校验失败时不请求合并。若已尝试合并但未收到结果，重跑时先检查分段和目标身份。已找不到分段但目标可能已发布时，完整回读匹配 SHA-256 后才认定成功。`pending discard` 对已发布的对象不作删除。断点不存原命令、输入流、下载链接或签名 URL。
 
-脚本在**启动进程**时为文件操作选择一个站点或个人 profile。显式选择优先，其次是当前用户在本机保存的默认入口，再其次是已安装的本机系统站点。没有入口或所选入口不可用时返回错误。shell 内的文件命令重新指定入口会报错。`config default --host SSH_ALIAS` 在本机保存 SSH 别名，站点运维通过 SSH 在目标机器上执行。查询站点数据名额用 `ssh obs-site 'bucketport site limits --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
+两端完整指定为 `NAME:/绝对路径` 时可直接选择 profile 或 SSH Host，重名和未登记的别名会被拒绝。其他情况，脚本在**启动进程**时为文件操作选择一个站点或个人 profile。显式选择优先，其次是当前用户在本机保存的默认入口，再其次是已安装的本机系统站点。没有入口或所选入口不可用时返回错误。shell 内的文件命令重新指定入口会报错。`config default --host SSH_ALIAS` 在本机保存 SSH 别名，站点运维通过 SSH 在目标机器上执行。查询站点数据名额用 `ssh obs-site 'bucketport site limits --json'`。管理 Linux 个人服务时，`serve --user` 和 `service enable/start/restart --user` 接受 `--profile ALIAS` 指定该服务管理的个人空间。路径采用有效 UTF-8。
 
 `--host` 建立一个 OpenSSH 标准输入/输出会话，远端固定运行 `/usr/local/bin/bucketport bridge`。在同机使用 `--profile system` 直接连接系统 Unix socket。`--profile user-service` 连接仅属于当前 UID 的个人 socket。用户选择个人别名时，CLI 进程自身完成授权。账户身份由传输端确定，控制协议没有可由客户端声明的 UID 参数。
 
 共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。普通成员访问其他成员目录由服务返回 `denied`。站点 UID 0 的命令连接可管理已绑定且仍有效的家目录。个人 profile 在该位置只列自己的逻辑家目录。
 
-控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。`managed_bundles` 表示支持 v5 站点登记，`station` 区分站点，路径仍由服务端鉴权。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
-对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`mkdir`、`rmdir`、`rm` 省略路径前缀时使用 OBS，显式 `local:` 才操作本地文件。`rm -r` 在交互终端需要输入 `y`。非交互或 `--json` 直接执行，请先用 `--dry-run` 查看范围。`cp`、`mv`、`sync`、`tar` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域传输可以在指定客户端分两次执行 `cp`，先下载再上传。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
+对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`mkdir`、`rmdir`、`rm` 省略路径前缀时使用 OBS，显式 `local:` 才操作本地文件。`rm -r` 在交互终端需要输入 `y`。非交互或 `--json` 直接执行，请先用 `--dry-run` 查看范围。`cp`、`mv`、`sync`、`tar` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域用 `--allow-relay` 允许分段中转。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
 
 支持目录容量的服务在 `hello` 中返回 `directory_usage: true`。`du` 控制请求指定已授权的实际虚拟目录、`max_depth`（0 或 1）和可选的 `marker`。每次处理一页最多 1,000 项的 OBS LIST。`usage` 响应含本页的 `bytes`、`objects`、可选的一级目录 `groups` 和用于下一页的私有标识 `next`。标识绑定身份、前缀和分组深度，客户端只在本次统计中使用。虚拟根按身份展开到可管理的家目录、公共目录和可读共享目录。扫描成功时才输出最终 JSON；中断或列举失败时可重新运行命令。
 

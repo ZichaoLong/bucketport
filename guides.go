@@ -7,9 +7,26 @@ import (
 	"strings"
 )
 
-const guideNames = "all stream training python layout sampling"
+const guideNames = "all stream transfer training python layout sampling"
 
 var guides = map[string]string{
+	"transfer": `跨入口传输 · 先用 --dry-run 检查路径、方向和流量
+  @cp -r source:/home/user/images target:/home/user/images --dry-run
+  @sync source:/home/user/images/ target:/home/user/images/ --allow-relay
+
+NAME:/绝对路径 中的 NAME 可用个人 profile 或 SSH 配置中明确登记的 Host。
+跨区中转会使用本设备的下行和上行带宽。自动化命令需明确加 --allow-relay。
+同站点直接移动整个 bundle 只改登记和描述文件。移动普通目录需复制和核验。
+
+用移动硬盘搬运 bundle
+  @bundle export obs:images local:./disk --dry-run
+  @bundle export obs:images local:./disk --volumes 1-3
+  @bundle import local:./disk obs:images
+  @pending show obs:images
+
+每卷最多 8 GiB，可在不同盘上导出不同卷号，按任意顺序导入到同一个新目标。
+收齐并校验后才发布。需要普通目录用 cp -r，需要标准归档用 tar。
+`,
 	"stream": `上传程序输出 · 在系统终端执行
   bucketport cp --exec obs:images/env.tar -- docker save env:dev
   bucketport cp --exec obs:backup.tar -- tar -cf - ./project
@@ -36,7 +53,7 @@ var guides = map[string]string{
   @help training          训练读取
   @help bundle verify     校验
   @help bundle repack     重新布局
-  @help bundle retire     回收旧代
+  @help transfer          在入口之间复制，或用移动硬盘分卷搬运
 `,
 	"training": `使用 OBS 上的数据训练
 
@@ -110,7 +127,7 @@ func showGuide(w io.Writer, key string, inShell bool) (bool, error) {
 	}
 	_, e := fmt.Fprint(w, strings.ReplaceAll(body, "@", prefix))
 	if e == nil && key != "bundle" && key != "stream" {
-		_, e = fmt.Fprintln(w, "详细手册  "+filepath.Join(installedRoot(), "docs", map[string]string{"layout": "LAYOUT.md", "training": "TRAINING.md", "sampling": "PYTHON.md", "prefetch": "PYTHON.md"}[key]))
+		_, e = fmt.Fprintln(w, "详细手册  "+filepath.Join(installedRoot(), "docs", map[string]string{"transfer": "BUNDLE.md", "layout": "LAYOUT.md", "training": "TRAINING.md", "sampling": "PYTHON.md", "prefetch": "PYTHON.md"}[key]))
 	}
 	return true, e
 }

@@ -245,6 +245,9 @@ func (n *mountNode) attr(a *fuse.Attr) {
 	a.Size = uint64(n.raw.Size)
 	if n.manifest != nil {
 		a.Size = uint64(n.file.Bytes)
+		if t, e := time.Parse(time.RFC3339Nano, n.file.Mtime); e == nil {
+			a.SetTimes(nil, &t, nil)
+		}
 	}
 	a.Blocks = (a.Size + 511) / 512
 }

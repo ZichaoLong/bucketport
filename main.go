@@ -34,9 +34,10 @@ const usage = `Bucketport ` + version + `   ·   OBS 文件管理
 `
 
 type options struct {
-	v     map[string]string
-	b     map[string]bool
-	paths []string
+	excludes []string
+	v        map[string]string
+	b        map[string]bool
+	paths    []string
 }
 
 func parse(args []string) (options, []string, error) {
@@ -48,7 +49,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " expand checksum allow-relay size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -83,6 +84,9 @@ func parse(args []string) (options, []string, error) {
 				}
 				i++
 				val = args[i]
+			}
+			if name == "exclude" {
+				o.excludes = append(o.excludes, val)
 			}
 			if name == "path" {
 				o.paths = append(o.paths, val)
@@ -202,7 +206,7 @@ func configCmd(a []string, o options) (any, error) {
 			}
 			return configureSite(p, o)
 		}
-		if len(args) != 1 || !validAlias(args[0]) {
+		if len(args) != 1 || !validAlias(args[0]) || sshAliases()[args[0]] {
 			return nil, fail("invalid or reserved profile alias")
 		}
 		return nil, editConfig(func(c *Config) error { c.Profiles[args[0]] = p; return nil })
@@ -255,7 +259,7 @@ func configCmd(a []string, o options) (any, error) {
 		}
 		return nil, editConfig(func(c *Config) error {
 			for name, p := range in.Profiles {
-				if !validAlias(name) {
+				if !validAlias(name) || sshAliases()[name] {
 					return fail("invalid profile alias")
 				}
 				if err := p.validate(); err != nil {
@@ -324,9 +328,12 @@ func emit(v any, machine bool) error {
 		case positions:
 			fmt.Printf("local  %s\nobs    %s\n", r.Local, r.OBS)
 			return nil
+		case map[string]any:
+			if renderTransfer(r) {
+				return nil
+			}
 		case datasetSummary:
 			fmt.Println("类型      bundle · 只读")
-			fmt.Println("发布版本", r["generation"])
 			if mount, ok := r["mount_path"]; ok {
 				fmt.Fprintln(os.Stdout, "挂载目录", mount)
 			}
@@ -819,7 +826,16 @@ func run(a []string) (err error) {
 	if shellOnly(cmd) {
 		return fail("use %s inside bucketport shell", cmd)
 	}
-	c, e := openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
+	target := entry{Profile: o.v["profile"], Host: o.v["host"]}
+	if target == (entry{}) {
+		if alias := defaultEndpoint(args); alias != "" {
+			target, e = namedEntry(alias)
+			if e != nil {
+				return e
+			}
+		}
+	}
+	c, e := openClient(target)
 	if e != nil {
 		return e
 	}

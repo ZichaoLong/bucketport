@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,6 +108,16 @@ func (b *Backend) usagePage(prefix string, r Request) (*duPage, error) {
 			return nil, fail("unexpected OBS key outside requested directory")
 		}
 		v := duCount{Bytes: obj.Size, Objects: 1}
+		if strings.HasSuffix(rel, "/"+datasetMarker) {
+			logical := path.Join(r.Path, path.Dir(rel))
+			m, err := latestPublication(&Client{s: b}, logical)
+			if err != nil {
+				return nil, err
+			}
+			v = duCount{Bytes: m.Bytes, Objects: m.Files}
+		} else if strings.Contains(rel, "/"+datasetObjects+"/") {
+			continue
+		}
 		if err := page.duCount.add(v); err != nil {
 			return nil, err
 		}

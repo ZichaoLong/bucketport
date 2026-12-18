@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as work:
         print("published",v,flush=True)
         again = obj("bundle","replace",local,bundle,"--shard-mib","1")
         assert again["unchanged"] and again["generation"] == v["generation"]
-        run("rm", "-r", root, reject=True)
+        assert obj("rm", "-r", root, "--dry-run")["files"] == 3
         assert obj("bundle","verify",bundle,"--checksum-data")["verified_files"]==3
         assert any(i.get("bundle") for i in obj("ls",root)["entries"])
         f=bundle+"/info a.txt"
@@ -104,8 +104,8 @@ with tempfile.TemporaryDirectory() as work:
         newer=obj("bundle","replace",local,bundle,"--shard-mib","1")
         assert run("cat",f)=="replaced"
         run("bundle","retire",bundle,"--generation",newer["generation"],reject=True)
-        run("bundle","retire",bundle,"--generation",v["generation"],"--dry-run")
-        run("bundle","retire",bundle,"--generation",v["generation"])
+        run("bundle","retire",bundle,"--generation",v["generation"],"--dry-run",reject=True)
+        run("bundle","retire",bundle,"--generation",v["generation"],reject=True)
         run("bundle","verify",bundle,"--checksum-data")
         run("bundle","create",local,"obs:"+root+"/removed","--remove-source","--shard-mib","1")
         assert not (src/"x").exists()

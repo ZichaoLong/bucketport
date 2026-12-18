@@ -13,7 +13,7 @@ cp -r obs:project local:./restored
 </code></pre>
 <p>先写来源，再写目标。上传下载目录需加 <code>-r</code> 参数。目标目录已存在时会保留源目录名。只复制里面的内容，可用 <code>cp -r local:./project/. obs:project/</code>。</p>
 <p>用 <code>cd</code> 切换目录，<code>cat</code> 阅读文本，<code>mv</code> 移动文件。反复备份同一个目录时先用 <code>sync local:./project/ obs:project/ --dry-run</code> 预览差异。删除前用 <code>help rm</code> 确认范围。</p>
-</article><article id="client"><h2>在个人电脑上使用</h2><p>从 <a href="https://github.com/ZichaoLong/bucketport">GitHub 官方仓库</a> 查看安装说明，或<a href="https://github.com/ZichaoLong/bucketport/releases/tag/v4.3.1">下载与本手册配套的客户端</a>。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。</p>
+</article><article id="client"><h2>在个人电脑上使用</h2><p>从 <a href="https://github.com/ZichaoLong/bucketport">GitHub 官方仓库</a> 查看安装说明，或<a href="https://github.com/ZichaoLong/bucketport/releases/tag/v5.0.0">下载与本手册配套的客户端</a>。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。</p>
 <p>安装后，在电脑终端把 <code>my-server</code> 换成平时登录服务器的 SSH 别名。</p>
 <pre><code>bucketport --host my-server
 </code></pre>
@@ -34,4 +34,4 @@ cp -r obs:project local:./restored
 ls obs:images
 </code></pre>
 <p>先通过挂载路径直接读，再按需要选择预取、调整布局或按分片采样。用 <code>bucketport help bundle</code> 查看存储方式，<code>bucketport help training</code> 了解训练读取优化。</p>
-</article><small>Bucketport v4.3.1</small></div></div>
+</article><small>Bucketport v5.0.0</small></div></div>

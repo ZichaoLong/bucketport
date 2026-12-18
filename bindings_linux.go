@@ -48,13 +48,33 @@ func registry(a []string) (any, error) {
 		return nil, rootRequired()
 	}
 	if len(a) != 2 {
-		return nil, fail("usage: members export|import FILE")
+		return nil, fail("usage: members export|recover|import FILE")
 	}
 	var site Site
 	if e := readJSON(siteConfig, &site); e != nil {
 		return nil, e
 	}
 	realm := digestID(site.Store.Region, site.Store.Bucket, site.Store.Prefix)
+	if a[0] == "recover" {
+		c, err := openCloud(site.Store, site.Identity, true)
+		if err != nil {
+			return nil, err
+		}
+		state, err := loadSnapshot(siteClient(c), realm)
+		if err != nil {
+			return nil, err
+		}
+		if state.Epoch == 0 {
+			return nil, fail("找不到站点恢复记录")
+		}
+		if present(a[1]) {
+			return nil, fail("恢复清单路径已存在")
+		}
+		if err := writeJSON(a[1], registryBackup{1, realm, state.Homes}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"bindings": len(state.Homes), "managed_roots": len(state.Roots), "shares": state.Shares, "epoch": state.Epoch, "pending_move": state.Pending != nil}, nil
+	}
 	dir := filepath.Join(siteState, "members", realm)
 	// The daemon creates the directory with its own UID. Do not leave a root-owned registry.
 	u, e := user.Lookup("bucketport")

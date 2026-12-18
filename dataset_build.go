@@ -265,7 +265,7 @@ func (b *dsBuild) scanDir(src string) error {
 			return e
 		}
 		mode := uint32(st.Mode().Perm())
-		return b.insert(dsInput{File: dsFile{Path: name, Bytes: st.Size(), Mode: &mode, SourceID: digestID(fmt.Sprint(mark))}, Mark: &mark}, false)
+		return b.insert(dsInput{File: dsFile{Path: name, Mtime: stamp(st.ModTime()), Bytes: st.Size(), Mode: &mode, SourceID: digestID(fmt.Sprint(mark))}, Mark: &mark}, false)
 	})
 }
 func (b *dsBuild) scanTar(input io.Reader, compressed, dry bool) error {
@@ -291,7 +291,7 @@ func (b *dsBuild) scanTar(input io.Reader, compressed, dry bool) error {
 			continue
 		}
 		mode := uint32(h.Mode) & 0777
-		f := dsInput{File: dsFile{Path: name, Bytes: h.Size, Mode: &mode}}
+		f := dsInput{File: dsFile{Path: name, Mtime: stamp(h.ModTime), Bytes: h.Size, Mode: &mode}}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			f.File.Dir = true
@@ -450,7 +450,8 @@ func (b *dsBuild) makeData() error {
 		v, e := json.Marshal(struct {
 			Spans []buildSpan
 			Hash  string
-		}{spans, h})
+			Mtime string
+		}{spans, h, in.File.Mtime})
 		if e != nil {
 			return e
 		}
@@ -484,59 +485,6 @@ func (r *dsMemberReader) Read(p []byte) (int, error) {
 	return n, e
 }
 
-func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
-	m := dsManifest{Format: datasetFormat, Files: b.files, Dirs: b.dirs, Bytes: b.bytes, Shards: len(b.packed.objects), ShardMiB: shardMiB}
-	h := sha256.New()
-	signature := json.NewEncoder(h)
-	stats := folderTotals{}
-	var num uint64
-	tree := pageBuilder{client: b.c, root: b.root}
-	if b.base != nil {
-		old := b.base.m
-		m.Format = appendFormat
-		m.Parents = append(append([]string{}, old.Parents...), old.Generation)
-		m.Files += old.Files
-		m.Bytes += old.Bytes
-		m.Dirs += old.Dirs
-		m.Shards += old.Shards
-	}
-	b.progress.phase("构建索引", "项", m.Files+m.Dirs)
-	e := b.merged(func(f dsFile) error {
-		b.progress.advance(1)
-		if e := f.validate(); e != nil {
-			return e
-		}
-		if e := signature.Encode([]any{f.Path, f.Dir, f.Bytes, f.Hash}); e != nil {
-			return e
-		}
-		if !f.Dir {
-			num++
-			f.Number = num
-			f.Sample = ""
-		}
-		if e := stats.addFile(f); e != nil {
-			return e
-		}
-		return tree.add(f)
-	})
-	if e != nil {
-		return m, e
-	}
-	m.Root, e = tree.finish()
-	if e != nil {
-		return m, e
-	}
-	b.progress.phase("保存目录统计", "", 0)
-	m.Statistics, e = stats.store(b.c, b.root)
-	if e != nil {
-		return m, e
-	}
-	m.Version = hex.EncodeToString(h.Sum(nil))
-	if b.samples {
-		e = b.makeSamples(&m)
-	}
-	return m, e
-}
 func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, error) {
 	if o.v["preview-index"] != "" && !o.b["dry-run"] {
 		return nil, fail("--preview-index requires --dry-run")
@@ -602,7 +550,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		if e != nil {
 			return nil, e
 		}
-		if base.m.Generation == "" || base.m.Samples != 0 || len(base.m.SamplePages) > 0 {
+		if base.m.Format != portableFormat || base.m.Samples != 0 || len(base.m.SamplePages) > 0 {
 			return nil, fail("旧格式或带采样清单的 bundle 请先用 bundle repack 制作独立的无采样版本")
 		}
 	}
@@ -629,8 +577,20 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 				}
 				return nil, fail("该版本已经发布，保留其数据")
 			}
-			if _, err = c.removePrivateTree((dsManifest{Generation: j.ID}).storage(root)); err != nil {
-				return nil, err
+			// A replacement or append shares its store with live readers.
+			if j.Instance == "" {
+				if _, err = c.removePrivateTree((dsManifest{Generation: j.ID}).storage(root)); err != nil {
+					return nil, err
+				}
+			} else if j.Revision == 0 && j.ID == j.Instance && published.Instance != j.Instance {
+				if _, err = c.removePrivateTree((dsManifest{Format: portableFormat, Instance: j.Instance}).storage(root)); err != nil {
+					return nil, err
+				}
+				if c.h.Registry && published.Instance == "" {
+					if _, err = c.s.Call(Request{Op: "bundle-release", Path: root}); err != nil {
+						return nil, err
+					}
+				}
 			}
 			space, done, err := c.dsWork(src, root, o)
 			if err == nil {
@@ -673,7 +633,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if base != nil && !o.b["dry-run"] && base.m.Revision+1 != j.Revision {
 		return nil, fault("conflict", "待追加的版本发生变化，请检查 pending")
 	}
-	storage := (dsManifest{Generation: j.ID}).storage(root)
+	storage := (dsManifest{Format: portableFormat, Instance: j.Instance}).storage(root)
 	layout, e := readLayout(o.v["layout"])
 	if e != nil {
 		return nil, e
@@ -866,11 +826,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			if current.id() != base.m.id() {
 				return nil, fault("conflict", "追加期间版本已变化")
 			}
-			if !j.fresh {
-				if _, e = c.removePrivateTree(storage); e != nil {
-					return nil, e
-				}
-			}
+
 			v, err := c.completeBuild(root, src, base.m, o, finish)
 			if err == nil {
 				r := v.(map[string]any)
@@ -955,6 +911,16 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e = b.checkRemote(); e != nil {
 		return nil, e
 	}
+	if j.Revision > 0 {
+		current, e := latestPublication(c, root)
+		if e != nil {
+			return nil, e
+		}
+		if current.Instance != j.Instance || current.Revision+1 != j.Revision {
+			return nil, fault("conflict", "发布前目标已变化")
+		}
+	}
+	m.Instance = j.Instance
 	m.Generation = j.ID
 	m.Revision = j.Revision
 	body, e := json.Marshal(m)

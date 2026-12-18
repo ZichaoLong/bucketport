@@ -28,6 +28,7 @@ const downloadSync = 4 * block
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
 type Client struct {
+	virtual          *dsRead
 	grantsUpdated    time.Time
 	shellScanner     *bufio.Scanner
 	shellEditor      *term.Terminal
@@ -37,6 +38,7 @@ type Client struct {
 	localDir         string
 	bundleRoot       string
 	shardView        bool
+	tarBundles       map[string]*dsRead
 	tarSource        *dsRead
 	tarRelative      string
 	delegate         *owner
@@ -433,6 +435,12 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 }
 func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrite bool, original *fileMark, spans []uploadSpan, verifiedTarget **Info) error {
 	mtime := ""
+	switch x := f.(type) {
+	case relayReader:
+		mtime = x.i.fileTime()
+	case *dsMemberReader:
+		mtime = x.f.Mtime
+	}
 	if original != nil {
 		mtime = stamp(time.Unix(0, original.ModTime))
 	}
@@ -629,6 +637,16 @@ func (c *Client) readBlockInto(p string, i Info, from int64, dst []byte, actual 
 }
 
 func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writer, actual *checksumReceipt) error {
+	if c.virtual != nil {
+		return c.memberRange(p, i, from, to, w)
+	}
+	if i.ETag == "" && validDigest(i.SHA, 32) {
+		identity, err := c.blobIdentity(p, i)
+		if err != nil {
+			return err
+		}
+		i = identity
+	}
 	ctx, release, e := c.permit()
 	if e != nil {
 		return e
@@ -664,6 +682,7 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 		if !actual.listed && objectVersion(version) != objectVersion(i.Version) {
 			return fault("conflict", "GET returned a different object version")
 		}
+		actual.mtime = canonicalTime(res.Header.Get("x-obs-meta-bucketport-mtime"))
 		actual.ETag, actual.Version = etag, version
 	}
 	if i.Size == 0 {

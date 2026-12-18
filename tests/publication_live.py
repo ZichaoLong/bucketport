@@ -61,7 +61,7 @@ def main():
             first = race(key, "first", False)
             second = race(key, "replace", True)
             assert first != second
-            run("bundle", "retire", key, "--generation", first)
+            run("bundle", "retire", key, "--generation", first, expect=1)
             rows = run("ls", key,"--shards")[1]["entries"]
             assert len(rows) == 1 and run("bundle","info",key)[1]["generation"] == second
             src = work / "retry"
@@ -110,7 +110,7 @@ def main():
             assert run("bundle","append","local:"+str(loser),"obs:"+key)[1]["generation"] == gen
             assert run("bundle","verify",key,"--checksum-data")[1]["verified_files"] == 3
             print(json.dumps({"append_race": True, "first_race": True, "overwrite_race": True, "loser_retained": True,
-                              "retry_after_lost_ack": True, "abort_before_commit": True, "retired": True}))
+                              "retry_after_lost_ack": True, "abort_before_commit": True, "shared_objects_protected": True}))
         finally:
             for leaf in ("bundle", "cancel"):
                 run("rm", "-r", root + "/" + leaf)

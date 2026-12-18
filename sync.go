@@ -173,6 +173,7 @@ func (s syncEnd) item(rel string) (Info, bool, error) {
 }
 
 type syncResult struct {
+	Route        string   `json:"route,omitempty"`
 	Operation    string   `json:"operation"`
 	Destination  string   `json:"destination"`
 	Dry          bool     `json:"dry_run"`
@@ -199,6 +200,9 @@ type syncResult struct {
 
 func (r syncResult) print() {
 	title := r.Operation
+	if r.Route == "client-relay" {
+		title += " 经本设备中转"
+	}
 	if r.Dry {
 		title += " 预演"
 	}
@@ -219,6 +223,9 @@ func (r syncResult) print() {
 }
 
 type syncPlan struct {
+	relay, checksum                          bool
+	opts                                     options
+	embedded                                 map[string]string
 	from, to                                 syncEnd
 	owner                                    *Client
 	op                                       string
@@ -231,6 +238,7 @@ type syncPlan struct {
 	journal                                  *transferJournal
 	record                                   *batchLog
 	bundleID                                 string
+	excludeBase                              string
 	inventory                                treeFingerprint
 	roots                                    [2]os.FileInfo
 }
@@ -328,7 +336,16 @@ func (p *syncPlan) validate(directory bool) error {
 		return fail("至少需要一个 OBS 路径")
 	}
 	if b.c != nil {
-		if err := b.c.writable(b.root); err != nil {
+		if hiddenDatasetPath(b.root) {
+			return fail("目标是内部保留路径")
+		}
+		if p.op == "sync" && p.bundleID != "" && !p.opts.b["expand"] {
+			if d, rel, e := b.c.findDataset(b.root); e != nil {
+				return e
+			} else if d != nil && rel != "" {
+				return bundleReadOnly(d.root)
+			}
+		} else if err := b.c.writable(b.root); err != nil {
 			return err
 		}
 		for k := path.Dir(b.root); !b.c.h.space(k); k = path.Dir(k) {
@@ -348,8 +365,8 @@ func (p *syncPlan) validate(directory bool) error {
 		if e != nil {
 			return e
 		}
-		if u.Region != v.Region {
-			return fail("跨区域复制需先下载再上传，或使用云迁移工具")
+		if err := p.checkRoute(u, v); err != nil {
+			return err
 		}
 		if u.Bucket == v.Bucket && (strings.HasPrefix(u.Key, v.Key) || strings.HasPrefix(v.Key, u.Key)) {
 			return fail("源与目标重叠")
@@ -395,7 +412,7 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 	}
 	lk, _ := location(args[1])
 	rk, _ := location(args[2])
-	if (lk == "local" || rk == "local") && (lk == "" || rk == "" || lk == rk) {
+	if (lk == "local" || rk == "local") && (lk == "" && !strings.Contains(args[1], ":/") || rk == "" && !strings.Contains(args[2], ":/") || lk == rk) {
 		return nil, fail("跨空间写明两端，例如 cp local:./a obs:a")
 	}
 	if op == "sync" && (lk == "" && !strings.Contains(args[1], ":/") || rk == "" && !strings.Contains(args[2], ":/")) {
@@ -411,9 +428,7 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		return nil, e
 	}
 	defer closeD()
-	if src.c == nil && dst.c != c || dst.c == nil && src.c != c {
-		return nil, fail("跨本地空间请在启动时选择入口")
-	}
+
 	if src.c == nil && dst.c == nil {
 		return nil, fail("请用系统命令操作本地文件")
 	}
@@ -425,7 +440,15 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 			defer clear(remote.pages)
 		}
 	}
-	p := &syncPlan{owner: c, from: src, to: dst, op: op, dry: o.b["dry-run"], overwrite: o.b["overwrite"], sizeOnly: o.b["size-only"], ignore: o.b["ignore-existing"], mirror: o.b["delete"], interactive: interactive(o)}
+	if o.b["checksum"] && (o.b["size-only"] || o.b["ignore-existing"]) {
+		return nil, fail("--checksum 不能与快速跳过选项组合")
+	}
+	for _, pattern := range o.excludes {
+		if _, e := path.Match(pattern, ""); e != nil || pattern == "" {
+			return nil, fail("无效排除模式")
+		}
+	}
+	p := &syncPlan{opts: o, checksum: o.b["checksum"], embedded: map[string]string{}, owner: c, from: src, to: dst, op: op, dry: o.b["dry-run"], overwrite: o.b["overwrite"], sizeOnly: o.b["size-only"], ignore: o.b["ignore-existing"], mirror: o.b["delete"], interactive: interactive(o)}
 	p.result = syncResult{Operation: op, Dry: p.dry}
 	start := time.Now()
 	raw := slashName(args[1])
@@ -469,9 +492,7 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 			return nil, e
 		}
 		if d != nil {
-			if op == "sync" {
-				return nil, fail("sync 只处理普通目录。复制 bundle 请用 cp -r")
-			}
+
 			f, e = d.lookup(rel)
 			if e != nil {
 				return nil, e
@@ -538,7 +559,7 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		}
 		p.to.root = dst.name(leaf)
 	}
-	if d != nil {
+	if d != nil && rel == "" {
 		p.bundleID = d.m.id()
 	}
 	if p.op != "sync" && !p.dry {
@@ -552,6 +573,9 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 	p.result.Destination = p.to.label()
 	if err = p.validate(si.Dir); err != nil {
 		return nil, err
+	}
+	if src.c != nil && dst.c != nil {
+		p.result.Route = p.routeName()
 	}
 	dest, exists, e := p.to.item("")
 	if e != nil {
@@ -570,8 +594,12 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		}
 	}
 	if d != nil {
-		return p.bundleTransfer(d, rel, f, o, exists)
+		if op != "sync" || dst.c != nil && rel == "" && !o.b["expand"] {
+			return p.bundleTransfer(d, rel, f, o, exists)
+		}
+		p.from.c = memberClient(d)
 	}
+
 	if op == "sync" {
 		if p.mirror {
 			if err = p.checkRoots(true); err != nil {

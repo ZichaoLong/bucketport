@@ -470,6 +470,24 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			role = targetPath
 		}
 		items, local = pathMatches(c, role, word, onlyDirs)
+		if word != "" && !strings.ContainsAny(word, "/:") && role != localPath && (cmd == "cp" || cmd == "mv" || cmd == "sync" || cmd == "ls" || cmd == "du" || cmd == "stat" || cmd == "bundle" && (sub == "info" || sub == "import" || sub == "export" || sub == "verify")) {
+			hosts := sshAliases()
+			cfg, _ := loadConfig()
+			for name := range cfg.Profiles {
+				if !hosts[name] {
+					items = append(items, name+":/")
+				}
+			}
+			for name := range hosts {
+				if _, present := cfg.Profiles[name]; !present {
+					items = append(items, name+":/")
+				}
+			}
+		}
+		if (sub == "export" || sub == "import") && cmd == "bundle" && role == localPath && word == "" {
+			items = []string{"local:"}
+			local = false
+		}
 	case cmd == "bundle" || cmd == "object" || cmd == "config" || cmd == "profile" || cmd == "credential" || cmd == "site":
 		parent := strings.Join(pos, " ") + " "
 		for key := range commands {
@@ -486,8 +504,8 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	case len(pos) == 1 && cmd == "service":
 		choices = "enable disable start stop restart status"
 	case len(pos) == 1 && cmd == "members":
-		choices = "export import"
-	case cmd == "members" && len(pos) == 2 && (sub == "export" || sub == "import"):
+		choices = "export import recover"
+	case cmd == "members" && len(pos) == 2 && (sub == "export" || sub == "import" || sub == "recover"):
 		local = true
 		items = localEntries(word, false)
 	}

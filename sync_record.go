@@ -146,7 +146,7 @@ func (p *syncPlan) checkRecord(name string) (any, error) {
 			case "ignored":
 				p.result.Skipped++
 				p.result.Ignored++
-			case "size", "time":
+			case "size", "time", "checksum":
 				p.result.Skipped++
 				p.result.Unchanged++
 			case "新增", "更新":
@@ -196,6 +196,7 @@ func (p *syncPlan) prune() error {
 	enc := json.NewEncoder(f)
 	var count int64
 	p.owner.progress.phase("检查目标目录", "项", 0)
+	var protected int64
 	var visit func(string, bool) error
 	visit = func(rel string, orphan bool) error {
 		before := count
@@ -205,6 +206,10 @@ func (p *syncPlan) prune() error {
 				key := v.Key
 				if rel != "" {
 					key = rel + "/" + key
+				}
+				if p.embedded[key] != "" || p.excluded(key) {
+					protected++
+					continue
 				}
 				var source Info
 				var keep bool
@@ -219,8 +224,12 @@ func (p *syncPlan) prune() error {
 					}
 				}
 				if v.Dir {
+					prev := protected
 					if er = visit(key, !keep); er != nil {
 						return er
+					}
+					if prev != protected {
+						continue
 					}
 				}
 				if keep {

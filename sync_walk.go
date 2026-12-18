@@ -80,6 +80,18 @@ func (s syncEnd) batches(rel string, visit func([]Info) error) error {
 }
 
 func (p *syncPlan) directory(rel string, missing bool) error {
+	if rel != "" {
+		if ok, e := p.nested(rel, missing); ok || e != nil {
+			return e
+		}
+		if !missing && p.to.c != nil {
+			if _, e := readPublication(p.to.c, p.to.name(rel), 0); e == nil {
+				return fault("conflict", "目标是 bundle，保留原内容 "+rel)
+			} else if !isCode(e, "not_found") {
+				return e
+			}
+		}
+	}
 	empty := true
 	// A marker can also be present on a nonempty directory. Keep it until
 	// the move has passed its full verification barrier.
@@ -152,6 +164,9 @@ func (p *syncPlan) directory(rel string, missing bool) error {
 						return e
 					}
 				}
+			}
+			if p.excluded(path.Join(rel, v.Key)) {
+				continue
 			}
 			if v.Dir {
 				dirs = append(dirs, v)
@@ -438,7 +453,7 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists, recoverWrite
 		}
 	}
 	a := f.listed
-	small := s.c != nil && d.c == nil && !exists && f.size > 0 && f.size <= 1<<20 && etagRE.MatchString(a.ETag) && path.Base(s.name(rel)) != "manifest.json"
+	small := s.c != nil && s.c.virtual == nil && d.c == nil && !exists && f.size > 0 && f.size <= 1<<20 && etagRE.MatchString(a.ETag) && path.Base(s.name(rel)) != "manifest.json"
 	var e error
 	if !small && (exists && old.Size == a.Size && p.op == "sync" || !p.dry) {
 		a, e = s.current(rel, a)
@@ -451,7 +466,22 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists, recoverWrite
 		if e != nil {
 			return "", e
 		}
-		if p.op == "sync" && a.Size == b.Size && a.fileTime() != "" && a.fileTime() == b.fileTime() {
+		if p.op == "sync" && a.Size == b.Size && p.checksum {
+			x, err := s.readProof(rel, fileProof{Info: a})
+			if err != nil {
+				return "", err
+			}
+			y, err := d.readProof(rel, fileProof{Info: b})
+			if err != nil {
+				return "", err
+			}
+			p.mu.Lock()
+			p.result.Readback += 2 * a.Size
+			p.mu.Unlock()
+			if x == y {
+				return "unchanged", p.record.skip(rel, "checksum")
+			}
+		} else if p.op == "sync" && a.Size == b.Size && a.fileTime() != "" && a.fileTime() == b.fileTime() {
 			return "unchanged", p.record.skip(rel, "time")
 		}
 	}
@@ -508,7 +538,16 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists, recoverWrite
 		}
 	default:
 		s.c.activity.stage("云内复制")
-		if e = nativeCopy(s.c, sp, d.c, dp, a, exists); e != nil {
+		if s.c.virtual != nil {
+			f, err := s.c.virtual.lookup(datasetRelative(s.c.virtual.root, sp))
+			if err != nil {
+				return "", err
+			}
+			e = copyMember(s.c.virtual, f, d.c, dp, exists)
+		} else {
+			e = p.transferObject(s.c, sp, d.c, dp, a, exists)
+		}
+		if e != nil {
 			return "", e
 		}
 		t, e := d.c.stat(dp)

@@ -243,6 +243,13 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 	}
 	if op == "pack" {
 		c.tarSource, c.tarRelative = d, rel
+		if d == nil && !o.b["abort"] {
+			c.tarBundles, e = c.nestedBundles(p)
+			if e != nil {
+				return nil, true, e
+			}
+			defer func() { c.tarBundles = nil }()
+		}
 		defer func() { c.tarSource = nil; c.tarRelative = "" }()
 		v, e := c.execute(a, o)
 		return v, true, e
@@ -276,6 +283,21 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 	if op == "rm" {
 		if c.h.space(p) {
 			return nil, true, fail("不能删除空间根目录")
+		}
+		if o.b["recursive"] && d == nil {
+			all, err := c.nestedBundles(p)
+			if err != nil {
+				return nil, true, err
+			}
+			if len(all) > 0 {
+				if !o.b["dry-run"] {
+					if err = c.confirmRemoval("obs:"+p, o); err != nil {
+						return nil, true, err
+					}
+				}
+				v, err := c.mixedRemoval(p, all, o.b["dry-run"])
+				return v, true, err
+			}
 		}
 		if o.b["dry-run"] {
 			var files, dirs, n int64
@@ -367,14 +389,14 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 			return d.listShards(o.v["cursor"], limit)
 		}
 		if !f.Dir {
-			return Page{Entries: []Info{{Key: path.Base(rel), Size: f.Bytes, SHA: f.Hash}}}, nil
+			return Page{Entries: []Info{{Key: path.Base(rel), Size: f.Bytes, Mtime: f.Mtime, SHA: f.Hash}}}, nil
 		}
 		return d.ls(rel, o.v["cursor"], limit)
 	case "stat":
 		if rel == "" {
 			return datasetSummary(datasetReport(d.root, d.m)), nil
 		}
-		return Info{Key: p, Dir: f.Dir, Size: f.Bytes, SHA: f.Hash, Bundle: d.root}, nil
+		return Info{Key: p, Dir: f.Dir, Size: f.Bytes, Mtime: f.Mtime, SHA: f.Hash, Bundle: d.root}, nil
 	case "checksum":
 		if f.Dir || o.v["etag"] != "" || o.v["version-id"] != "" {
 			return nil, fail("bundle 内文件使用逻辑 SHA-256。对象版本请用 object checksum")

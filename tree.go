@@ -212,6 +212,11 @@ func (c *Client) removePublication(d *dsRead) (any, error) {
 	}
 	marker := publicationKey(root, 0)
 	files, e := c.walk(root)
+	if e == nil && c.h.Registry && d.m.Format == portableFormat {
+		var rest []string
+		rest, e = c.walk(path.Join(root, datasetObjects))
+		files = append(files, rest...)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -242,6 +247,11 @@ func (c *Client) removePublication(d *dsRead) (any, error) {
 	ret, e := c.deleteKeys(keys)
 	if e != nil {
 		return nil, fail("已撤下 bundle，仍有内部对象待清理。%w", e)
+	}
+	if c.h.Registry && d.m.Format == portableFormat {
+		if _, e = c.s.Call(Request{Op: "bundle-release", Path: root}); e != nil {
+			return nil, e
+		}
 	}
 	return removalResult{ret.Removed + 1}, nil
 }
@@ -419,19 +429,26 @@ type moveRecord struct {
 }
 
 func (c *Client) endpoint(input string) (*Client, string, func(), error) {
-	alias, p, ok := strings.Cut(input, ":")
-	if !ok || !validAlias(alias) && alias != "system" && alias != "user-service" || !strings.HasPrefix(p, "/") {
+	alias, p, ok := qualified(input)
+	if !ok {
+		if strings.Contains(input, ":/") && !strings.HasPrefix(input, "/") {
+			return nil, "", nil, fail("无效入口路径")
+		}
 		p, e := c.path(input)
 		return c, p, func() {}, e
 	}
-	p, e := c.path(p)
+	target, e := namedEntry(alias)
 	if e != nil {
 		return nil, "", nil, e
 	}
-	if alias == c.target.Profile || alias == "system" && c.target.Host != "" {
+	p, e = c.path(p)
+	if e != nil {
+		return nil, "", nil, e
+	}
+	if target == c.target || alias == "system" && c.target.Host != "" {
 		return c, p, func() {}, nil
 	}
-	other, e := openClient(entry{Profile: alias})
+	other, e := openClient(target)
 	if e != nil {
 		return nil, "", nil, e
 	}
@@ -462,8 +479,12 @@ func physicalDir(c *Client, p string) (placement, error) {
 	}
 	return *a.Location, nil
 }
+func sameControl(a, b *Client) bool {
+	return a.s == b.s || a.h.Registry && b.h.Registry && a.h.Station != "" && a.h.Station == b.h.Station && a.h.Realm == b.h.Realm
+}
+
 func nativeCopy(src *Client, sp string, dst *Client, dp string, origin Info, ow bool) error {
-	if src.s == dst.s {
+	if sameControl(src, dst) {
 		_, e := src.s.Call(Request{Op: "copy", Path: sp, To: dp, Expected: &origin, Overwrite: ow})
 		return e
 	}

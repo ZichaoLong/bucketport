@@ -216,6 +216,12 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 		}
 		reader := *c
 		reader.tarSource, reader.tarRelative = d, rel
+		if d == nil {
+			reader.tarBundles, e = c.nestedBundles(src.root)
+			if e != nil {
+				return nil, e
+			}
+		}
 		x := tarExport{job: packJob{Client: &reader, packRun: packRun{Source: src.root}}}
 		c.progress.transfer("扫描目录", true)
 		s, e := x.localInventory(true, nil)

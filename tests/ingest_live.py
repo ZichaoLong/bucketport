@@ -59,7 +59,6 @@ with tempfile.TemporaryDirectory() as work:
         clone = prefix + "/clone"
         assert run("cp", "-r", target, clone)["data_version"] == updated["data_version"]
         assert run("bundle", "verify", clone, "--checksum-data")["verified_files"] == 3
-        run("mv", target, prefix+"/unsafe-move", reject=True)
         run("bundle", "reindex", target)
         assert run("bundle", "repack", target, sibling)["data_version"] == updated["data_version"]
         (second/"子目录"/"x").write_bytes(b"wrong")
@@ -75,6 +74,8 @@ with tempfile.TemporaryDirectory() as work:
         run("tar", target, "local:"+str(out), reject=True)
         assert out.read_bytes() == raw
         assert view(sp.check_output([*cmd, "tar", target+"/子目录", "--stdout"])) == {"x":b"hello","y":b"later"}
+        assert run("mv", clone, prefix+"/moved")["data_version"] == updated["data_version"]
+        run("rm","-r",prefix+"/moved")
         run("tar", plain, "--stdout", reject=True)
         run("bundle", "create", plain, plain+"/inside", reject=True)
         print("OBS directory, append, conflict, dependency, shard list, reindex, repack and tar passed")

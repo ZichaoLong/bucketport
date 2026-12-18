@@ -10,9 +10,12 @@ import (
 type commandDoc struct{ usage, description, flags, example string }
 
 var commands = map[string]commandDoc{
+	"bundle export": {"bundle export obs:ROOT local:DIR", "导出可迁移的编号卷，每卷不超过 8 GiB。先用 --dry-run 看卷数、空间和建议范围。重复导出核验后跳过。", "volumes dry-run", "bundle export obs:images local:./disk --dry-run"},
+	"bundle import": {"bundle import local:DIR obs:ROOT", "将盘上的卷导入新目标，支持乱序、多盘和重复导入。收齐并校验后自动发布。缺卷见 pending show obs:目标。", "volumes dry-run", "bundle import local:./disk obs:images"},
+
 	"fetch":           {"fetch URL obs:FILE", "在运行命令的设备上边下载边上传，不落地完整文件。仅支持 HTTPS 文件直链。\n  签名链接请用 fetch --url-stdin obs:FILE，避免写入命令历史和进程参数。\n  中断后用同一目标和选项重跑，可更换过期链接。缺少可靠标识时会重读已传部分。\n  建议传入发布方提供的 --sha256。默认不覆盖。--verify 会多读一遍 OBS 文件。\n  fetch --abort obs:FILE 放弃未完成的分段，保留已发布对象。", "url-stdin sha256 verify overwrite dry-run abort", "fetch --url-stdin obs:downloads/data.bin"},
 	"bundle abort":    {"bundle abort local:SOURCE|obs:SOURCE obs:DEST", "放弃当前客户端的未发布构建，保留已经发布的版本。", "shard-mib", "bundle abort local:./images obs:images"},
-	"bundle retire":   {"bundle retire obs:ROOT --generation ID", "确认旧版本没有读者后，回收指定非当前版本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
+	"bundle retire":   {"bundle retire obs:ROOT --generation ID", "仅限旧格式。v5 共享不可变分片，请用 repack 制作紧凑副本。", "generation dry-run", "bundle retire obs:images --generation ID --dry-run"},
 	"cat":             {"cat PATH", "输出文件原始内容。向管道或文件输出时，普通大对象按顺序交付并行读取的区间。", "jobs", "cat README.md"},
 	"less":            {"less PATH", "分页阅读文本，非交互终端直接输出。", "", "less README.md"},
 	"head":            {"head PATH", "显示开头若干行，默认 10 行。", "lines", "head -n 20 README.md"},
@@ -46,18 +49,18 @@ var commands = map[string]commandDoc{
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
 	"stat":              {"stat PATH", "查看文件或目录的属性。", "", "stat runs/log.txt"},
 
-	"sync": {"sync SOURCE DESTINATION", "单向维护普通目录副本，适合重复同步和分批导入。\n  默认按大小和修改时间判断是否更新，保留目标独有文件。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。分批导入不要加 --delete。", "size-only ignore-existing delete dry-run jobs record check-record", "sync local:./project/ obs:project/ --dry-run"},
+	"sync": {"sync SOURCE DESTINATION", "单向维护目录副本。OBS 之间整包同步保留 bundle，--expand 可展开。\n  默认按大小和修改时间判断是否更新，保留目标独有文件。目标 bundle 有独有项时会停止。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。分批导入不要加 --delete。", "size-only ignore-existing delete dry-run jobs record check-record checksum expand allow-relay exclude", "sync local:./project/ obs:project/ --dry-run"},
 
 	"link": {"link OBS", "生成单个文件的 HTTPS 下载链接。请在 30 分钟内用浏览器开始下载，IAM 限时较短时以显示的到期时间为准。", "", "link /public/datasets/sample.tar"},
 
-	"cp": {"cp SOURCE TARGET", "上传、下载或在 OBS 内复制。跨空间写明两端，已有目录下保留源名。\n  cp -r local:./images/. obs:data/ 仅复制目录内容。冲突时询问，非交互默认拒绝覆盖。\n  在系统终端可直接上传程序输出，见 help stream。\n    bucketport cp --exec obs:images/env.tar -- docker save env:dev", "recursive overwrite dry-run jobs exec stdin sha256 verify trust-eof", "cp local:./notes.txt obs:notes.txt"},
+	"cp": {"cp SOURCE TARGET", "上传、下载或在 OBS 内复制。跨空间写明两端，已有目录下保留源名。\n  cp -r local:./images/. obs:data/ 仅复制目录内容。冲突时询问，非交互默认拒绝覆盖。\n  OBS 之间保留完整 bundle，展开加 --expand。跨入口见 help transfer。\n  在系统终端可直接上传程序输出，见 help stream。\n    bucketport cp --exec obs:images/env.tar -- docker save env:dev", "recursive overwrite dry-run jobs exec stdin sha256 verify trust-eof expand allow-relay", "cp local:./notes.txt obs:notes.txt"},
 
-	"mv":              {"mv SOURCE TARGET", "移动文件或目录。先复制，核验后再清理源。同名非空目录不合并。\n  请保持两端稳定，中断后重跑原命令。重复同步或分批导入请用 sync。", "overwrite dry-run jobs", "mv obs:old obs:new"},
+	"mv":              {"mv SOURCE TARGET", "同一受管站点移动整个 bundle 只改元数据。其他移动先复制、核验再清理源。同名非空目录不合并。\n  请保持两端稳定，中断后重跑原命令。重复同步或分批导入请用 sync。", "overwrite dry-run jobs allow-relay", "mv obs:old obs:new"},
 	"rm":              {"rm [-r] [local:|obs:]路径", "删除文件，目录加 -r。省略前缀时操作 OBS。删除本地文件必须写 local:。\n本地路径在运行命令的机器上解析。符号链接只删除链接本身。bundle 仅可整份删除。\n递归删除会在交互终端确认。脚本和 --json 不询问。中断后已删除的内容无法自动恢复。\n先用 --dry-run 核对路径、数量和大小。", "recursive dry-run", "rm -r local:./old --dry-run"},
 	"view":            {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
 	"pending":         {"pending [show ID | discard ID]", "查看当前电脑和入口有断点的任务及运行进度。可续传的任务用原命令恢复。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
-	"pending show":    {"pending show ID", "查看任务进度和恢复方式。", "", "pending show ID"},
-	"pending discard": {"pending discard ID", "取消未完成传输，清理对应临时数据。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
+	"pending show":    {"pending show ID", "查看任务进度和恢复方式。跨设备查看缺卷用 pending show obs:目标。", "", "pending show ID"},
+	"pending discard": {"pending discard ID", "取消未完成传输，清理对应临时数据。放弃未发布的分卷导入用 pending discard obs:目标。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
 
 	"config":          {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
 	"config default":  {"config default [--profile NAME | --host SSH_ALIAS]", "查看或保存当前客户机的默认连接。", "", "config default --host obs-site"},
@@ -82,7 +85,7 @@ var commands = map[string]commandDoc{
 	"install":         {"install --user|--system", "安装程序、补全和相应服务文件。", "user system", "install --user"},
 	"uninstall":       {"uninstall --user|--system", "卸载程序，保留配置。", "user system dry-run", "uninstall --user --dry-run"},
 	"purge":           {"purge --user|--system", "清除相应范围内由安装器管理的程序、配置和本地状态。", "user system dry-run checkpoints-only", "purge --user --dry-run"},
-	"members":         {"members export|import FILE", "管理员管理站点 UID 绑定。", "", "members export bindings.json"},
+	"members":         {"members export|recover|import FILE", "管理站点 UID 绑定。recover 从 OBS 生成待核对的恢复清单。", "", "members export bindings.json"},
 	"service":         {"service ACTION --user|--system", "管理 Linux 服务。", "user system", "service status --system"},
 	"bridge":          {"bridge", "SSH 控制通道入口。", "", "bridge --help"},
 	"serve":           {"serve --user|--system", "启动服务前台进程。", "user system", "serve --system"},
@@ -115,12 +118,12 @@ func init() {
 	for _, op := range strings.Fields("enable disable start stop restart status") {
 		commands["service "+op] = commandDoc{"service " + op + " --user|--system", "对指定安装范围执行服务操作 " + op + "。", "user system", "service " + op + " --system"}
 	}
-	for _, op := range strings.Fields("export import") {
+	for _, op := range strings.Fields("export import recover") {
 		commands["members "+op] = commandDoc{"members " + op + " FILE", "按 UID 和站点校验绑定记录。", "", "members " + op + " bindings.json"}
 	}
 }
 
-const valueFlags = "record check-record range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
+const valueFlags = "volumes exclude record check-record range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -136,6 +139,7 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
+	"allow-relay": "允许跨入口经本设备下载再上传，不落完整副本", "expand": "在 OBS 目标展开为普通目录", "volumes": "从 1 起的卷号，如 1-50,60,101-", "exclude": "排除相对路径或名称模式，可重复", "checksum": "回读两端等长文件并比较 SHA-256",
 	"url-stdin": "从标准输入读一行链接，终端不回显，推荐用于签名链接", "verify": "发布后从 OBS 完整回读并比对 SHA-256", "sha256": "提供预期 SHA-256，发布前比对",
 	"preview-index": "预演时导出候选布局区间到新文件",
 	"lines":         "行数（-n）",

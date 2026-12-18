@@ -24,6 +24,14 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 		return nil, fail("use help bundle")
 	}
 	switch a[0] {
+	case "export", "import":
+		if len(a) != 3 {
+			return nil, fail("用法见 help bundle %s", a[0])
+		}
+		if a[0] == "export" {
+			return c.exportVolumes(a[1], a[2], o)
+		}
+		return c.importVolumes(a[1], a[2], o)
 	case "create", "append", "replace", "repack":
 		if e := need(a, 3, "bundle "+a[0]+" SOURCE DEST"); e != nil {
 			return nil, e
@@ -196,8 +204,21 @@ func (d *dsRead) verify(data bool) (any, error) {
 	totals := folderTotals{}
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
+	lastKey := ""
 	e := d.walk("", "", func(f dsFile) error {
 		prog.advance(1)
+		if d.m.Format == portableFormat {
+			key := dsKey(f.Path)
+			if key <= lastKey {
+				return fail("overlapping or unordered index pages")
+			}
+			lastKey = key
+			if parent := path.Dir(f.Path); parent != "." {
+				if _, ok := totals[parent]; !ok {
+					return fail("missing parent directory %q", parent)
+				}
+			}
+		}
 		if e := totals.addFile(f); e != nil {
 			return e
 		}
@@ -226,7 +247,7 @@ func (d *dsRead) verify(data bool) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != d.m.Version {
+	if d.m.Format != portableFormat && hex.EncodeToString(hash.Sum(nil)) != d.m.Version {
 		return nil, fail("logical data version differs from member index")
 	}
 	if count != d.m.Files || dirs != d.m.Dirs || size != d.m.Bytes {
@@ -302,7 +323,7 @@ func (d *dsRead) verifyShard(c *Client, o dsObject, data bool) error {
 	if err != nil {
 		return err
 	}
-	if a.Info == nil || !verified(*a.Info, o.Hash, o.Bytes) || o.ETag != a.Info.ETag || objectVersion(a.Info.Version) != objectVersion(o.Version) {
+	if a.Info == nil || !verified(*a.Info, o.Hash, o.Bytes) || o.ETag != "" && (o.ETag != a.Info.ETag || objectVersion(a.Info.Version) != objectVersion(o.Version)) {
 		return fail("shard identity differs: %s", key)
 	}
 	if data {
@@ -350,7 +371,7 @@ func (d *dsRead) ls(rel, cursor string, limit int) (Page, error) {
 			p.Next = base64.RawURLEncoding.EncodeToString([]byte(p.Entries[limit-1].Key))
 			return io.EOF
 		}
-		p.Entries = append(p.Entries, Info{Key: name, Size: f.Bytes, Dir: f.Dir, SHA: f.Hash})
+		p.Entries = append(p.Entries, Info{Key: name, Size: f.Bytes, Dir: f.Dir, SHA: f.Hash, Mtime: f.Mtime})
 		return nil
 	})
 	if errors.Is(e, io.EOF) {

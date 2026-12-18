@@ -6,7 +6,11 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 维护 `docs/QUICKSTART.md`，用 Python 3.10+ 和 markdown-it-py 运行 `python3 scripts/render-guide.py`。发行前用 `--check` 检查，并确认下载标签与程序版本匹配。安装资源中的 `guide/index.html` 为独立的 UTF-8 静态正文，可由管理员嵌入站点，系统安装路径为 `/usr/local/share/bucketport/guide/index.html`。离线阅读使用 `docs/QUICKSTART.md`。站点升级后请刷新缓存页面并核对版本。
 
-## v4 接续
+## v5 接续
+
+- `bundle_radix.go` 管理页分裂、子树摘要和目录统计，`bundle_versions.go` 处理发布。改变分裂规则会影响内容标识。测试乱序新目录、分散插入、空目录和跨页分页。
+- `bundle_transfer.go` 枚举当前可达对象。`bundle_mixed.go` 处理混合树和移动重试。`bundle_volume.go` 实现分卷、重试、导入和完整性检查。修改分卷参数要同步更新格式标识。
+- `site_catalog_linux.go` 按虚拟路径授权后解析存储。OBS 快照是恢复依据。修改时同时验证重新绑定、冲突拒绝和从移动中断位置重放。恢复步骤见[管理手册](ADMIN.md#v5-站点登记与灾难恢复)。
 
 - `sync.go` 保留原始路径的末尾斜杠，处理目的地解析、冲突和权限。`sync_walk.go` 使用有界分页，`sync_record.go` 管理可选批次记录和延后删除，`sync_guard.go` 复核目录变化，`transfer_journal.go` 将任务和已完成文件的身份绑定。清单不承担全局命名服务。
 - `session.go` 与 `cloud.go` 使用协议 v3，分别检查分页起点与原修改时间。新旧客户端、控制服务不能混用。`bundle append` 保留旧分片，`bundle replace` 用完整新输入替换。更新示例时检查 `cp` 的目标是否已存在，以及 `sync` 源末尾的 `/`。
@@ -35,7 +39,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 ## 中断与冲突
 
-安装收据记录 pending 状态，按文件身份恢复。分段下载在目标盘保留 .part.resume。重试时首先核对源与已经同步的前缀。bundle 每代有独立索引，追加代复用前代分片，回收需验证引用，描述文件使用仅创建 PUT 竞争修订。桶必须支持并实际执行禁止覆盖请求。冲突方保留本地源。发布结果未知时先用原参数重试，确认无活动发布者再清理。[生命周期](BUNDLE.md)
+安装收据记录 pending 状态，按文件身份恢复。分段下载在目标盘保留 .part.resume。重试时首先核对源与已经同步的前缀。bundle 各代可共享索引页和分片，按整包回收，描述文件使用仅创建 PUT 竞争修订。桶必须支持并实际执行禁止覆盖请求。冲突方保留本地源。发布结果未知时先用原参数重试，确认无活动发布者再清理。[生命周期](BUNDLE.md)
 
 ## 容量、运维与许可
 

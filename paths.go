@@ -28,6 +28,7 @@ const (
 )
 
 var pathsFor = map[string][]pathRole{
+	"bundle export": {targetPath, localPath}, "bundle import": {localPath, targetPath},
 	"sync": {sourcePath, sourcePath},
 	"ls":   {browsePath}, "cd": {browsePath}, "stat": {browsePath}, "du": {browsePath},
 	"cat": {browsePath}, "less": {browsePath}, "head": {browsePath}, "tail": {browsePath},

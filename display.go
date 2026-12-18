@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -155,4 +156,40 @@ func (c *Client) catObject(p string, i Info, out io.Writer) error {
 		}
 		return e
 	})
+}
+
+func renderTransfer(r map[string]any) bool {
+	if n, ok := r["volumes"].(int); ok {
+		fmt.Printf("bundle 迁移 · 共 %d 卷\n", n)
+		if r["dry_run"] == true {
+			fmt.Println("预演，未写入数据")
+		}
+		if total, ok := r["total_bytes"].(int64); ok {
+			fmt.Printf("全部 %s · 本次 %s · 可用 %s\n", readableSize(total), readableSize(r["selected_bytes"].(int64)), readableSize(int64(r["available_bytes"].(uint64))))
+			if rec, _ := r["recommended_volumes"].(string); rec != "" && r["dry_run"] == true {
+				fmt.Println("本盘建议  --volumes", rec)
+			}
+		} else if r["discarded"] == true {
+			fmt.Println("已放弃未发布的导入")
+		} else if r["published"] == true {
+			fmt.Println("已校验并发布到", r["path"])
+		} else if missing, _ := r["missing_volumes"].(string); missing != "" {
+			fmt.Println("尚未发布，缺卷", missing)
+		} else if n, ok := r["selected_bytes"].(int64); ok {
+			fmt.Println("本次选择", r["selected"], "卷，共", readableSize(n))
+		}
+		return true
+	}
+	if r["type"] == "bundle" && r["transferred_bytes"] != nil {
+		route := map[string]string{"metadata": "站内移动，仅更新元数据", "cloud-copy": "云内复制", "client-relay": "经本设备下载再上传"}[fmt.Sprint(r["route"])]
+		if r["dry_run"] == true {
+			fmt.Print("预演 · ")
+		}
+		if r["unchanged"] == true {
+			route = "内容和布局相同，已跳过"
+		}
+		fmt.Printf("%s · %v 个文件 · 传输 %s\n", route, r["files"], readableSize(r["transferred_bytes"].(int64)))
+		return true
+	}
+	return false
 }

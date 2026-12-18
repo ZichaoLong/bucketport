@@ -135,6 +135,7 @@ func TestProgressBundlePending(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	c.h.Site = false // This in-memory fixture has no managed site registry.
 	observer := *c
 	dir := t.TempDir()
 	body := append(bytes.Repeat([]byte{7}, 1<<20), bytes.Repeat([]byte{8}, 1<<20)...)

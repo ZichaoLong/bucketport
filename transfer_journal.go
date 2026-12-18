@@ -285,6 +285,9 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 	}
 	err := j.each(func(pair filePair) error {
 		rel := pair.Relative
+		if pair.Action == "bundle" {
+			return p.checkNested(pair, resume, false)
+		}
 		if pair.Action == "dir" {
 			d, ok, e := p.to.item(rel)
 			if e != nil {
@@ -332,6 +335,9 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 		return err
 	}
 	return j.each(func(pair filePair) error {
+		if pair.Action == "bundle" {
+			return p.checkNested(pair, resume, true)
+		}
 		dir := pair.Action == "dir"
 		if !dir {
 			if e := p.to.matches(pair.Relative, pair.Destination); e != nil {

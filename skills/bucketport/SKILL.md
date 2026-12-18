@@ -13,11 +13,18 @@ Check `bucketport version`, `bucketport help bundle` and the selected station or
 - A station may expose group roots under `shares` in status. A writer can change or remove other members' files there. Keep private data in the personal home. The station authenticates the SSH login and resolves groups. UID 0 management applies to CLI access to active homes. Mounts stay read-only.
 - Repeat the original cp or mv after interruption. Check source, destination and `pending` on any mismatch. The current batch needs free checkpoint space, and moves retain paths until cleanup. Favor sync for repeated or very large imports.
 
-## File transfer in v4
+## File transfer in v5
 
 - Use `cp local:./file obs:file` to upload or reverse the endpoints to download. Use `cp -r` for directories, `mv` without -r to move after verification. An existing target directory takes the source name. To copy just the contents use `cp -r local:./dir/. obs:target/`. Existing files require a choice or explicit `--overwrite`. A conflict can leave partial results.
 - Preview `sync local:./runs/ obs:runs/ --dry-run --json`. Omitting the source slash adds its name. Sync updates by size or mtime, even with an older source. Never assume equal size and time prove equal contents. `--ignore-existing` skips all existing files. `--size-only` misses equal-length updates. Neither is appropriate for changing checkpoints.
 - For batches use distinct prefixes, preserve destination-only entries and avoid `--delete`. Only use deletion for an authorized complete mirror after reviewing its preview. Use `--record local:./batch.jsonl` outside the trees and `--check-record` with the same endpoints. Check exit status, skipped files and any failures. This verifies destination identity for written files only. Verify independent digests before any approved cleanup.
+
+## Moving a bundle between locations
+
+- A whole v5 bundle stays packed between OBS paths. `cp -r` creates an independent copy. `sync obs:images/ obs:copy --dry-run` previews a whole-package refresh. Destination-only entries block publication unless deletion is authorized. Use `--expand` to materialize ordinary files. Local restore, subtrees, members and tar give the visible tree. Pack members are read-only.
+- `mv` of one whole bundle on one managed site can switch its path with metadata alone. Check both endpoints and the route. A parent directory may contain multiple bundles and ordinary objects. Treat recursive moves as non-atomic. Repack older formats to a fresh destination before migration.
+- For `NAME:/absolute` endpoints, confirm the registered profile or SSH alias and preview with `--dry-run`. Authorize `--allow-relay` only after accounting for outbound and inbound traffic. Use `sync --checksum` for ambiguous timestamps. Repeat `--exclude` to protect selected files from transfer and deletion.
+- For offline transfer preview `bundle export obs:images local:./disk --dry-run --json`. Keep the source stable and record the plan. Export disjoint ranges using `--volumes 1-3,5` on separate disks. Import each with `bundle import local:./disk obs:images`. Check `pending show obs:images` for missing volumes. Wait for publication and verify before any authorized cleanup. See [bundle operations](../../docs/BUNDLE.md).
 
 ## Streams and local mounts
 

@@ -264,7 +264,7 @@ func (d *dsRead) reindex(dry bool) (any, error) {
 	}); e != nil {
 		return nil, e
 	}
-	if n != d.m.Files || size != d.m.Bytes || int64(len(stats)) != d.m.Dirs || hex.EncodeToString(hash.Sum(nil)) != d.m.Version {
+	if n != d.m.Files || size != d.m.Bytes || int64(len(stats)) != d.m.Dirs || d.m.Format != portableFormat && hex.EncodeToString(hash.Sum(nil)) != d.m.Version {
 		return nil, fail("content index does not match descriptor")
 	}
 	old, e := d.statistics()

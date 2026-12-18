@@ -204,7 +204,7 @@ func loadDatasetOrder(c *Client, file string, visit func(int, dsSample) error) (
 	return o.Version, e
 }
 func datasetReport(root string, m dsManifest) map[string]any {
-	return map[string]any{"storage_format": m.Format, "type": "bundle", "generation": m.id(), "revision": m.Revision, "path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.Root.Hash}
+	return map[string]any{"instance": m.Instance, "storage_format": m.Format, "type": "bundle", "generation": m.id(), "revision": m.Revision, "path": root, "data_version": m.Version, "files": m.Files, "directories": m.Dirs, "bytes": m.Bytes, "samples": m.Samples, "shards": m.Shards, "shard_mib": m.ShardMiB, "layout_sha256": m.layoutDigest()}
 }
 func (c *Client) datasetSamples(src string, dest string, o options) (any, error) {
 	root, e := c.path(src)

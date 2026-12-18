@@ -117,8 +117,7 @@ def main():
             second=run("bundle","replace",*create[2:])
             assert first["generation"]!=second["generation"] and (src/"bulk").exists()
             retire=["bundle","retire",cold,"--generation",first["generation"]]
-            count=run(*retire,"--dry-run")["objects"]
-            assert count>=2 and run(*retire)["objects"]==count
+            run(*retire,"--dry-run",expect=1)
             full=work/"restored"
             run("cp","-r","obs:"+cold,"local:"+str(full))
             assert (full/"sub/selected").read_bytes()==b"new" and (full/"empty").is_dir()
@@ -127,7 +126,7 @@ def main():
                               "stat_median_ms": timings["stat_median_ms"],
                               "stat_p95_ms": timings["stat_p95_ms"],
                               "selected_payload_bytes": 8, "shards": first["shards"], "mixed_tree_verified": True,
-                              "permissions_verified": True, "retirement_verified": True}), flush=True)
+                              "permissions_verified": True, "retirement_blocked": True}), flush=True)
         finally:
             run("rm", "-r", target+"/cold")
             run("rm", "-r", target)

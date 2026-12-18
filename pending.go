@@ -185,6 +185,9 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	return
 }
 func (c *Client) pending(a []string) (any, error) {
+	if len(a) == 2 && (a[0] == "show" || a[0] == "discard") && strings.HasPrefix(a[1], "obs:") {
+		return c.pendingImport(a[0], strings.TrimPrefix(a[1], "obs:"))
+	}
 	if len(a) != 0 && (len(a) != 2 || (a[0] != "show" && a[0] != "discard")) {
 		return nil, fail("用法 pending [show ID | discard ID]")
 	}

@@ -51,7 +51,7 @@ func decodeIndexPage(data []byte) ([]byte, error) {
 // Every referenced shard, index and sampling page must already exist with the
 // computed hash and size. No inference from timestamps, names or logical IDs.
 func (b *dsBuild) samePublication(root string, old dsManifest, shardMiB int) (bool, error) {
-	if old.Format != datasetFormat || old.Files != b.files || old.Dirs != b.dirs || old.Bytes != b.bytes || old.ShardMiB != shardMiB {
+	if old.Format != portableFormat || old.Files != b.files || old.Dirs != b.dirs || old.Bytes != b.bytes || old.ShardMiB != shardMiB {
 		return false, nil
 	}
 	probe := *b
@@ -72,6 +72,7 @@ func (b *dsBuild) samePublication(root string, old dsManifest, shardMiB int) (bo
 	if e != nil {
 		return false, e
 	}
+	candidate.Instance = old.Instance
 	candidate.Generation = old.Generation
 	candidate.Revision = old.Revision
 	if !reflect.DeepEqual(old, candidate) {

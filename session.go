@@ -43,6 +43,8 @@ type Request struct {
 	Expected  *Info   `json:"expected,omitempty"`
 }
 type Hello struct {
+	Registry       bool                  `json:"managed_bundles,omitempty"`
+	Station        string                `json:"station,omitempty"`
 	GroupSite      bool                  `json:"group_site,omitempty"`
 	Shares         map[string]shareGrant `json:"shares,omitempty"`
 	Manager        bool                  `json:"manager,omitempty"`
@@ -72,7 +74,12 @@ type Session interface {
 	Call(Request) (Answer, error)
 	Close() error
 }
+type managedRegistry interface {
+	resolveKey(string) (string, error)
+	control(*Backend, Request) error
+}
 type Backend struct {
+	catalog          managedRegistry
 	groupAccess      func() map[string]shareGrant
 	rootHome         func(string) (string, error)
 	mountReadOnly    bool
@@ -86,7 +93,7 @@ func (b *Backend) Close() error { return nil }
 func (b *Backend) home() string { return "/home/" + b.name }
 func (b *Backend) hello() Hello {
 	return Hello{
-		Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
+		Registry: b.catalog != nil, Station: digestID(b.cloud.profile.Region, b.cloud.profile.Bucket, b.cloud.profile.Prefix), Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
 		GroupSite: b.groupAccess != nil, Manager: b.manager(), Shares: b.grants(), Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true, DirectoryUsage: true,
 	}
 }
@@ -145,6 +152,13 @@ func (b *Backend) resolve(p string, write, dir bool) (string, error) {
 	key := base + suffix
 	if (dir || marker) && suffix != "" {
 		key += "/"
+	}
+	if b.catalog != nil {
+		var e error
+		key, e = b.catalog.resolveKey(key)
+		if e != nil {
+			return "", e
+		}
 	}
 	if len(key) > 1024 {
 		return "", fault("path", "OBS key exceeds 1024 bytes")
@@ -218,6 +232,12 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		}
 		a.Page, e = virtualPage(entries, r)
 		return
+	}
+	if r.Op == "bundle-reserve" || r.Op == "bundle-release" || r.Op == "bundle-move" {
+		if b.catalog == nil {
+			return a, fail("no site registry")
+		}
+		return a, b.catalog.control(b, r)
 	}
 	if r.Op == "allow-write" {
 		_, e = b.resolve(r.Path, true, true)

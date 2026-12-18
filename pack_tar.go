@@ -142,6 +142,9 @@ func (j packJob) capturePage(cursor string) (Page, error) {
 }
 
 func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
+	if len(j.tarBundles) > 0 {
+		return j.mixedInventory(build, yield)
+	}
 	if j.tarSource != nil {
 		return j.bundleInventory(build, yield)
 	}
@@ -348,7 +351,7 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 	var zeros [1024]byte
 	var got packSummary
 	var err error
-	if len(have) == 0 {
+	if len(have) == 0 || len(j.tarBundles) > 0 {
 		got, err = j.orderedTar(j.walkInventory, 0, w.literal)
 	} else {
 		got, err = j.walkInventory(false, func(i Info, header []byte) error {
@@ -424,7 +427,7 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 		if j.tarRelative != "" && !strings.HasPrefix(f.Path, j.tarRelative+"/") {
 			return nil
 		}
-		i := Info{Key: datasetRelative(j.tarRelative, f.Path), Size: f.Bytes, ETag: d.m.Root.Hash, Dir: f.Dir, SHA: f.Hash}
+		i := Info{Key: datasetRelative(j.tarRelative, f.Path), Size: f.Bytes, ETag: d.m.Root.Hash, Dir: f.Dir, SHA: f.Hash, Modified: f.Mtime}
 		if f.Dir {
 			i.Key += "/"
 		} else {

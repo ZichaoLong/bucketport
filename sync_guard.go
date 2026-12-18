@@ -30,6 +30,11 @@ func (t *treeFingerprint) add(parent string, i Info) {
 }
 func (p *syncPlan) unchangedTree() error {
 	p.owner.progress.phase("复查源目录", "项", p.inventory.count)
+	if p.from.c != nil && p.from.c.virtual != nil {
+		if e := p.from.c.virtual.stillPublished(); e != nil {
+			return e
+		}
+	}
 	var next treeFingerprint
 	var visit func(string) error
 	visit = func(rel string) error {
@@ -38,7 +43,18 @@ func (p *syncPlan) unchangedTree() error {
 				next.add(rel, v)
 				p.owner.progress.advance(1)
 				if v.Dir {
-					if err := visit(path.Join(rel, v.Key)); err != nil {
+					key := path.Join(rel, v.Key)
+					if p.excluded(key) {
+						continue
+					}
+					if id := p.embedded[key]; id != "" {
+						m, e := latestPublication(p.from.c, p.from.name(key))
+						if e != nil || m.id() != id {
+							return fail("源 bundle 已改变")
+						}
+						continue
+					}
+					if err := visit(key); err != nil {
 						return err
 					}
 				}

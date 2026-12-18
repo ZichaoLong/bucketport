@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "4.3.1"
+const version = "5.0.0"
 const protocol = 3
 const siteConfig = "/etc/bucketport/site.json"
 
@@ -53,8 +53,7 @@ type Config struct {
 	Default     *entry             `json:"default,omitempty"`
 }
 
-// A saved selection belongs to this client. An SSH alias and a personal
-// profile may have the same spelling.
+// A saved selection belongs to this client. Qualified paths reject ambiguous names.
 type entry struct {
 	Profile string `json:"profile,omitempty"`
 	Host    string `json:"host,omitempty"`

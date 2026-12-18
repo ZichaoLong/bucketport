@@ -36,6 +36,7 @@ func loginName(uid uint32) (string, error) {
 }
 
 type siteMembers struct {
+	catalog         *siteCatalog
 	shares          map[string]Share
 	dir             string
 	admins, allowed []string
@@ -84,7 +85,11 @@ func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
 	if e != nil {
 		return nil, e
 	}
-	defer unlock()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	var b binding
 	e = readJSON(file, &b)
 	if errors.Is(e, os.ErrNotExist) {
@@ -97,7 +102,15 @@ func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
 	if b.Name != name || !validDigest(b.ID, 16) {
 		return nil, fail("account binding changed; administrator must rebind")
 	}
+	unlock()
+	unlock = nil
 	backend := &Backend{groupAccess: m.rights(uid, name), cloud: c, name: name, homePrefix: c.profile.Prefix + "users/" + b.ID + "/", admin: uid == 0 || slices.Contains(m.admins, name), site: true, memberHomes: m.homes}
+	if m.catalog != nil {
+		if err := m.catalog.bind(strconv.FormatUint(uint64(uid), 10), b); err != nil {
+			return nil, err
+		}
+		backend.catalog = m.catalog
+	}
 	if uid == 0 {
 		backend.rootHome = m.managedHomes()
 	}
@@ -156,6 +169,13 @@ func serve(system bool, profile string) error {
 		return e
 	}
 	defer unlock()
+	if system {
+		registry.catalog, e = openCatalog(c, filepath.Base(registry.dir), registry.dir, registry.shares)
+		if e != nil {
+			return e
+		}
+		defer registry.catalog.db.Close()
+	}
 	if st, er := os.Lstat(socket); er == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return fail("existing socket path is not a socket")

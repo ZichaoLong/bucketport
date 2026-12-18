@@ -78,7 +78,7 @@ func (b *dsBuild) scanRemote(root string) error {
 	b.remote = root
 	digest, e := b.c.directorySnapshot(root, func(i Info) error {
 		name := strings.TrimSuffix(i.Key, "/")
-		return b.insert(dsInput{File: dsFile{Path: name, Dir: name != i.Key, Bytes: i.Size}, OBS: &i}, true)
+		return b.insert(dsInput{File: dsFile{Path: name, Dir: name != i.Key, Bytes: i.Size, Mtime: i.fileTime()}, OBS: &i}, true)
 	})
 	b.snapshot = digest
 	return e
@@ -132,14 +132,28 @@ func (b *dsBuild) orderedInputs(commit func(buildItem) error) error {
 			func(c *Client, _ int, v *buildItem) error {
 				f := v.in.File
 				if f.Bytes > block {
+					info, e := c.stat(path.Join(b.remote, f.Path))
+					if e != nil {
+						return e
+					}
+					if info.Size != f.Bytes || info.ETag != v.in.OBS.ETag || info.Modified != v.in.OBS.Modified {
+						return fail("large source changed")
+					}
+					v.in.File.Mtime = info.fileTime()
 					return nil
 				}
 				name := path.Join(b.remote, f.Path)
+				var receipt = checksumReceipt{listed: true}
+				defer func() {
+					if receipt.mtime != "" {
+						v.in.File.Mtime = receipt.mtime
+					}
+				}()
 				v.data = make([]byte, f.Bytes)
 				if f.Bytes == 0 {
-					return c.readIdentifiedRange(name, *v.in.OBS, 0, -1, io.Discard, nil)
+					return c.readIdentifiedRange(name, *v.in.OBS, 0, -1, io.Discard, &receipt)
 				}
-				return c.readBlockInto(name, *v.in.OBS, 0, v.data, nil)
+				return c.readBlockInto(name, *v.in.OBS, 0, v.data, &receipt)
 			}, func(_ int, v *buildItem) error { return commit(*v) })
 		batch = nil
 		return e

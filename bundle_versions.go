@@ -15,6 +15,9 @@ import (
 // Each writer owns an independent immutable tree. Only the small descriptor
 // competes for the next sequence. Readers keep using their pinned tree.
 func (m dsManifest) storage(root string) string {
+	if m.Format == portableFormat {
+		return path.Join(root, datasetObjects, "store", m.Instance)
+	}
 	if m.Generation == "" {
 		return root
 	} // first-generation content-addressed layout
@@ -53,7 +56,10 @@ func readPublication(c *Client, root string, n int64) (dsManifest, error) {
 	if err := m.validateParents(); err != nil {
 		return m, err
 	}
-	if (m.Format != appendFormat && m.Format != datasetFormat && m.Format != jsonDatasetFormat && m.Format != legacyDatasetFormat) || m.Format != legacyDatasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
+	if m.Format == portableFormat && (!validDigest(m.Instance, 16) || m.Root.Logical != m.Version || !validDigest(m.Root.Layout, 32)) {
+		return m, fail("invalid portable bundle")
+	}
+	if (m.Format != portableFormat && m.Format != appendFormat && m.Format != datasetFormat && m.Format != jsonDatasetFormat && m.Format != legacyDatasetFormat) || m.Format != legacyDatasetFormat && (m.Statistics == nil || !m.Statistics.valid()) || !m.Root.valid() || !validDigest(m.Version, 32) || m.Files < 0 || m.Dirs < 0 || m.Bytes < 0 || m.Revision != n || m.Generation == "" && n != 0 || m.Generation != "" && !validDigest(m.Generation, 16) {
 		return m, fail("invalid bundle descriptor at %s", root)
 	}
 	return m, nil
@@ -82,6 +88,7 @@ func latestPublication(c *Client, root string) (dsManifest, error) {
 }
 
 type buildJournal struct {
+	Instance string
 	Intent   string
 	Append   bool
 	fresh    bool
@@ -128,7 +135,7 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		}
 		layoutHash = dsHash(raw)
 	}
-	intent := digestID("v4", o.v["build-kind"], layoutHash, o.v["order"], fmt.Sprint(o.b["overwrite"], o.b["append"], o.b["samples"], o.b["remove-source"]))
+	intent := digestID("v5", o.v["build-kind"], layoutHash, o.v["order"], fmt.Sprint(o.b["overwrite"], o.b["append"], o.b["samples"], o.b["remove-source"]))
 	err = readJSON(journal, &j)
 	if errors.Is(err, os.ErrNotExist) {
 		if o.b["abort"] {
@@ -139,12 +146,22 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 			if !o.b["overwrite"] && !o.b["append"] {
 				return j, finish, fault("exists", "bundle 已存在。添加新文件用 bundle append，完整替换用 bundle replace，或另选路径")
 			}
+			if m.Format != portableFormat {
+				return j, finish, fail("旧格式只读，请用 bundle repack 创建新包")
+			}
+			j.Instance = m.Instance
 			j.Revision = m.Revision + 1
 		} else if !isCode(e, "not_found") {
 			return j, finish, e
 		} else {
 			if o.b["append"] || o.b["overwrite"] {
 				return j, finish, fail("追加或替换需要已有 bundle，首批请直接 bundle create")
+			}
+			if _, err := c.stat(path.Join(importPrefix(root), "plan")); !isCode(err, "not_found") {
+				if err != nil {
+					return j, finish, err
+				}
+				return j, finish, fault("conflict", "目标有未完成的导入。请查看 pending show obs:"+root)
 			}
 			pg, err := c.list(root, "", 3, true)
 			if err != nil {
@@ -169,18 +186,38 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		j.Append = o.b["append"]
 		j.fresh = true
 		j.ID = hexID()
+		if j.Instance == "" {
+			j.Instance = j.ID
+		}
 		err = writeJSON(journal, j)
 	}
 	if err == nil && !o.b["abort"] && (j.Append != o.b["append"] || j.Intent != intent) {
 		return j, finish, fail("已有不同模式的构建断点，请先查看 pending")
 	}
-	if err == nil && (!validDigest(j.ID, 16) || j.Revision < 0 || j.Revision >= lastRevision) {
+	if err == nil && (!validDigest(j.ID, 16) || !validDigest(j.Instance, 16) && !(o.b["abort"] && j.Instance == "") || j.Revision < 0 || j.Revision >= lastRevision) {
 		err = fail("invalid bundle journal")
 	}
 	if expect := o.v["discard-id"]; err == nil && expect != "" && expect != j.ID {
 		err = fail("任务已改变，请重新查看 pending")
 	}
 	if err == nil && !o.b["abort"] {
+		if j.Revision > 0 {
+			latest, e := latestPublication(c, root)
+			if e != nil {
+				return j, finish, e
+			}
+			if latest.Instance != j.Instance {
+				return j, finish, fail("目标 bundle 已替换，请核对 pending")
+			}
+		}
+		if c.h.Site && !c.h.Registry {
+			return j, finish, fail("请先将共享站点服务升级到 v5")
+		}
+		if c.h.Registry {
+			if _, err = c.s.Call(Request{Op: "bundle-reserve", Path: root}); err != nil {
+				return j, finish, err
+			}
+		}
 		c.progress.watch(journal, j.ID)
 	}
 	return j, finish, err
@@ -201,6 +238,9 @@ func (c *Client) retireBundle(name string, o options) (any, error) {
 	id := o.v["generation"]
 	if id == "" || id == m.id() {
 		return nil, fail("请用 --generation 指定已经停用的旧版本，当前版本不能回收")
+	}
+	if m.Format == portableFormat {
+		return nil, fail("当前格式复用内容对象，不能按发布代删除。可用 bundle repack 另建紧凑副本。")
 	}
 	if slices.Contains(m.Parents, id) {
 		return nil, fail("当前 bundle 仍引用该版本的分片，不能回收。可用 bundle repack 创建独立副本。")
