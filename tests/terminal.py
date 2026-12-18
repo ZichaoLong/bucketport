@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory() as work:
                 welcome = until(master, b"obs:/home/alice> ")
                 for hint in ("local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
                     assert hint.encode() in welcome, hint
+                os.write(master, b"help\r")
+                for page in (welcome, until(master, b"obs:/home/alice> ")):
+                    positions = [page.index(k) for k in (b"cp   mv   rm   mkdir", b"sync local:",
+                                                         b"fetch ", b"link obs:", b"tar local:", b"tar -x obs:")]
+                    assert positions == sorted(positions), page
                 os.write(master, b"fet\t--url-stdin obs:file\r")
                 until(master, "不回显".encode())
                 os.write(master, b"http://invalid/?token=hidden-value\r")
@@ -53,7 +58,8 @@ with tempfile.TemporaryDirectory() as work:
                 os.write(master, b"help du\r")
                 assert b"du --max-depth 1 ." in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help tar\r")
-                assert b"exports/images.tar" in until(master, b"obs:/home/alice> ")
+                tar_help = until(master, b"obs:/home/alice> ")
+                assert b"exports/images.tar" in tar_help and b"tar -x" in tar_help and b".tar.zst" in tar_help
                 os.write(master, b"help link\r")
                 assert b"link /public/datasets/sample.tar" in until(master, b"obs:/home/alice> ")
                 os.write(master, b"help cp\r")

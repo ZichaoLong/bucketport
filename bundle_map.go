@@ -42,6 +42,7 @@ func (d *dsRead) cachedMap() (*exportedMap, error) {
 	return &m, nil
 }
 func (d *dsRead) streamMap(m *exportedMap, w io.Writer) error {
+	d.client.progress.phase("读取文件清单", "文件", m.Rows)
 	z, e := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(32<<20), zstd.WithDecodeAllCapLimit(true))
 	if e != nil {
 		return e
@@ -64,7 +65,9 @@ func (d *dsRead) streamMap(m *exportedMap, w io.Writer) error {
 		if _, e = w.Write(buf); e != nil {
 			return e
 		}
-		count += int64(bytes.Count(buf, []byte{'\n'}))
+		n := int64(bytes.Count(buf, []byte{'\n'}))
+		d.client.progress.advance(n)
+		count += n
 	}
 	if count != m.Rows {
 		return fail("incomplete index export")

@@ -29,12 +29,14 @@ func (t *treeFingerprint) add(parent string, i Info) {
 	}
 }
 func (p *syncPlan) unchangedTree() error {
+	p.owner.progress.phase("复查源目录", "项", p.inventory.count)
 	var next treeFingerprint
 	var visit func(string) error
 	visit = func(rel string) error {
 		return p.from.batches(rel, func(batch []Info) error {
 			for _, v := range batch {
 				next.add(rel, v)
+				p.owner.progress.advance(1)
 				if v.Dir {
 					if err := visit(path.Join(rel, v.Key)); err != nil {
 						return err

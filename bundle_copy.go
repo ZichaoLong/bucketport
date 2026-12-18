@@ -55,6 +55,11 @@ func (p *syncPlan) bundleTransfer(d *dsRead, rel string, f dsFile, o options, ex
 		return v, e
 	}
 	d.cache = newDatasetCache(128 << 20)
+	label := "导出文件"
+	if p.dry {
+		label = "预演导出"
+	}
+	p.owner.progress.phase(label, "文件", 0)
 	write := func(v dsFile) error {
 		name := p.to.root
 		if f.Dir {
@@ -77,6 +82,7 @@ func (p *syncPlan) bundleTransfer(d *dsRead, rel string, f dsFile, o options, ex
 			return e
 		}
 		p.result.Scanned++
+		p.owner.progress.found(v.Bytes)
 		if present && p.journal != nil && p.journal.resuming && verified(old, v.Hash, v.Bytes) {
 			p.result.Resumed++
 			p.result.Skipped++
@@ -178,6 +184,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 	m.Generation = j.ID
 	m.Revision = j.Revision
 	from, to := d.m.storage(d.root), m.storage(target)
+	c.progress.phase("云内复制 bundle", "对象", 0)
 	for _, kind := range []string{"shards", "pages", "samples", "summary"} {
 		dir := path.Join(from, datasetObjects, kind)
 		err = d.client.walkEntries(dir, func(k string, i Info) error {
@@ -207,6 +214,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 			if !verified(copy, digest, origin.Size) || copy.ETag != origin.ETag || objectVersion(copy.Version) != objectVersion(origin.Version) {
 				return fail("目标云端对象身份已改变，请使用 bundle repack 重建索引")
 			}
+			c.progress.found(origin.Size)
 			return nil
 		})
 		if err != nil {
@@ -221,6 +229,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.progress.phase("发布 bundle", "", 0)
 	if _, err = c.dsPut(publicationKey(target, m.Revision), body); err != nil {
 		return nil, err
 	}
@@ -231,6 +240,7 @@ func (c *Client) cloneBundle(d *dsRead, target string, o options) (any, error) {
 // its prefix, such as a staged replacement. Stop if publication has changed.
 func (d *dsRead) removeMovedBundle() (any, error) {
 	c := d.client
+	c.progress.phase("清理源 bundle", "", 0)
 	marker := publicationKey(d.root, 0)
 	expected, err := c.stat(marker)
 	if err != nil {

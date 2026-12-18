@@ -85,6 +85,7 @@ func (w *dsSampleWriter) add(s dsSample) error {
 	return nil
 }
 func (b *dsBuild) makeSamples(m *dsManifest) error {
+	b.progress.phase("写入采样清单", "文件", b.files)
 	w := dsSampleWriter{c: b.c, root: b.root}
 	var row dsSample
 	var last string
@@ -95,6 +96,7 @@ func (b *dsBuild) makeSamples(m *dsManifest) error {
 		return w.add(row)
 	}
 	e := scanBolt(b.db, dsSort, func(key, k []byte) error {
+		b.progress.advance(1)
 		seq, _, _ := bytes.Cut(key, []byte{0})
 		if seq[0] == 'Z' {
 			return nil
@@ -232,7 +234,8 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 		if e = enc.Encode(map[string]string{"format": orderFormat, "data_version": d.m.Version}); e != nil {
 			return nil, e
 		}
-		return streamedOutput{}, readSamplePages(c, readRoot, source.Pages, source.Count, func(s dsSample) error { return enc.Encode(s) })
+		c.progress.phase("读取采样清单", "条", source.Count)
+		return streamedOutput{}, readSamplePages(c, readRoot, source.Pages, source.Count, func(s dsSample) error { c.progress.advance(1); return enc.Encode(s) })
 	}
 	target, e := c.path(dest)
 	if e != nil {
@@ -277,10 +280,12 @@ func (c *Client) datasetSamples(src string, dest string, o options) (any, error)
 			return emit(s)
 		})
 	}
+	c.progress.phase("生成采样清单", "条", 0)
+	save := func(s dsSample) error { c.progress.advance(1); return w.add(s) }
 	if seed, randomize := o.v["seed"]; randomize {
-		e = c.shuffleDatasetOrder(seed, read, w.add)
+		e = c.shuffleDatasetOrder(seed, read, save)
 	} else {
-		e = read(w.add)
+		e = read(save)
 	}
 	if e != nil {
 		return nil, e

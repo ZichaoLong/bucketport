@@ -44,6 +44,7 @@ func (c *Client) objectChecksum(p string, o options) (checksumReceipt, error) {
 	if hasTag && i.ETag != tag || hasVersion && i.Version != version {
 		return out, fault("conflict", "expected object identity differs")
 	}
+	c.progress.transfer("计算 SHA-256", false)
 	c.progress.discover(i.Size)
 	c.progress.scannedAll()
 	c.activity = c.progress.start(p, i.Size)

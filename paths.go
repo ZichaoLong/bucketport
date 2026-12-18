@@ -31,7 +31,7 @@ var pathsFor = map[string][]pathRole{
 	"ls":   {browsePath}, "cd": {browsePath}, "stat": {browsePath}, "du": {browsePath},
 	"cat": {browsePath}, "less": {browsePath}, "head": {browsePath}, "tail": {browsePath},
 
-	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {remotePath, browsePath},
+	"cp": {copyPath, copyPath}, "mv": {copyPath, copyPath}, "tar": {browsePath, browsePath},
 	"rm": {remotePath}, "mkdir": {remotePath}, "rmdir": {remotePath}, "link": {remotePath}, "checksum": {remotePath},
 	"object stat": {remotePath}, "object checksum": {remotePath},
 	"bundle append": {sourcePath, targetPath}, "bundle replace": {sourcePath, targetPath}, "bundle create": {sourcePath, targetPath}, "bundle abort": {sourcePath, targetPath},
@@ -120,8 +120,8 @@ func (c *Client) route(args []string, o options) ([]string, bool, error) {
 			o.v[opt] = p
 		}
 	}
-	if key == "tar" && local[1] {
-		o.b["local-tar"] = true
+	if key == "tar" {
+		o.b["tar-source-local"], o.b["local-tar"] = local[0], local[1]
 	}
 	if key == "bundle abort" {
 		a[1] = "create"
@@ -205,6 +205,7 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		c.progress.phase("统计本地目录", "文件", 0)
 		var total duCount
 		groups := duGroups{}
 		e = filepath.WalkDir(p, func(name string, f os.DirEntry, e error) error {
@@ -235,6 +236,7 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 			if !i.Mode().IsRegular() {
 				return nil
 			}
+			c.progress.found(i.Size())
 			v := duCount{i.Size(), 1}
 			if err = total.add(v); err != nil {
 				return err

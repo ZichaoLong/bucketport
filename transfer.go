@@ -129,6 +129,7 @@ func (c *Client) send(r Request, body io.ReaderAt, n int64) (string, error) {
 		if attempt == 2 || !retryData(e) {
 			break
 		}
+		c.activity.stage("等待重试")
 		time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
 	}
 	return "", last
@@ -468,6 +469,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 	} else {
 		return e
 	}
+	c.activity.watch(journal, saved.ID)
 	existing, e := c.s.Call(Request{Op: "parts", Path: p, ID: saved.ID})
 	if e != nil {
 		return e
@@ -593,6 +595,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 			return fail("source changed; multipart was not committed")
 		}
 	}
+	c.activity.stage("合并分段")
 	_, e = c.s.Call(Request{Op: "finish", Path: p, ID: saved.ID, Pieces: pieces, Overwrite: overwrite})
 	if e != nil {
 		return e
@@ -618,6 +621,7 @@ func (c *Client) readBlockInto(p string, i Info, from int64, dst []byte, actual 
 			return err
 		}
 		if attempt < 2 {
+			c.activity.stage("等待重试")
 			time.Sleep(100 * time.Millisecond << attempt)
 		}
 	}
@@ -788,6 +792,12 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	if e != nil {
 		return result, e
 	}
+	token := fmt.Sprint(cp.ObjectID, cp.Birth, cp.Device, cp.Inode)
+	if export != nil {
+		c.progress.watch(journal, token)
+	} else {
+		c.activity.watch(journal, token)
+	}
 	f, e := openRegularAt(dir, part, os.O_RDWR)
 	if e != nil {
 		return result, e
@@ -808,7 +818,20 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 		return result, fail("invalid partial download")
 	}
 	sha := sha256.New()
-	if _, e = io.CopyN(sha, f, cp.Size); e != nil {
+	var prefix io.Reader = f
+	if cp.Size > 0 {
+		if export != nil && c.progress != nil {
+			c.progress.phase("核验本地断点", byteUnit, cp.Size)
+			prefix = observedReader{f, c.progress.advance}
+		} else if a := c.activity; a != nil {
+			a.p.mu.Lock()
+			a.checkSize = cp.Size
+			a.p.mu.Unlock()
+			a.stage("核验本地断点")
+			prefix = observeHash(f, a)
+		}
+	}
+	if _, e = io.CopyN(sha, prefix, cp.Size); e != nil {
 		return result, e
 	}
 	if cp.Size > 0 && hex.EncodeToString(sha.Sum(nil)) != cp.PrefixSHA {
@@ -822,7 +845,11 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 		if _, e = io.CopyN(local, io.NewSectionReader(f, cp.Size, tail), tail); e != nil {
 			return result, e
 		}
-		if e = c.readInterval(p, i, cp.Size, st.Size(), remote); e != nil {
+		// Verification reads are separate from newly transferred bytes.
+		c.activity.stage("核验断点尾部")
+		check := *c
+		check.activity = nil
+		if e = check.readInterval(p, i, cp.Size, st.Size(), remote); e != nil {
 			return result, e
 		}
 		if !bytes.Equal(local.Sum(nil), remote.Sum(nil)) {

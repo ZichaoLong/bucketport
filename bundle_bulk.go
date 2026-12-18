@@ -35,7 +35,11 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 		}
 	}()
 	var count int
+	d.client.progress.phase("按分片排列", "文件", d.m.Files)
 	e = visit(func(name string, f dsFile) error {
+		if !f.Dir && len(f.Extents) > 0 {
+			d.client.progress.advance(1)
+		}
 		if f.Dir || len(f.Extents) == 0 {
 			return write(name, f)
 		}
@@ -73,6 +77,7 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 			return e
 		}
 	}
+	d.client.progress.phase("恢复文件", "文件", int64(count))
 	d.bulk = true
 	defer func() { d.bulk = false }()
 	// Keep a bounded, shard-ordered queue. Adjacent workers share the same

@@ -99,6 +99,12 @@ func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 // The caller has already checked the target. Publish by descriptor, with
 // a no-replace operation unless the caller explicitly requested overwrite.
 func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string) error {
+	return publishStreamMember(dir, dst, v, r, ow, checkpoints, true)
+}
+
+// A tar stream has no per-member SHA. Only this path may accept a member
+// without an expected digest. The caller verifies the enclosing stream.
+func publishStreamMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string, checkHash bool) error {
 	if !localComponent(dst) {
 		return fail("unsupported local name %q", dst)
 	}
@@ -109,7 +115,7 @@ func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bo
 		if tmp, publish, release := anonymousMember(dir, dst); tmp != nil {
 			defer release()
 			defer tmp.Close()
-			if e = fillMember(tmp, v, r); e != nil {
+			if e = fillStreamMember(tmp, v, r, checkHash); e != nil {
 				return e
 			}
 			if e = publish(); e == nil {
@@ -147,7 +153,7 @@ func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bo
 		return e
 	}
 	defer os.Remove(journal)
-	if e = fillMember(tmp, v, r); e != nil {
+	if e = fillStreamMember(tmp, v, r, checkHash); e != nil {
 		return e
 	}
 	if e = tmp.Close(); e != nil {
@@ -167,14 +173,18 @@ func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bo
 	return syncDownloadDir(dir)
 }
 
-func fillMember(tmp *os.File, v restoreMember, r io.Reader) error {
+func fillStreamMember(tmp *os.File, v restoreMember, r io.Reader, checkHash bool) error {
 	var e error
+	var dest io.Writer = tmp
 	sum := sha256.New()
-	n, e := io.Copy(io.MultiWriter(tmp, sum), r)
+	if checkHash {
+		dest = io.MultiWriter(tmp, sum)
+	}
+	n, e := io.Copy(dest, r)
 	if e != nil {
 		return e
 	}
-	if n != v.Size || hex.EncodeToString(sum.Sum(nil)) != v.SHA {
+	if n != v.Size || checkHash && hex.EncodeToString(sum.Sum(nil)) != v.SHA {
 		return fail("file checksum differs")
 	}
 	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {

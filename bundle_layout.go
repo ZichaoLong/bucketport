@@ -351,6 +351,7 @@ func (b *dsBuild) loadBinary() error {
 	return b.commit()
 }
 func (b *dsBuild) arrange() error {
+	b.progress.phase("读取布局", "", 0)
 	binaryMode := strings.HasSuffix(b.layout.manifest, ".bin")
 	if binaryMode {
 		if e := b.loadBinary(); e != nil {
@@ -362,6 +363,7 @@ func (b *dsBuild) arrange() error {
 	if e := b.commit(); e != nil {
 		return e
 	}
+	b.progress.phase("排列文件", "文件", b.files)
 	var id int
 	digest := sha256.New()
 	e := scanBolt(b.db, dsInputs, func(k, val []byte) error {
@@ -379,6 +381,7 @@ func (b *dsBuild) arrange() error {
 			}
 		}
 		id++
+		b.progress.advance(1)
 		group, e := b.layout.match(f.Path)
 		if e != nil {
 			return e
@@ -463,6 +466,7 @@ func (b *dsBuild) groupInfo(seq []byte) (groupState, error) {
 }
 func (b *dsBuild) preview() error { return b.simulate(nil) }
 func (b *dsBuild) simulate(emit func(string, int64, []buildSpan) error) error {
+	b.progress.phase("规划分片", "文件", b.files)
 	target := int64(b.packed.target)
 	var used int64
 	number := 0
@@ -505,6 +509,7 @@ func (b *dsBuild) simulate(emit func(string, int64, []buildSpan) error) error {
 		if e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(k), &in) }); e != nil {
 			return e
 		}
+		b.progress.advance(1)
 		n := in.File.Bytes
 		if n <= target && used+n > target {
 			flush()

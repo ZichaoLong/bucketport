@@ -180,6 +180,9 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 	if expect := o.v["discard-id"]; err == nil && expect != "" && expect != j.ID {
 		err = fail("任务已改变，请重新查看 pending")
 	}
+	if err == nil && !o.b["abort"] {
+		c.progress.watch(journal, j.ID)
+	}
 	return j, finish, err
 }
 
@@ -249,11 +252,13 @@ func (d *dsRead) cleanSource(src string) error {
 		return e
 	}
 	defer root.Close()
+	d.client.progress.phase("核验并清理源", "文件", d.m.Files)
 	n := 0
 	return d.walk("", "", func(f dsFile) error {
 		if f.Dir {
 			return nil
 		}
+		d.client.progress.advance(1)
 		if n%1024 == 0 {
 			current, e := latestPublication(d.client, d.root)
 

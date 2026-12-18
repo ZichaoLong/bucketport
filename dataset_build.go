@@ -137,6 +137,7 @@ var dsResults = []byte("results")
 var dsRanks = []byte("ranks")
 
 type dsBuild struct {
+	progress           *progress
 	remote, snapshot   string
 	base               *dsRead
 	skipped            int64
@@ -204,6 +205,9 @@ func (b *dsBuild) insert(in dsInput, implicit bool) error {
 		return fail("duplicate or conflicting entry %q", f.Path)
 	}
 	if !f.Dir {
+		if b.staging == nil {
+			b.progress.found(f.Bytes)
+		}
 		b.files++
 		b.bytes += f.Bytes
 	} else {
@@ -376,6 +380,11 @@ func (b *dsBuild) input(k []byte, in *dsInput) error {
 	return b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(k), in) })
 }
 func (b *dsBuild) makeData() error {
+	label := "生成分片"
+	if b.c.immutableDataset != "" {
+		label = "比对已有分片"
+	}
+	b.progress.phase(label, byteUnit, b.bytes)
 	var pending []struct{ key, val []byte }
 	write := func() error {
 		if len(pending) == 0 {
@@ -491,7 +500,9 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 		m.Dirs += old.Dirs
 		m.Shards += old.Shards
 	}
+	b.progress.phase("构建索引", "项", m.Files+m.Dirs)
 	e := b.merged(func(f dsFile) error {
+		b.progress.advance(1)
 		if e := f.validate(); e != nil {
 			return e
 		}
@@ -515,6 +526,7 @@ func (b *dsBuild) makeIndex(shardMiB int) (dsManifest, error) {
 	if e != nil {
 		return m, e
 	}
+	b.progress.phase("保存目录统计", "", 0)
 	m.Statistics, e = stats.store(b.c, b.root)
 	if e != nil {
 		return m, e
@@ -684,7 +696,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	defer db.Close()
-	b := dsBuild{base: base, samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
+	b := dsBuild{progress: c.progress, base: base, samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
 	defer func() {
 		b.packed.drain()
 		if b.staging != nil {
@@ -702,7 +714,9 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	}
 	var expected string
 	if file := o.v["order"]; file != "" {
+		c.progress.phase("读取采样清单", "条", 0)
 		expected, e = loadDatasetOrder(c, file, func(i int, s dsSample) error {
+			c.progress.advance(1)
 			if b.tx == nil {
 				if e := b.start(); e != nil {
 					return e
@@ -735,6 +749,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	}
 	dry := o.b["dry-run"]
 	var cleanup func() error
+	c.progress.phase("扫描源目录", "文件", 0)
 	switch {
 	case repack:
 		source, e := c.path(src)
@@ -752,6 +767,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		if expected != "" && b.source.m.Version != expected {
 			return nil, fail("order belongs to another data version")
 		}
+		c.progress.phase("扫描原包", "文件", b.source.m.Files)
 		e = b.source.walk("", "", func(f dsFile) error { return b.insert(dsInput{File: f}, false) })
 		if e != nil {
 			return nil, e
@@ -813,8 +829,12 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 					}
 					return finish(true)
 				}
+				c.progress.phase("暂存 tar 分片", byteUnit, 0)
 				b.staging = &dsPacker{c: c, root: space, target: shardMiB << 20}
 				b.source = &dsRead{reorder: true, root: space, client: c, scope: c.h.Realm, cache: newDatasetCache(256 << 20)}
+			}
+			if dry {
+				c.progress.phase("扫描 tar", "文件", 0)
 			}
 			e = b.scanTar(reader, strings.HasSuffix(src, ".zst") || strings.HasSuffix(src, ".zstd"), dry)
 			if e == nil && !dry {
@@ -917,6 +937,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			return v, err
 		}
 	}
+	c.progress.phase("检查发布条件", "", 0)
 	probe := hexID()
 	if e = c.probeCreateOnly(path.Join(storage, datasetObjects, "probes", probe), probe); e != nil {
 		return nil, e
@@ -940,6 +961,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		return nil, e
 	}
+	c.progress.phase("发布 bundle", "", 0)
 	if _, e = c.dsPut(publicationKey(root, j.Revision), body); e != nil {
 		return nil, e
 	}

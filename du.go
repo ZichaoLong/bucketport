@@ -16,11 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unicode"
 
 	"github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
-	"golang.org/x/term"
 )
 
 type duCount struct {
@@ -284,34 +282,28 @@ func (c *Client) du(args []string, o options) (any, error) {
 		report, e := scanUsage(ctx, s, h, p, depth, &scanned)
 		done <- result{report, e}
 	}(c.s, c.h)
-	var ticks <-chan time.Time
-	if !o.b["json"] && term.IsTerminal(int(os.Stderr.Fd())) {
-		fmt.Fprint(os.Stderr, "正在统计 OBS 目录，已扫描 0 个对象")
-		ticker := time.NewTicker(300 * time.Millisecond)
-		defer ticker.Stop()
-		defer fmt.Fprint(os.Stderr, "\r\x1b[2K")
-		ticks = ticker.C
+	if c.progress != nil {
+		c.progress.phase("正在统计 OBS 目录", "对象", 0)
+		c.progress.mu.Lock()
+		c.progress.scannedObjects = &scanned
+		c.progress.mu.Unlock()
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, fault("interrupted", "已中断 OBS 目录统计")
-		case v := <-done:
-			// Ctrl+C reaches the foreground process group. If OpenSSH exits
-			// first, EOF can win this select before SIGINT is delivered.
-			// Recover only a failed interactive bridge, never replay the scan.
-			if v.err != nil && c.shellEditor != nil && c.target.Host != "" {
-				if w, ok := c.s.(*wire); ok && w.ended() {
-					return nil, fault("interrupted", fmt.Sprintf("SSH 连接中断，目录统计未完成（%v）", v.err))
-				}
+	select {
+	case <-ctx.Done():
+		return nil, fault("interrupted", "已中断 OBS 目录统计")
+	case v := <-done:
+		// Ctrl+C reaches the foreground process group. If OpenSSH exits
+		// first, EOF can win this select before SIGINT is delivered.
+		// Recover only a failed interactive bridge, never replay the scan.
+		if v.err != nil && c.shellEditor != nil && c.target.Host != "" {
+			if w, ok := c.s.(*wire); ok && w.ended() {
+				return nil, fault("interrupted", fmt.Sprintf("SSH 连接中断，目录统计未完成（%v）", v.err))
 			}
-			if ctx.Err() == nil {
-				return v.report, v.err
-			}
-			return nil, fault("interrupted", "已中断 OBS 目录统计")
-		case <-ticks:
-			fmt.Fprintf(os.Stderr, "\r\x1b[2K正在统计 OBS 目录，已扫描 %d 个对象", scanned.Load())
 		}
+		if ctx.Err() == nil {
+			return v.report, v.err
+		}
+		return nil, fault("interrupted", "已中断 OBS 目录统计")
 	}
 }
 

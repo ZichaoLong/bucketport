@@ -226,6 +226,7 @@ func (d *dsRead) checkTotals(s folderTotals) error {
 // descriptor replacement, or changes to the immutable payload.
 func (d *dsRead) reindex(dry bool) (any, error) {
 	c := d.client
+	c.progress.phase("重建索引", "项", d.m.Files+d.m.Dirs)
 	if _, e := c.s.Call(Request{Op: "allow-write", Path: d.root}); e != nil {
 		return nil, e
 	}
@@ -246,6 +247,7 @@ func (d *dsRead) reindex(dry bool) (any, error) {
 	enc := json.NewEncoder(hash)
 	var size, n int64
 	if e := d.walk("", "", func(f dsFile) error {
+		c.progress.advance(1)
 		if !f.Dir {
 			size += f.Bytes
 			n++
@@ -315,12 +317,18 @@ func (d *dsRead) exportIndex(o options) (any, error) {
 	if e := enc.Encode(h); e != nil {
 		return nil, e
 	}
+	total := d.m.Files
+	if len(o.paths) > 0 {
+		total = int64(len(o.paths))
+	}
+	d.client.progress.phase("导出索引", "文件", total)
 	var n uint64
 	emit := func(f dsFile) error {
 		if f.Dir {
 			return nil
 		}
 		n++
+		d.client.progress.advance(1)
 		id := f.Number
 		if id == 0 && len(o.paths) == 0 {
 			id = n

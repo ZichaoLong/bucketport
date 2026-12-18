@@ -185,6 +185,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 			if err = writeJSON(record, run); err != nil {
 				return nil, err
 			}
+			c.progress.watch(record, run.Generation)
 			return j.resume()
 		}
 		if err = j.cleanWork(); err != nil {
@@ -248,6 +249,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	if err = writeJSON(record, run); err != nil {
 		return nil, err
 	}
+	c.progress.watch(record, run.Generation)
 	return j.resume()
 }
 
@@ -296,6 +298,7 @@ func (c *Client) probePack(key, gen string) (result error) {
 
 // Work keys are unique to this run and never reused by a later run.
 func (j packJob) cleanWork() error {
+	j.progress.phase("清理打包记录", "项", 0)
 	cursor := ""
 	for {
 		a, err := j.s.Call(Request{Op: "pack-list", Path: j.work(), Marker: cursor, Limit: 1000})
@@ -313,6 +316,7 @@ func (j packJob) cleanWork() error {
 			if err != nil && !isCode(err, "not_found") {
 				return err
 			}
+			j.progress.advance(1)
 		}
 		cursor = a.Page.Next
 		if cursor == "" {
@@ -403,14 +407,17 @@ func (j packJob) transfer() (packReceipt, error) {
 		}
 		return packReceipt{}, err
 	}
+	j.progress.transfer("扫描目录", true)
 	s, err := j.inventory()
 	if err != nil {
 		return packReceipt{}, err
 	}
+	j.progress.transfer("生成 tar", true)
 	pieces, err := j.writeParts(s, have.Pieces)
 	if err != nil {
 		return packReceipt{}, err
 	}
+	j.progress.phase("合并 tar 分段", "", 0)
 	_, finishErr := j.s.Call(Request{Op: "pack-finish", Path: j.Target, ID: j.Upload, Pieces: pieces})
 	i, err = j.stat(j.Target)
 	if err == nil && i.PackID == j.Generation && i.Size == s.TarBytes {

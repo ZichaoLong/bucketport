@@ -113,6 +113,7 @@ func (p *syncPlan) checkRecord(name string) (any, error) {
 	h := sha256.New()
 	r := bufio.NewReader(f)
 	p.result.Operation = "核对本批目标"
+	p.owner.progress.phase("复核记录", "项", 0)
 	var n int64
 	for {
 		raw, e := r.ReadBytes('\n')
@@ -159,6 +160,9 @@ func (p *syncPlan) checkRecord(name string) (any, error) {
 			}
 		}
 		h.Write(raw)
+		if n > 0 {
+			p.owner.progress.advance(1)
+		}
 		n++
 	}
 }
@@ -191,11 +195,13 @@ func (p *syncPlan) prune() error {
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	var count int64
+	p.owner.progress.phase("检查目标目录", "项", 0)
 	var visit func(string, bool) error
 	visit = func(rel string, orphan bool) error {
 		before := count
 		e := p.to.batches(rel, func(batch []Info) error {
 			for _, v := range batch {
+				p.owner.progress.advance(1)
 				key := v.Key
 				if rel != "" {
 					key = rel + "/" + key
@@ -283,6 +289,11 @@ func (p *syncPlan) prune() error {
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
+	label := "清理目标"
+	if p.dry {
+		label = "预演清理"
+	}
+	p.owner.progress.phase(label, "项", count)
 	dec := json.NewDecoder(f)
 	for range count {
 		var item filePair
@@ -303,6 +314,7 @@ func (p *syncPlan) prune() error {
 				return e
 			}
 		}
+		p.owner.progress.advance(1)
 		if dir {
 			p.result.DeletedDirs++
 		} else {

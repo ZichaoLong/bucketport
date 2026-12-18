@@ -267,7 +267,6 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 	if parent == nil {
 		parent = p.to.c
 	}
-	parent.progress.scanning()
 	p.result.Scanned += int64(len(batch))
 	_, e = parent.transferTree(func(yield func(treeFile) error) error {
 		for _, i := range batch {
@@ -276,7 +275,11 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 				k = ""
 			}
 			parent.progress.discover(i.Size)
-			if e := yield(treeFile{local: k, key: i.Key, size: i.Size, listed: i}); e != nil {
+			display := k
+			if single {
+				display = path.Base(slashName(p.from.root))
+			}
+			if e := yield(treeFile{local: k, name: display, key: i.Key, size: i.Size, listed: i}); e != nil {
 				return e
 			}
 		}
@@ -504,6 +507,7 @@ func (p *syncPlan) file(s, d syncEnd, f treeFile, old Info, exists, recoverWrite
 			return "", e
 		}
 	default:
+		s.c.activity.stage("云内复制")
 		if e = nativeCopy(s.c, sp, d.c, dp, a, exists); e != nil {
 			return "", e
 		}

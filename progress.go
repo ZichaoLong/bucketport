@@ -4,54 +4,128 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"golang.org/x/term"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/term"
 )
 
 type progress struct {
-	mu                                            sync.Mutex
+	mu                      sync.Mutex
+	since                   time.Time
+	stop, stopped           chan struct{}
+	once                    sync.Once
+	terminal, drawn, paused bool
+
+	step           progressStep
+	scannedObjects *atomic.Int64
+	meter          *fetchMeter
+	jobs           map[progressJob]bool
+
+	flow                                          string
+	tree, scanned                                 bool
 	files, done, skipped, bytes, accepted, reused int64
-	scanned, paused                               bool
 	activities                                    map[*activity]bool
-	since                                         time.Time
-	stop                                          chan struct{}
-	stopped                                       chan struct{}
-	once                                          sync.Once
-}
-type activity struct {
-	p                                          *progress
-	name, phase                                string
-	size, position, attempt, committed, reused int64
 }
 
-func startProgress(enabled bool) *progress {
-	if !enabled || !term.IsTerminal(int(os.Stderr.Fd())) {
-		return nil
-	}
-	p := &progress{activities: make(map[*activity]bool), since: time.Now(), stop: make(chan struct{}), stopped: make(chan struct{})}
-	go func() {
-		defer close(p.stopped)
-		ticker := time.NewTicker(220 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				p.draw()
-			case <-p.stop:
-				p.draw()
-				fmt.Fprintln(os.Stderr)
-				return
-			}
+type activity struct {
+	p                          *progress
+	name, phase                string
+	job                        progressJob
+	since, transferring        time.Time
+	size, checkSize, position  int64
+	attempt, committed, reused int64
+}
+
+func progressLabel(args []string, o options) string {
+	switch args[0] {
+	case "cp", "sync", "mv":
+		if o.b["dry-run"] {
+			return "预演"
 		}
-	}()
+		return "检查路径"
+	case "tar", "pack":
+		if o.b["extract"] {
+			return "准备解包"
+		}
+		return "准备打包"
+	case "checksum":
+		return "核对文件"
+	case "object":
+		if len(args) > 1 && args[1] == "checksum" {
+			return "核对对象"
+		}
+	case "bundle":
+		return "检查 bundle"
+	case "prefetch":
+		return "等待预取"
+	case "rm":
+		return "检查删除范围"
+	case "du":
+		return "统计目录"
+	}
+	return ""
+}
+
+// A journalled job can be inspected from another terminal even if stderr
+// is redirected. A short command never draws or writes a progress snapshot.
+func startProgress(enabled bool) *progress {
+	p := &progress{terminal: enabled && term.IsTerminal(int(os.Stderr.Fd())), activities: make(map[*activity]bool), since: time.Now(), stop: make(chan struct{}), stopped: make(chan struct{})}
+	go p.run()
 	return p
 }
+
+func (p *progress) run() {
+	defer close(p.stopped)
+	ticker := time.NewTicker(350 * time.Millisecond)
+	defer ticker.Stop()
+	live := liveProgress{}
+	defer live.close()
+	var next time.Time
+	for {
+		select {
+		case now := <-ticker.C:
+			p.mu.Lock()
+			if p.terminal && !p.paused {
+				fmt.Fprint(os.Stderr, "\r\x1b[2K", p.frame(now).render(columns(os.Stderr)-1, true))
+				p.drawn = true
+			}
+			if now.Before(next) {
+				p.mu.Unlock()
+				continue
+			}
+			lines := p.snapshots(now)
+			p.mu.Unlock()
+			if len(lines)+len(live) > 0 {
+				live.update(lines)
+				next = now.Add(2 * time.Second)
+			}
+		case <-p.stop:
+			if p.drawn {
+				fmt.Fprint(os.Stderr, "\r\x1b[2K")
+			}
+			return
+		}
+	}
+}
+
+func (p *progress) watch(journal, token string) {
+	if p == nil || token == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.jobs == nil {
+		p.jobs = make(map[progressJob]bool)
+	}
+	p.jobs[progressJob{journal, token}] = true
+	p.mu.Unlock()
+}
+
 func (p *progress) close() {
 	if p != nil {
 		p.once.Do(func() { close(p.stop); <-p.stopped })
@@ -62,13 +136,6 @@ func (p *progress) discover(n int64) {
 		p.mu.Lock()
 		p.files++
 		p.bytes += n
-		p.mu.Unlock()
-	}
-}
-func (p *progress) scanning() {
-	if p != nil {
-		p.mu.Lock()
-		p.scanned = false
 		p.mu.Unlock()
 	}
 }
@@ -83,17 +150,32 @@ func (p *progress) start(name string, size int64) *activity {
 	if p == nil {
 		return nil
 	}
-	a := &activity{p: p, name: filepath.Base(name), size: size, phase: "扫描"}
+	a := &activity{p: p, name: filepath.Base(name), size: size, phase: "检查文件", since: time.Now()}
 	p.mu.Lock()
 	p.activities[a] = true
 	p.mu.Unlock()
 	return a
 }
+func (a *activity) watch(journal, token string) {
+	if a == nil || token == "" {
+		return
+	}
+	a.p.mu.Lock()
+	a.job = progressJob{journal, token}
+	a.p.mu.Unlock()
+}
+
 func (a *activity) stage(phase string) {
 	if a != nil {
 		a.p.mu.Lock()
-		a.phase = phase
-		a.position = 0
+		if a.phase != phase {
+			a.since = time.Now()
+			a.phase = phase
+			a.position = 0
+		}
+		if (phase == "上传" || phase == "下载") && a.transferring.IsZero() {
+			a.transferring = a.since
+		}
 		a.p.mu.Unlock()
 	}
 }
@@ -139,6 +221,13 @@ func (t *attemptProgress) finish(ok bool) {
 	}
 	a.attempt -= t.n
 }
+func (a *activity) commit(n int64) {
+	if a != nil {
+		a.p.mu.Lock()
+		a.committed += n
+		a.p.mu.Unlock()
+	}
+}
 func (a *activity) credited(n int64) {
 	if a != nil {
 		a.p.mu.Lock()
@@ -163,44 +252,6 @@ func (a *activity) end(ok, skip bool) {
 			p.reused += max(0, a.size-a.reused-a.committed)
 		}
 	}
-}
-func (p *progress) draw() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.paused {
-		return
-	}
-	count, reused := p.accepted, p.reused
-	var focus *activity
-	for a := range p.activities {
-		count += a.committed + a.attempt
-		reused += a.reused
-		if focus == nil || a.size > focus.size {
-			focus = a
-		}
-	}
-	secs := max(time.Since(p.since).Seconds(), 0.001)
-	total := "扫描中"
-	if p.scanned {
-		total = fmt.Sprintf("%d", p.files)
-	} else {
-		total = fmt.Sprintf("已发现%d", p.files)
-	}
-	phase := ""
-	if focus != nil {
-		pos := focus.committed + focus.attempt + focus.reused
-		if strings.Contains(focus.phase, "哈希") || focus.phase == "扫描" {
-			pos = focus.position
-		}
-		phase = fmt.Sprintf("  %s %s %.1f/%.1f MiB", focus.phase, strings.Map(func(r rune) rune {
-			if r < 32 || r == 127 {
-				return '?'
-			}
-			return r
-		}, focus.name), float64(pos)/(1<<20), float64(focus.size)/(1<<20))
-	}
-	line := fmt.Sprintf("已处理 %d/%s 文件  跳过 %d  %.2f/%.2f MiB（复用 %.2f）  %.1f 文件/s  %.1f MiB/s%s", p.done, total, p.skipped, float64(count+reused)/(1<<20), float64(p.bytes)/(1<<20), float64(reused)/(1<<20), float64(p.done)/secs, float64(count)/(1<<20)/secs, phase)
-	fmt.Fprint(os.Stderr, "\r\x1b[2K", clipped(line, columns(os.Stderr)-1))
 }
 
 type observedReader struct {

@@ -31,11 +31,15 @@ Check `bucketport version`, `bucketport help bundle` and the selected station or
 - Supply a publisher's `--sha256` when available. `--verify` adds one complete, pinned OBS read after publication. A receipt includes the source SHA-256 even when metadata lacks it. Use `checksum` for an independent read.
 - Resume with the same client, space, destination and options. A fresh signed link may require reading the source prefix again. Confirm intent before `fetch --abort obs:DEST`, which drops the unfinished upload and its journal while keeping published objects. See [transfer rules](../../docs/INTERFACE.md#fetch-传输边界).
 
-## Batch ingestion and tar export
+## Batch ingestion, packing and extraction
 
 - For ordinary files, repeat `sync` to the same destination. For a new bundle from an OBS directory, use `bundle create obs:source obs:another-target --dry-run`. Keep roots disjoint and the input stable. Data flows through this client.
 - For directory batches, create once. Use `bundle append local:./batch02 obs:images --dry-run` before appending. Match relative paths. Repeated paths must have identical bytes. Reserve `bundle replace` for a complete replacement. Keep sources until the receipt, inventory, `bundle verify` and sample restores match. Do not remove any originals without permission. See [limits and inherited shards](../../docs/BUNDLE.md).
 - To export a directory or bundle without OBS write access use `tar obs:images local:./images.tar`. Repeat to resume. For pipes, enable pipefail and use `bucketport tar obs:images --stdout` outside the shell. Check all exit codes.
+
+- To pack directly from local storage, use `tar local:./images obs:images.tar`. To restore ordinary files into a **new** directory use `tar -x obs:images.tar local:./restored`, `tar -x local:./images.tar.zst obs:restored` or `tar -x obs:images.tar obs:restored`. At least one endpoint must be OBS. OBS-to-OBS data travels through the client. Never assume an atomic tree update.
+- Use `--dry-run` to inspect totals. Extraction previews read the entire archive. Reject links, duplicates, unsafe paths and special entries. For a retry keep both endpoints unchanged. The same client rereads and verifies prior output. Discarding state keeps published files. See [tar limits and recovery](../../docs/USER.md#打包与解包).
+- In a second terminal `pending` can show recent progress for checkpointed tasks. For automation rely on the command's exit status and JSON result.
 
 ## Choose the smallest change
 

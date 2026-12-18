@@ -17,6 +17,8 @@ Bucketport 帮助用户把文件搬到 OBS，释放磁盘空间，也让训练�
 | 随时替换、移动或分享单个文件 | `cp`、`cp -r` | 原文件对应的对象。已有 Parquet、tar、压缩包都按普通文件保存 |
 | 反复补齐普通目录的副本 | `sync local:./runs/ obs:runs/ --dry-run` 预览后执行 | 普通对象。同名文件按大小和修改时间更新，默认保留目标独有文件 |
 | 分批归档，原文件已从本地移走 | 首批 `bundle create`，后续 `bundle append` | 旧分片保留，新增分片和合并后的索引 |
+| 打包上传，本地空间有限 | `tar local:./images obs:images.tar` | 一个标准 tar，边打包边上传 |
+| 逐个使用、替换归档里的文件 | `tar -x obs:images.tar obs:restored` | 普通目录，文件逐个发布。也可读取本地归档或解到本地 |
 | 打包下载，不占用 OBS 目标空间 | `tar obs:images local:./images.tar` | 本地得到标准 tar |
 | 保存大量稳定的小文件，日后按路径读取 | `bundle create local:./images obs:images` | 索引和分片。Bucketport 按索引还原目录 |
 | 交给浏览器或通用解包工具 | `tar obs:images obs:images.tar` 再 `link obs:images.tar` | 一个可以下载的标准 tar，额外占用 OBS 空间 |

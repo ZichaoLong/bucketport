@@ -127,11 +127,12 @@ func dsHash(data []byte) string                 { x := sha256.Sum256(data); retu
 
 // Identical immutable writes can be adopted after an interrupted or concurrent build.
 func (c *Client) dsPut(key string, data []byte) (dsObject, error) {
-	return c.dsPutHash(key, data, dsHash(data))
+	return c.dsPutHash(key, data, dsHash(data), false)
 }
-func (c *Client) dsPutHash(key string, data []byte, hash string) (dsObject, error) {
+func (c *Client) dsPutHash(key string, data []byte, hash string, shard bool) (dsObject, error) {
 	obj := dsObject{Hash: hash, Bytes: int64(len(data))}
 	id, e := c.stat(key)
+	reused := e == nil
 	if isCode(e, "not_found") {
 		if c.immutableDataset != "" && within(key, c.immutableDataset) {
 			return obj, fault("conflict", "published bundle differs; choose a fresh destination")
@@ -148,13 +149,16 @@ func (c *Client) dsPutHash(key string, data []byte, hash string) (dsObject, erro
 	if !verified(id, hash, obj.Bytes) {
 		return obj, fault("conflict", "different content already published at "+key)
 	}
+	if shard {
+		c.progress.shard(obj.Bytes, reused)
+	}
 	obj.ETag = id.ETag
 	obj.Version = id.Version
 	return obj, nil
 }
 func (c *Client) dsPutBlob(root, kind string, data []byte) (dsObject, error) {
 	hash := dsHash(data)
-	return c.dsPutHash(dsBlobPath(root, kind, hash), data, hash)
+	return c.dsPutHash(dsBlobPath(root, kind, hash), data, hash, kind == "shards")
 }
 
 type dsRead struct {

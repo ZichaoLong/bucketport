@@ -140,11 +140,7 @@ func (j packJob) orderedTar(inventory func(bool, func(Info, []byte) error) (pack
 			if e := emit(v.data); e != nil {
 				return e
 			}
-			if act != nil {
-				act.p.mu.Lock()
-				act.committed += v.n
-				act.p.mu.Unlock()
-			}
+			act.commit(v.n)
 			if v.last {
 				if digest != nil && hex.EncodeToString(digest.Sum(nil)) != v.i.SHA {
 					return fail("bundle member digest mismatch %s", v.i.Key)
@@ -206,6 +202,7 @@ func (j packJob) orderedTar(inventory func(bool, func(Info, []byte) error) (pack
 }
 func (x *tarExport) stream(start int64, write func([]byte) error) error {
 	j := x.job
+	j.progress.transfer("生成 tar", true)
 	s, e := j.orderedTar(x.localInventory, start, write)
 	if e != nil {
 		return e
@@ -214,7 +211,8 @@ func (x *tarExport) stream(start int64, write func([]byte) error) error {
 		return fault("conflict", "目录清单已变化，未完成导出。请检查源和 pending")
 	}
 	if j.tarSource == nil {
-		latest, e := j.directorySnapshot(j.Source, nil)
+		j.progress.phase("复查源目录", "项", 0)
+		latest, e := j.directorySnapshot(j.Source, func(Info) error { j.progress.advance(1); return nil })
 		if e != nil {
 			return e
 		}
@@ -283,6 +281,7 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 	reader.tarSource, reader.tarRelative = d, rel
 	j := packJob{Client: &reader, packRun: packRun{Source: src}}
 	x := tarExport{job: j}
+	c.progress.transfer("扫描目录", true)
 	s, e := x.localInventory(true, nil)
 	if e != nil {
 		return nil, e

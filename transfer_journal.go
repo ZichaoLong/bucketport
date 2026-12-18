@@ -191,6 +191,7 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 	if e != nil {
 		return nil, e
 	}
+	p.owner.progress.watch(file, j.state.ID)
 	success = true
 	return j, nil
 }
@@ -273,6 +274,11 @@ func (j *transferJournal) each(fn func(filePair) error) error {
 func absent(e error) bool { return errors.Is(e, os.ErrNotExist) || isCode(e, "not_found") }
 func (p *syncPlan) cleanupMove(resume bool) error {
 	j := p.journal
+	total := p.result.Scanned
+	if resume {
+		total = 0
+	}
+	p.owner.progress.phase("核验两端", "文件", total)
 	// No source removal until every destination has been checked.
 	if err := p.movePages(false); err != nil {
 		return err
@@ -293,6 +299,9 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 			return e
 		}
 		e := p.from.matches(rel, pair.Source)
+		if e == nil || resume && absent(e) {
+			p.owner.progress.advance(1)
+		}
 		if resume && absent(e) {
 			return nil
 		}
@@ -318,6 +327,7 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 	if err = writeJSON(j.path, j.state); err != nil {
 		return err
 	}
+	p.owner.progress.phase("清理源", "文件", total)
 	if err := p.movePages(true); err != nil {
 		return err
 	}
@@ -338,6 +348,7 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 		if dir {
 			p.result.DeletedDirs++
 		} else {
+			p.owner.progress.advance(1)
 			p.result.Deleted++
 			p.result.DeletedBytes += pair.Source.Info.Size
 		}

@@ -2,11 +2,8 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/term"
 )
 
 type fetchReceipt struct {
@@ -60,43 +57,34 @@ func (r fetchReceipt) print() {
 }
 
 type fetchMeter struct {
-	stream                                  bool
-	phase                                   atomic.Value
-	size, download, upload, reused, checked atomic.Int64
+	stream                                              bool
+	phase                                               atomic.Value
+	size, download, upload, reused, checked, checkStart atomic.Int64
 }
 
-func (m *fetchMeter) start(enabled bool) func() {
-	if !enabled || !term.IsTerminal(int(os.Stderr.Fd())) {
-		return func() {}
+// Keep stream reads, uploaded parts and verified bytes distinct. A transfer
+// need not have a known length, and resumed bytes are not a bandwidth sample.
+func (m *fetchMeter) describe(f *progressFrame, now time.Time) {
+	f.label = m.phase.Load().(string)
+	size := m.size.Load()
+	if f.label == "回读校验" {
+		f.value, f.total, f.unit = m.checked.Load(), size, byteUnit
+		f.rate = float64(f.value) / max(0.001, now.Sub(time.Unix(0, m.checkStart.Load())).Seconds())
+		return
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		start := time.Now()
-		ticker := time.NewTicker(400 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				fmt.Fprint(os.Stderr, "\r\x1b[2K")
-				return
-			case <-ticker.C:
-			}
-			seconds := time.Since(start).Seconds()
-			up, down, reuse, size := m.upload.Load(), m.download.Load(), m.reused.Load(), m.size.Load()
-			phase := m.phase.Load().(string)
-			tail := ""
-			if phase == "回读校验" {
-				tail = fmt.Sprintf("  %s/%s", readableSize(m.checked.Load()), readableSize(size))
-			} else if size > reuse+up && up > 0 {
-				tail = fmt.Sprintf("  剩余约 %.0fs", seconds*float64(size-reuse-up)/float64(up))
-			}
-			reading := "下载"
-			if m.stream {
-				reading = "读取"
-			}
-			fmt.Fprintf(os.Stderr, "\r\x1b[2K%s  "+reading+" %s %.1f MiB/s  上传 %s %.1f MiB/s  复用 %s%s", phase, readableSize(down), float64(down)/(1<<20)/seconds, readableSize(up), float64(up)/(1<<20)/seconds, readableSize(reuse), tail)
-		}
-	}()
-	return func() { close(stop); <-done }
+	f.unit = byteUnit
+	up, down, reuse := m.upload.Load(), m.download.Load(), m.reused.Load()
+	f.value, f.total, f.reused = up+reuse, size, reuse
+	f.rate = float64(up) / max(0.001, f.elapsed.Seconds())
+	label := "下载"
+	if m.stream {
+		label = "读取"
+	}
+	if f.label == "传输" {
+		f.label = "上传"
+	}
+	f.input = label + " " + shortBytes(down)
+	if down > 0 {
+		f.inputRate = label + "速度 " + shortBytes(int64(float64(down)/max(0.001, f.elapsed.Seconds()))) + "/s"
+	}
 }

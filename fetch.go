@@ -99,7 +99,11 @@ func (s fetchState) fingerprint() string {
 }
 func (j *fetchJob) save() error {
 	j.cp.Integrity = j.cp.fingerprint()
-	return writeJSON(j.journal, j.cp)
+	if err := writeJSON(j.journal, j.cp); err != nil {
+		return err
+	}
+	j.c.progress.watch(j.journal, j.cp.ID)
+	return nil
 }
 func (j *fetchJob) load(abort bool) (bool, error) {
 	var cp fetchState
@@ -179,6 +183,15 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (result any, err er
 			return nil, fail("请选择文件名，目标已是目录")
 		}
 	}
+	j.meter.size.Store(s.Size)
+	j.meter.phase.Store("检查")
+	if !abort {
+		c.progress = startProgress(display)
+		defer func() { c.progress.close(); c.progress = nil }()
+		c.progress.mu.Lock()
+		c.progress.meter = j.meter
+		c.progress.mu.Unlock()
+	}
 	resume := false
 	if !dry {
 		release, err := c.useCheckpoints()
@@ -212,11 +225,8 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (result any, err er
 		return nil, err
 	}
 	j.meter.size.Store(s.Size)
-	j.meter.phase.Store("检查")
-	if !dry {
-		defer j.meter.start(display)()
-	}
 	if resume {
+		c.progress.watch(j.journal, s.ID)
 		if j.input != nil && display && s.SHA != "" {
 			fmt.Fprintln(os.Stderr, "正在核对上一次上传，本次不会再次运行程序或读取输入")
 		}
@@ -370,6 +380,7 @@ func (j *fetchJob) confirm(i Info, uncertain bool) (any, error) {
 		}
 	}
 	if s.Verify {
+		j.meter.checkStart.Store(time.Now().UnixNano())
 		j.meter.phase.Store("回读校验")
 		j.meter.size.Store(i.Size)
 		opts := options{v: map[string]string{"etag": i.ETag}}

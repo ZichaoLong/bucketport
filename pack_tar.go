@@ -56,20 +56,26 @@ func packHeader(i Info) ([]byte, error) {
 		i.Version != "" && (!validID(i.Version) || badChars(i.Version)) {
 		return nil, fail("invalid OBS member %q", i.Key)
 	}
-	h := tar.Header{Name: i.Key, Size: i.Size, Typeflag: tar.TypeReg, Mode: 0644, Format: tar.FormatPAX}
-	if strings.HasSuffix(i.Key, "/") {
-		if i.Size != 0 {
-			return nil, fail("OBS 目录标记 %q 含有正文，无法表示为 tar 目录", i.Key)
-		}
-		h.Typeflag, h.Mode = tar.TypeDir, 0755
-	}
+	var tm time.Time
 	if i.Modified != "" {
 		t, err := time.Parse(time.RFC3339, i.Modified)
 		if err != nil {
 			return nil, fail("invalid OBS modification time for %q", i.Key)
 		}
-		h.ModTime = t.UTC()
+		tm = t.UTC()
 	}
+	return makeTarHeader(i.Key, i.Size, tm)
+}
+
+func makeTarHeader(key string, size int64, tm time.Time) ([]byte, error) {
+	h := tar.Header{Name: key, Size: size, Typeflag: tar.TypeReg, Mode: 0644, Format: tar.FormatPAX}
+	if strings.HasSuffix(key, "/") {
+		if size != 0 {
+			return nil, fail("OBS 目录标记 %q 含有正文，无法表示为 tar 目录", key)
+		}
+		h.Typeflag, h.Mode = tar.TypeDir, 0755
+	}
+	h.ModTime = tm
 	var b bytes.Buffer
 	err := tar.NewWriter(&b).WriteHeader(&h)
 	return b.Bytes(), err
@@ -367,7 +373,8 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 						if e != nil {
 							return e
 						}
-						_, e = j.tarSource.readAt(f, out, off)
+						n, e := j.tarSource.readAt(f, out, off)
+						reader.activity.commit(int64(n))
 						return e
 					}
 					err := reader.readBlockInto(remote, i, off, out, &checksumReceipt{})

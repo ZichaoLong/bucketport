@@ -1,5 +1,11 @@
 # 兼容性与传输验收
 
+## v4.2.0 进度与归档
+
+- `go test -count=1 ./...`、`go test -race -count=1 ./...` 和 `go vet ./...`。检查 tar 结束标记、压缩帧、特殊成员、越界、同名冲突、复用前的内容与目录身份核验。`python3 tests/terminal.py ./bucketport` 检查 shell 欢迎页、首页帮助、命令顺序和专页用法。
+- 在具备读写权限的个人测试空间运行 `python3 tests/tar_live.py ./bucketport --profile PROFILE`。需要系统 tar 和 zstd。使用随机前缀，检查六个方向、预演、标准输出、压缩归档、拒绝覆盖、坏包和断点清理。Linux 上还会中断测试子进程，验证 `pending` 的进度和重跑复用。测试产生 OBS 请求与流量。
+- 在终端检查大文件、目录和 bundle 的阶段、百分比及窄屏显示。核对 `--json`、重定向与管道中的数据不含进度行。
+
 ## v4.1.0 共享目录和断点
 
 - 在交互终端、管道、SSH 和本地个人配置验证无参数入口及显式 shell。用 `python3 tests/terminal.py ./bucketport` 检查提示、帮助、补全和退出。用 `PYTHONPATH=python python3 tests/test_python.py` 验证 Python 接口。

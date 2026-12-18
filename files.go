@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"path"
 	"slices"
 	"strings"
@@ -283,8 +282,10 @@ func (c *Client) files(a []string, o options) (any, bool, error) {
 			if d != nil {
 				files, dirs, n = d.m.Files, d.m.Dirs, d.m.Bytes
 			} else if o.b["recursive"] {
+				c.progress.phase("预演删除", "对象", 0)
 				seen := false
 				e := c.walkEntries(p, func(k string, i Info) error {
+					c.progress.found(i.Size)
 					seen = true
 					if hiddenDatasetPath(k) || protectedShard(k) {
 						return fail("目录中含受保护的对象，请单独处理")
@@ -371,7 +372,8 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 		if f.Dir || o.v["etag"] != "" || o.v["version-id"] != "" {
 			return nil, fail("bundle 内文件使用逻辑 SHA-256。对象版本请用 object checksum")
 		}
-		if e := d.copyFile(f, io.Discard); e != nil {
+		c.progress.phase("计算 SHA-256", byteUnit, f.Bytes)
+		if e := d.copyFile(f, progressSink{c.progress}); e != nil {
 			return nil, e
 		}
 		return checksumReceipt{Path: p, Bytes: f.Bytes, SHA: f.Hash}, nil
@@ -393,7 +395,9 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 			return r, nil
 		}
 		groups := map[string]duCount{}
+		c.progress.phase("扫描 bundle 索引", "项", d.m.Files+d.m.Dirs)
 		e = d.walk("", "", func(file dsFile) error {
+			c.progress.advance(1)
 			if file.Dir || rel != "" && !within(file.Path, rel) {
 				return nil
 			}

@@ -213,6 +213,9 @@ func (p *syncPlan) movePages(clean bool) error {
 					err = nil
 				}
 			}
+			if err == nil && !clean {
+				p.owner.progress.advance(1)
+			}
 			return err
 		})
 		if err != nil {
@@ -249,6 +252,7 @@ func (p *syncPlan) movePages(clean bool) error {
 			if err != nil {
 				return err
 			}
+			p.owner.progress.advance(1)
 			p.result.Deleted++
 			p.result.DeletedBytes += pair.Source.Info.Size
 		}

@@ -282,6 +282,7 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	var choices string
 	execMode := slices.Contains(before, "--exec")
 	stdinMode := slices.Contains(before, "--stdin")
+	extract := slices.Contains(before, "-x") || slices.Contains(before, "--extract")
 	if execMode && !flags {
 		return nil, false
 	}
@@ -344,8 +345,15 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			if len(pos) > 1 && strings.HasPrefix(pos[1], "local:") && obsOnlyFlag(cmd, flag) {
 				continue
 			}
-			if cmd == "tar" && ((flag == "stdout" && (c != nil || len(pos) > 2 || slices.Contains(before, "--abort") || slices.Contains(before, "--json"))) || (flag == "abort" && slices.Contains(before, "--stdout"))) {
-				continue
+			if cmd == "tar" {
+				stdout, dry, abort := slices.Contains(before, "--stdout"), slices.Contains(before, "--dry-run"), slices.Contains(before, "--abort")
+				if flag == "stdout" && (c != nil || len(pos) > 2 || extract || dry || abort || slices.Contains(before, "--json") || strings.HasPrefix(sub, "local:")) ||
+					flag == "abort" && (dry || stdout) || flag == "dry-run" && (abort || stdout) || flag == "extract" && (extract || stdout) {
+					continue
+				}
+				if flag == "extract" {
+					choices += " -x"
+				}
 			}
 			if cmd == "sync" && ((flag == "ignore-existing" && slices.Contains(before, "--size-only")) || (flag == "size-only" && slices.Contains(before, "--ignore-existing"))) {
 				continue
@@ -437,13 +445,19 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			items, local = pathMatches(c, targetPath, word, false)
 		}
 	case pathAt(pos) != noPath:
-		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && len(pos) == 1 || recursive && cmd == "cp"
+		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "tar" && (len(pos) == 1 && !extract || len(pos) == 2 && extract) || recursive && cmd == "cp"
 		role := pathAt(pos)
-		if cmd == "tar" && len(pos) == 2 {
+		if cmd == "tar" {
 			if slices.Contains(before, "--stdout") {
-				return nil, false
+				if len(pos) > 1 {
+					return nil, false
+				}
+				role = remotePath
+			} else if len(pos) == 2 && strings.HasPrefix(pos[1], "local:") {
+				role = targetPath
+			} else if word == "" || len(pos) == 2 {
+				role = sourcePath
 			}
-			role = sourcePath
 		}
 		if (role == copyPath || cmd == "sync") && len(pos) == 2 && strings.HasPrefix(pos[1], "local:") {
 			role = targetPath

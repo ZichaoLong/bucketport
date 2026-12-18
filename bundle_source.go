@@ -87,7 +87,8 @@ func (b *dsBuild) checkRemote() error {
 	if b.remote == "" {
 		return nil
 	}
-	id, e := b.c.directorySnapshot(b.remote, nil)
+	b.progress.phase("复查 OBS 源", "对象", 0)
+	id, e := b.c.directorySnapshot(b.remote, func(Info) error { b.progress.advance(1); return nil })
 	if e != nil {
 		return e
 	}

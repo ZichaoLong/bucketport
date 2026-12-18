@@ -17,15 +17,16 @@ type movePlan struct {
 	Files      []string
 }
 type pendingItem struct {
-	Busy   bool   `json:"busy"`
-	Bytes  int64  `json:"completed_bytes,omitempty"`
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Target string `json:"target"`
-	Advice string `json:"next"`
-	file   string
-	token  string
-	loc    locator
+	Progress string `json:"progress,omitempty"`
+	Busy     bool   `json:"busy"`
+	Bytes    int64  `json:"completed_bytes,omitempty"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Target   string `json:"target"`
+	Advice   string `json:"next"`
+	file     string
+	token    string
+	loc      locator
 }
 type pendingList []pendingItem
 
@@ -35,7 +36,10 @@ func (l pendingList) print() {
 		return
 	}
 	for _, r := range l {
-		fmt.Printf("%s  %-8s  %s\n    %s\n", r.ID, r.Kind, r.Target, r.Advice)
+		fmt.Printf("%s  %-8s  %s\n    %s\n", r.ID, r.Kind, safeLabel(r.Target), r.Advice)
+		if r.Progress != "" {
+			fmt.Printf("    %s\n", r.Progress)
+		}
 		if r.Bytes > 0 {
 			fmt.Printf("    已确认 %s\n", readableSize(r.Bytes))
 		}
@@ -145,6 +149,20 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		r.token = s.ID
 		args = []string{loc.Target, loc.Source, loc.Tag}
 		r.Kind = "bundle"
+	case "tar-jobs":
+		var j tarState
+		if err = readJSON(p, &j); err != nil {
+			return
+		}
+		if !j.valid() {
+			return r, fail("tar 断点无效")
+		}
+		r.Kind = j.Action
+		r.Target = j.Target
+		r.token = j.ID
+		loc = locator{Source: j.Source, Target: j.Target}
+		args = []string{j.Action, j.Target}
+		r.Advice = "重跑原命令核对并继续。放弃任务会保留已写出的文件"
 	case "tar-runs":
 		var s packRun
 		if err = readJSON(p, &s); err != nil {
@@ -207,6 +225,10 @@ func (c *Client) pending(a []string) (any, error) {
 					done()
 				}
 			}
+			r.Progress = r.live()
+			if r.Progress != "" {
+				r.Advice = "任务正在运行"
+			}
 			list = append(list, r)
 		}
 	}
@@ -264,6 +286,17 @@ func (c *Client) discardPending(r pendingItem) error {
 		return fail("任务已改变，请重新查看 pending")
 	}
 	switch r.Kind {
+	case "tar-upload", "tar-extract":
+		var j tarState
+		if e = readJSON(p, &j); e != nil {
+			return e
+		}
+		if !j.valid() || j.ID != r.token || j.Target != r.Target {
+			return fail("tar 任务已变化")
+		}
+		if e = c.abortTarPart(j); e != nil {
+			return e
+		}
 	case "stream", "fetch":
 		j := fetchJob{c: c, journal: p, cp: fetchState{Path: l.Target}}
 		ok, err := j.load(true)

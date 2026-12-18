@@ -183,6 +183,8 @@ func (c *Client) datasetCommand(a []string, o options) (any, error) {
 	return nil, fail("unknown bundle action %q", a[0])
 }
 func (d *dsRead) verify(data bool) (any, error) {
+	prog := d.client.progress
+	prog.phase("核验索引", "项", d.m.Files+d.m.Dirs)
 	cached, err := d.cachedMap()
 	if err != nil {
 		return nil, err
@@ -195,6 +197,7 @@ func (d *dsRead) verify(data bool) (any, error) {
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
 	e := d.walk("", "", func(f dsFile) error {
+		prog.advance(1)
 		if e := totals.addFile(f); e != nil {
 			return e
 		}
@@ -238,15 +241,24 @@ func (d *dsRead) verify(data bool) (any, error) {
 			return nil, fail("cached file map differs from index")
 		}
 	}
+	prog.phase("核验目录统计", "", 0)
 	if e = d.checkTotals(totals); e != nil {
 		return nil, e
 	}
-	if e = readSamplePages(d.client, d.m.storage(d.root), d.m.SamplePages, d.m.Samples, func(dsSample) error { return nil }); e != nil {
+	prog.phase("核验采样清单", "条", int64(d.m.Samples))
+	if e = readSamplePages(d.client, d.m.storage(d.root), d.m.SamplePages, d.m.Samples, func(dsSample) error { prog.advance(1); return nil }); e != nil {
 		return nil, e
 	}
 	queue := make(chan dsObject, len(objects))
+	var bytes int64
 	for _, obj := range objects {
+		bytes += obj.Bytes
 		queue <- obj
+	}
+	if data {
+		prog.phase("回读校验分片", byteUnit, bytes)
+	} else {
+		prog.phase("核验分片", "片", int64(len(objects)))
 	}
 	close(queue)
 	var wg sync.WaitGroup
@@ -269,6 +281,11 @@ func (d *dsRead) verify(data bool) (any, error) {
 				if err := d.verifyShard(&worker, obj, data); err != nil {
 					once.Do(func() { first = err; close(stop) })
 					return
+				}
+				if data {
+					prog.shard(obj.Bytes, false)
+				} else {
+					prog.advance(1)
 				}
 			}
 		}()

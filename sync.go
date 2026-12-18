@@ -256,7 +256,7 @@ func interactive(o options) bool {
 	return !o.b["json"] && !o.b["dry-run"] && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
 }
 func (c *Client) ask(msg string) (string, error) {
-	if p := c.progress; p != nil {
+	if p := c.progress; p != nil && p.terminal {
 		p.mu.Lock()
 		p.paused = true
 		fmt.Fprint(os.Stderr, "\r\x1b[2K")
@@ -581,6 +581,19 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 			}()
 		}
 	}
+	label := "云内复制"
+	if src.c == nil {
+		label = "上传"
+	} else if dst.c == nil {
+		label = "下载"
+	}
+	if op == "sync" {
+		label = "同步"
+	}
+	if p.dry {
+		label = "预演" + label
+	}
+	c.progress.transfer(label, si.Dir)
 	if p.journal != nil && p.journal.state.Cleaning {
 		err = p.cleanupMove(true)
 	} else if si.Dir {

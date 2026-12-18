@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -92,8 +93,13 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 			return yield(datasetRelative(rel, v.Path), v)
 		})
 	}
+	prog := d.client.progress
+	prog.phase("检查本地空间", "文件", 0)
 	var names []string
 	e = visit(func(name string, v dsFile) error {
+		if !v.Dir {
+			prog.found(v.Bytes)
+		}
 		if runtime.GOOS != "linux" {
 			n := name
 			if v.Dir {
@@ -130,7 +136,19 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 	d.cache = newDatasetCache(256 << 20)
 	d.cache.flightLimit = 64 << 20
 	d.reorder = true
-	write := func(name string, v dsFile) error {
+	if f.Dir {
+		prog.phase("恢复文件", "文件", plan.Files)
+	} else {
+		prog.phase("恢复文件", byteUnit, f.Bytes)
+	}
+	write := func(name string, v dsFile) (result error) {
+		if f.Dir && !v.Dir {
+			defer func() {
+				if result == nil {
+					prog.advance(1)
+				}
+			}()
+		}
 		if v.Dir {
 			dir, err := openUnder(root, name)
 			if err != nil {
@@ -182,7 +200,11 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 		if planOp.policy == "stop" {
 			return fail("操作已停止")
 		}
-		return publishMember(dir, path.Base(name), member, &dsMemberReader{d: d, f: v}, ow, d.client.checkpointBase())
+		var input io.Reader = &dsMemberReader{d: d, f: v}
+		if !f.Dir && prog != nil {
+			input = observedReader{input, prog.advance}
+		}
+		return publishMember(dir, path.Base(name), member, input, ow, d.client.checkpointBase())
 	}
 	if f.Dir && rel == "" {
 		e = d.inShardOrder(visit, write)
@@ -198,6 +220,7 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 		return planOp.result, nil
 	}
 	if o.b["move-out"] {
+		prog.phase("核验本地文件", "文件", plan.Files)
 		if e = visit(func(name string, v dsFile) error {
 			if v.Dir {
 				return nil
@@ -214,6 +237,7 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 			if !ok {
 				return fail("本地文件发生变化，保留 bundle")
 			}
+			prog.advance(1)
 			return nil
 		}); e != nil {
 			return nil, e

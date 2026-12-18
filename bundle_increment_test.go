@@ -18,7 +18,7 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		render func(*bytes.Buffer) error
 		words  []string
 	}{
-		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "管理文件"}},
+		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "管理文件", "生成临时下载链接", "打包，可反向", "解包，也支持"}},
 		{"groups", func(b *bytes.Buffer) error { return printCommandGroups(b, true) }, []string{"pwd ls", "cp mv", "mkdir rmdir", "bundle prefetch", "status"}},
 	} {
 		var out bytes.Buffer

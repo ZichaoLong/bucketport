@@ -102,7 +102,9 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 	var batches [][32]byte
 	var keys []string
 	var order, protected bool
+	c.progress.phase("检查删除范围", "对象", 0)
 	e := c.walkEntries(p, func(k string, _ Info) error {
+		c.progress.advance(1)
 		if k == path.Join(p, orderMarker) {
 			order = true
 		}
@@ -153,6 +155,7 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 	if len(batches) == 0 {
 		return c.deleteKeys(keys)
 	}
+	c.progress.phase("删除", "对象", int64(len(batches)*width+len(keys)))
 	batches = append(batches, pageID(keys))
 	keys = keys[:0]
 	removed := 0
@@ -160,7 +163,7 @@ func (c *Client) remove(p string, recursive bool) (any, error) {
 		if len(batches) == 0 || pageID(keys) != batches[0] {
 			return fail("目录清单已变化，停止删除")
 		}
-		if _, err := c.deleteKeys(keys); err != nil {
+		if _, err := c.deleteBatch(keys); err != nil {
 			return err
 		}
 		removed += len(keys)
@@ -243,6 +246,10 @@ func (c *Client) removePublication(d *dsRead) (any, error) {
 	return map[string]int{"removed": ret["removed"] + 1}, nil
 }
 func (c *Client) deleteKeys(files []string) (map[string]int, error) {
+	c.progress.phase("删除", "对象", int64(len(files)))
+	return c.deleteBatch(files)
+}
+func (c *Client) deleteBatch(files []string) (map[string]int, error) {
 	var removed atomic.Int64
 	e := parallelParts(c, len(files), func(worker *Client, k int) error {
 		f := files[k]
@@ -254,6 +261,7 @@ func (c *Client) deleteKeys(files []string) (map[string]int, error) {
 			return err
 		}
 		removed.Add(1)
+		c.progress.advance(1)
 		return nil
 	})
 	if e != nil {
@@ -288,9 +296,9 @@ func localMatchesAt(dir *os.Root, name string, remote Info) (bool, error) {
 }
 
 type treeFile struct {
-	local, key string
-	size       int64
-	listed     Info
+	local, key, name string
+	size             int64
+	listed           Info
 }
 type treeProducer func(func(treeFile) error) error
 
@@ -345,11 +353,7 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 					}
 					return
 				}
-				name := task.local
-				if name == "" {
-					name = task.key
-				}
-				worker.activity = c.progress.start(name, task.size)
+				worker.activity = c.progress.start(task.name, task.size)
 				skip, err := transfer(&worker, task)
 				worker.activity.end(err == nil, skip)
 				if !small {
@@ -373,8 +377,6 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	})
 	if err != nil {
 		stop(err)
-	} else {
-		c.progress.scannedAll()
 	}
 	close(tasks)
 	workers.Wait()

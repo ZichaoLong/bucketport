@@ -79,6 +79,7 @@ func (d *dsRead) subtree(dir string, visit func(dsFile) error) error {
 // Probe new paths in sorted order. Only overlapping files require hashing
 // their input again. All existing bodies remain in their original generation.
 func (b *dsBuild) filterAppend() error {
+	b.progress.phase("核对追加内容", "项", b.files+b.dirs)
 	var remove [][]byte
 	flush := func() error {
 		if len(remove) == 0 {
@@ -101,6 +102,7 @@ func (b *dsBuild) filterAppend() error {
 			return e
 		}
 		f := in.File
+		b.progress.advance(1)
 		old, e := b.base.lookup(f.Path)
 		if isCode(e, "not_found") {
 			return nil

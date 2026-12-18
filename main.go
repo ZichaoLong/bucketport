@@ -48,7 +48,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " size-only ignore-existing delete stdout exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -57,6 +57,9 @@ func parse(args []string) (options, []string, error) {
 			}
 			pos = append(pos, args[i+1:]...)
 			break
+		}
+		if s == "-x" && len(pos) > 0 && pos[0] == "tar" {
+			s = "--extract"
 		}
 		if s == "-r" {
 			s = "--recursive"

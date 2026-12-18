@@ -77,9 +77,12 @@ func welcome(w io.Writer) error {
 		{"ls   cd   pwd   cat   less", "浏览本地或 OBS 文件"},
 		{"cp local:文件 obs:目录/", "上传"},
 		{"cp obs:文件 local:目录/", "下载"},
+		{"cp   mv   rm   mkdir", "管理文件"},
 		{"sync local:源目录/ obs:目标目录/", "单向同步，也可反向"},
 		{"fetch 链接 obs:目标文件", "从 HTTPS 直链传入 OBS"},
-		{"cp   mv   rm   mkdir", "管理文件"},
+		{"link obs:文件", "生成临时下载链接"},
+		{"tar local:目录 obs:文件.tar", "打包，可反向或在 OBS 内"},
+		{"tar -x obs:文件.tar local:新目录", "解包，也支持 .tar.zst"},
 	}
 	if e := rows.print(w); e != nil {
 		return e

@@ -92,6 +92,11 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if label := progressLabel(args, o); label != "" {
+		c.progress = startProgress(!o.b["json"])
+		c.progress.phase(label, "", 0)
+		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
+	}
 	if local {
 		return c.localCommand(args, o)
 	}
@@ -135,7 +140,6 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 		}
 		defer release()
 	}
-	transfer := slices.Contains([]string{"cp", "mv", "checksum", "pack", "sync"}, op)
 	if op == "sync" || op == "cat" || op == "mv" || op == "rm" || op == "status" || op == "pack" || op == "cp" {
 		policy, err := c.transferPolicy(o, hostStatus)
 		if err != nil {
@@ -169,9 +173,16 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 			return status, nil
 		}
 	}
-	if _, checking := o.v["check-record"]; !checking && transfer && !o.b["dry-run"] && !o.b["list"] && !o.b["abort"] {
-		c.progress = startProgress(!o.b["json"])
-		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
+	if op == "pack" {
+		if len(args) == 3 && !o.b["extract"] && !o.b["abort"] && endsCompressed(args[2]) {
+			return nil, fail("只生成未压缩的 tar，请使用 .tar 后缀")
+		}
+		if o.b["stdout"] && (o.b["extract"] || o.b["tar-source-local"] || o.b["dry-run"]) || o.b["dry-run"] && o.b["abort"] {
+			return nil, fail("--stdout 仅用于导出 OBS 目录。预演不能与 --stdout 或 --abort 合用")
+		}
+		if o.b["tar-source-local"] || o.b["extract"] || o.b["dry-run"] {
+			return c.tarCommand(args, o)
+		}
 	}
 	if op == "pack" && (o.b["local-tar"] || o.b["stdout"]) {
 		if o.b["stdout"] && len(args) != 2 || !o.b["stdout"] && len(args) != 3 {

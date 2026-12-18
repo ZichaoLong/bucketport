@@ -329,7 +329,7 @@ func cleanState(dir string) error {
 	})
 }
 func guardFetchJournal(p, kind string) error {
-	if (kind == "uploads" || kind == "bundle-builds" || kind == "tar-runs") && strings.HasSuffix(p, ".json") {
+	if (kind == "uploads" || kind == "bundle-builds" || kind == "tar-runs" || kind == "tar-jobs") && strings.HasSuffix(p, ".json") {
 		var item struct{ ID, Generation string }
 		if e := readJSON(p, &item); e != nil {
 			return e

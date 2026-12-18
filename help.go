@@ -35,7 +35,7 @@ var commands = map[string]commandDoc{
 	"bundle repack":     {"bundle repack obs:ROOT obs:DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "preview-index samples layout order shard-mib dry-run", "bundle repack obs:training/v1 obs:training/v2 --order obs:orders/epoch1 --dry-run"},
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
-	"tar":               {"tar obs:目录 (local:文件.tar | obs:文件.tar | --stdout)", "将普通目录或 bundle 子目录导出为标准 tar。写到文件时可用原命令续传。", "abort stdout jobs", "tar obs:images local:./images.tar"},
+	"tar":               {"tar [-x] 源 目标", "目录打包为 .tar。加 -x 将 .tar 或 .tar.zst 解到新目录。\n至少一端为 OBS，省略前缀时默认 OBS。打包只包含目录内的内容。\n写入新路径，解包逐文件可见，失败可能留下部分文件。\n保持源和目标不变，重跑原命令可核对并复用已完成内容。解包预演会读完整个归档。", "extract dry-run abort stdout jobs", "tar obs:images local:./images.tar"},
 	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
@@ -55,8 +55,8 @@ var commands = map[string]commandDoc{
 	"mv":              {"mv SOURCE TARGET", "移动文件或目录。先复制，核验后再清理源。同名非空目录不合并。\n  请保持两端稳定，中断后重跑原命令。重复同步或分批导入请用 sync。", "overwrite dry-run jobs", "mv obs:old obs:new"},
 	"rm":              {"rm OBS", "删除对象或整个前缀。bundle 仅可整份回收。", "recursive dry-run", "rm -r old-snapshot"},
 	"view":            {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
-	"pending":         {"pending [show ID | discard ID]", "只列当前电脑和入口有记录的未完成任务。重跑原命令可恢复可续传的任务。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
-	"pending show":    {"pending show ID", "查看任务和恢复方式。", "", "pending show ID"},
+	"pending":         {"pending [show ID | discard ID]", "查看当前电脑和入口有断点的任务及运行进度。可续传的任务用原命令恢复。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
+	"pending show":    {"pending show ID", "查看任务进度和恢复方式。", "", "pending show ID"},
 	"pending discard": {"pending discard ID", "取消未完成传输，清理对应临时数据。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},
 
 	"config":          {"config ACTION", "设置当前客户机的默认入口与个人直传并发。", "", "config default"},
@@ -146,6 +146,7 @@ var flagHints = map[string]string{
 	"ignore-existing": "已有文件全部跳过，不证明内容一致",
 	"delete":          "传输全部成功后删除目标独有项，先用 --dry-run 检查",
 	"record":          "将本批文件及处理结果写到新的 local:文件",
+	"extract":         "解包到新目录（-x），只接受普通文件和目录",
 	"check-record":    "只读复核记录中的目标身份，跳过项不算已核验", "stdout": "输出原始 tar 流，仅限系统终端，不支持续传",
 	"exec": "上传 -- 后的程序输出，成功退出才发布", "stdin": "接收标准输入，需 --sha256 或 --trust-eof", "trust-eof": "明确接受输入结束即代表内容完整", "abort": "清理本次任务的断点及未完成的分段", "recursive": "递归处理目录（-r）", "jobs": "文件和分段共用的并发上限", "overwrite": "覆盖目标", "remove-source": "上传核验成功后删除本地源",
 	"refresh": "刷新目录列表", "limit": "OBS 每页条数，local 只列前 N 项", "cursor": "下一页标识", "shards": "查看 bundle 数据分片", "shard-mib": "每个分片的目标大小（MiB）",
@@ -186,10 +187,11 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 		prefix = ""
 	}
 	if key == "tar" {
-		d.description += "\n  " + prefix + "tar obs:images obs:exports/images.tar"
+		for _, cmd := range []string{"tar local:./images obs:images.tar", "tar obs:images obs:exports/images.tar", "tar -x obs:images.tar local:./restored", "tar -x local:./images.tar obs:restored", "tar -x obs:images.tar obs:restored --dry-run"} {
+			d.description += "\n  " + prefix + cmd
+		}
 		if inside {
-			d.flags = "abort jobs"
-			d.usage = "tar obs:目录 (local:文件.tar | obs:文件.tar)"
+			d.flags = "extract dry-run abort jobs"
 			d.description += "\n  管道输出请在系统终端运行 bucketport help tar"
 		} else {
 			d.description += "\n  bucketport tar obs:images --stdout | zstd -T4 -o images.tar.zst\n  管道请启用 pipefail 并检查退出状态，中断后需重新导出。"
