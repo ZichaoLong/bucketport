@@ -2,6 +2,10 @@
 
 Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Linux 上根据内核身份授权。个人别名由运行命令的进程直接管理，也可以在 Linux 上交给个人服务。下游工具可以调用这三类入口。部署时从发布包安装，每个站点单独保管凭据和 UID 绑定。[上手说明](../README.md) · [接口文档](INTERFACE.md) · [管理员指南](ADMIN.md)
 
+## 共享站点速查
+
+维护 `docs/QUICKSTART.md`，用 Python 3.10+ 和 markdown-it-py 运行 `python3 scripts/render-guide.py`。发行前用 `--check` 检查，并确认下载标签与程序版本匹配。安装资源中的 `guide/index.html` 为独立的 UTF-8 静态正文，可由管理员嵌入站点，系统安装路径为 `/usr/local/share/bucketport/guide/index.html`。离线阅读使用 `docs/QUICKSTART.md`。站点升级后请刷新缓存页面并核对版本。
+
 ## v4 接续
 
 - `sync.go` 保留原始路径的末尾斜杠，处理目的地解析、冲突和权限。`sync_walk.go` 使用有界分页，`sync_record.go` 管理可选批次记录和延后删除，`sync_guard.go` 复核目录变化，`transfer_journal.go` 将任务和已完成文件的身份绑定。清单不承担全局命名服务。

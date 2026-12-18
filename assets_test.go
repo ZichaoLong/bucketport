@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -65,5 +67,53 @@ func TestSystemInstallationDoesNotRequireHome(t *testing.T) {
 	}
 	if !strings.Contains(data["/usr/local/share/bucketport/python/bucketport/__init__.py"], `__version__ = "`+version+`"`) {
 		t.Fatal("Python version mismatch")
+	}
+}
+
+func TestQuickStart(t *testing.T) {
+	isolated(t)
+	assets, err := assetFiles(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := assets[filepath.Join(resourceRoot(false), "guide", "index.html")]
+	for _, text := range []string{"https://github.com/ZichaoLong/bucketport/releases/tag/v" + version + `"`, "Bucketport v" + version, "bucketport --host my-server", "bucketport config default --host my-server", "cp -r local:./project obs:project", "bundle create", "cp --verify --exec"} {
+		if !strings.Contains(page, text) {
+			t.Fatalf("missing %s", text)
+		}
+	}
+	for _, match := range regexp.MustCompile(`<code>(?:bucketport )?(help [a-z ]+)</code>`).FindAllStringSubmatch(page, -1) {
+		var output bytes.Buffer
+		if err := printHelp(&output, strings.Fields(match[1]), true); err != nil || output.Len() == 0 {
+			t.Fatal(match[1], err)
+		}
+	}
+	for _, recipe := range regexp.MustCompile(`(?s)<pre><code>(.*?)</code></pre>`).FindAllStringSubmatch(page, -1) {
+		for _, cmd := range strings.Split(strings.TrimSpace(recipe[1]), "\n") {
+			cmd = strings.TrimPrefix(cmd, "bucketport ")
+			if strings.HasPrefix(cmd, "--host ") || strings.HasPrefix(cmd, "help ") {
+				continue
+			}
+			args := strings.Fields(cmd)
+			name := args[0]
+			if name == "config" || name == "bundle" {
+				name += " " + args[1]
+			}
+			doc, ok := commands[name]
+			if !ok {
+				t.Fatal(cmd)
+			}
+			for _, arg := range args {
+				if arg == "--" {
+					break
+				}
+				if arg == "-r" {
+					arg = "--recursive"
+				}
+				if strings.HasPrefix(arg, "--") && !strings.Contains(doc.usage, arg) && !slices.Contains(strings.Fields(doc.flags), arg[2:]) {
+					t.Fatal(cmd, arg)
+				}
+			}
+		}
 	}
 }

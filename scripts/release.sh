@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+python3 scripts/render-guide.py --check
 release=v$(go run . version)
 output="$PWD/dist/$release"
 scratch=$(mktemp -d)
@@ -37,6 +38,7 @@ for platform in linux darwin windows; do
         CGO_ENABLED=0 GOOS="$platform" GOARCH="$arch" go build -trimpath -buildvcs=false \
             -ldflags='-s -w -buildid=' -o "$dir/$bin" .
         install -m 0644 README.md "$dir/"
+        install -Dm644 guide/index.html "$dir/guide/index.html"
         install -m 0644 docs/*.md "$dir/docs/"
         mkdir -p "$dir/python"
         mkdir -p "$dir/python/bucketport" "$dir/examples"

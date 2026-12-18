@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-//go:embed README.md docs/*.md python/bucketport/*.py examples/*.py skills/bucketport/SKILL.md skills/bucketport/agents/openai.yaml deploy/bucketport-mount.service
+//go:embed guide/index.html README.md docs/*.md python/bucketport/*.py examples/*.py skills/bucketport/SKILL.md skills/bucketport/agents/openai.yaml deploy/bucketport-mount.service
 var distribution embed.FS
 
 const mountUnitPath = "/etc/systemd/system/bucketport-mount.service"

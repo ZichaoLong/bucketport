@@ -9,6 +9,8 @@ Bucketport 是华为云 OBS 的终端文件管理器。客户端支持 Linux、m
 | [共享站点](#共享站点) | 管理员提供 AK/SK，成员用服务器账户或 SSH 登录 | 个人目录、`/public` 和获准使用的组共享目录 |
 | [个人多区域](#个人多区域) | 用户有自己的 AK/SK，希望从多台机器管理 OBS | 所选别名对应的区域、桶和个人前缀 |
 
+首次使用可阅读[共享站点速查](docs/QUICKSTART.md)。
+
 ## 服务器已经安装时
 
 在服务器的交互终端直接运行 `bucketport`，从自己的 OBS 家目录开始。已有其他默认入口时，用 `bucketport --profile system`。笔记本可以使用平时登录服务器的 SSH 别名，把它保存为这台客户机的默认入口。
@@ -101,7 +103,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v4.3.0-darwin-arm64
+package=bucketport-v4.3.1-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -111,7 +113,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v4.3.0-windows-amd64'
+$package = 'bucketport-v4.3.1-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -240,11 +242,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v4.3.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/bucketport-v4.3.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v4.3.1
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/bucketport-v4.3.1-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v4.3.1/SHA256SUMS
