@@ -18,6 +18,7 @@ const maxPackPart int64 = 64 << 20
 const maxPackSize = maxPackPart * 10000
 
 type packRun struct {
+	Group      string `json:",omitempty"`
 	Source     string `json:"source"`
 	Target     string `json:"target"`
 	Generation string `json:"generation"`
@@ -228,7 +229,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	if !validID(a.ID) {
 		return nil, fail("missing pack upload ID")
 	}
-	run := packRun{src, dst, gen, a.ID}
+	run := packRun{Source: src, Target: dst, Generation: gen, Upload: a.ID, Group: c.taskGroup}
 	slot := path.Join(runs, fmt.Sprintf("%016d", next))
 	if err = c.putPackRecord(slot, run); err != nil {
 		// Abort only the losing initiation. An uncertain write might own the slot.

@@ -50,7 +50,11 @@ func readPublication(c *Client, root string, n int64) (dsManifest, error) {
 	if e != nil {
 		return m, e
 	}
-	if e = json.Unmarshal(data, &m); e != nil {
+	return parsePublication(data, root, n)
+}
+func parsePublication(data []byte, root string, n int64) (dsManifest, error) {
+	var m dsManifest
+	if e := json.Unmarshal(data, &m); e != nil {
 		return m, e
 	}
 	if err := m.validateParents(); err != nil {
@@ -88,6 +92,7 @@ func latestPublication(c *Client, root string) (dsManifest, error) {
 }
 
 type buildJournal struct {
+	Group    string `json:",omitempty"`
 	Instance string
 	Intent   string
 	Append   bool
@@ -100,6 +105,7 @@ type buildJournal struct {
 func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(bool) error, error) {
 	noop := func(bool) error { return nil }
 	var j buildJournal
+	var closeTask func(bool) error
 	release, err := c.useCheckpoints()
 	if err != nil {
 		return j, noop, err
@@ -122,6 +128,11 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		done = true
 		defer release()
 		defer unlock()
+		if closeTask != nil {
+			if err := closeTask(discard); err != nil {
+				return err
+			}
+		}
 		if discard {
 			return os.Remove(journal)
 		}
@@ -186,6 +197,7 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		j.Append = o.b["append"]
 		j.fresh = true
 		j.ID = hexID()
+		j.Group = c.taskGroup
 		if j.Instance == "" {
 			j.Instance = j.ID
 		}
@@ -211,10 +223,16 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 			}
 		}
 		if c.h.Site && !c.h.Registry {
-			return j, finish, fail("请先将共享站点服务升级到 v5")
+			return j, finish, fail("请先将共享站点服务升级到 v6")
 		}
 		if c.h.Registry {
 			if _, err = c.s.Call(Request{Op: "bundle-reserve", Path: root}); err != nil {
+				return j, finish, err
+			}
+		}
+		if c.h.Tasks {
+			_, closeTask, err = c.acquireJob(root, taskRef{Kind: "bundle", ID: j.ID, Group: j.Group, Instance: j.Instance, Revision: j.Revision})
+			if err != nil {
 				return j, finish, err
 			}
 		}

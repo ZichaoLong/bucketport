@@ -143,3 +143,89 @@ func purgeManagedPool(pool string, dry bool) ([]string, error) {
 	}
 	return out, nil
 }
+
+func checkIsMount(p string) error {
+	var a, b unix.Stat_t
+	if e := unix.Stat(p, &a); e != nil {
+		return e
+	}
+	if e := unix.Stat(filepath.Dir(p), &b); e != nil {
+		return e
+	}
+	if a.Dev == b.Dev {
+		return fail("managed storage is not mounted: %s", p)
+	}
+	return nil
+}
+
+// A privileged controller never interprets someone else's receipt, opens
+// a receipt-supplied path, or executes a program from the user's directory.
+func managedTasks(only, id string) (pendingList, error) {
+	var r pendingList
+	pool, e := configuredPool()
+	if e != nil {
+		return r, e
+	}
+	accounts := []string{"0"}
+	if pool != "" {
+		entries, er := os.ReadDir(pool)
+		if er != nil {
+			return r, er
+		}
+		for _, d := range entries {
+			u, er := strconv.ParseUint(d.Name(), 10, 32)
+			if er != nil || u == 0 || strconv.FormatUint(u, 10) != d.Name() {
+				continue
+			}
+			if er = checkAccountDir(filepath.Join(pool, d.Name()), int(u)); er != nil {
+				return r, er
+			}
+			accounts = append(accounts, d.Name())
+		}
+	}
+	exe, e := os.Open("/proc/self/exe")
+	if e != nil {
+		return r, e
+	}
+	defer exe.Close()
+	for _, uid := range accounts {
+		if id != "" && uid != only {
+			continue
+		}
+		a, err := user.LookupId(uid)
+		if err != nil {
+			return r, err
+		}
+		u, _ := strconv.ParseUint(uid, 10, 32)
+		g, err := strconv.ParseUint(a.Gid, 10, 32)
+		if err != nil {
+			return r, err
+		}
+		cmd := exec.Command("/proc/self/fd/3", "__cleanup-tasks", id)
+		cmd.ExtraFiles = []*os.File{exe}
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + a.HomeDir}
+		cmd.Dir = "/"
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(u), Gid: uint32(g), Groups: []uint32{}}}
+		raw, err := cmd.Output()
+		if err != nil {
+			return r, fmt.Errorf("检查 UID %s 的本地任务失败，已保留未确认的断点: %w", uid, err)
+		}
+		var x []taskView
+		if err = json.Unmarshal(raw, &x); err != nil {
+			return r, err
+		}
+		for _, item := range x {
+			if !validDigest(item.ID, 6) || !validDigest(item.Group, 16) {
+				return nil, fail("invalid task worker response")
+			}
+			r = append(r, pendingItem{worker: uid, ID: item.ID, group: item.Group, Kind: item.Kind, Busy: item.Busy, modified: item.Updated})
+		}
+		if id != "" {
+			return nil, nil
+		}
+	}
+	if id != "" {
+		return nil, fail("account changed")
+	}
+	return r, nil
+}

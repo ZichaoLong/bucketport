@@ -131,12 +131,12 @@ func (p *dsPacker) extents(spans []buildSpan) ([]dsExtent, error) {
 	return out, nil
 }
 
-var dsInputs = []byte("files")
-var dsSort = []byte("order")
-var dsResults = []byte("results")
 var dsRanks = []byte("ranks")
 
 type dsBuild struct {
+	inputs, sorted, groups, directories, results scratchSort
+	recent                                       map[string]bool
+
 	progress           *progress
 	remote, snapshot   string
 	base               *dsRead
@@ -165,7 +165,7 @@ func (b *dsBuild) start() error {
 		return e
 	}
 	b.tx = tx
-	for _, key := range [][]byte{dsInputs, dsSort, dsResults, dsRanks, layoutKeys, groupSizes} {
+	for _, key := range [][]byte{dsRanks, layoutKeys} {
 		if _, e = tx.CreateBucketIfNotExists(key); e != nil {
 			return e
 		}
@@ -180,56 +180,6 @@ func (b *dsBuild) commit() error {
 	b.tx = nil
 	b.pending = 0
 	return tx.Commit()
-}
-func (b *dsBuild) insert(in dsInput, implicit bool) error {
-	f := &in.File
-	if !safeRelative(f.Path) || len(f.Path) > 4096 {
-		return fail("invalid bundle source path %q", f.Path)
-	}
-	if b.tx == nil {
-		if e := b.start(); e != nil {
-			return e
-		}
-	}
-	key := []byte(dsKey(f.Path))
-	files := b.tx.Bucket(dsInputs)
-	old := files.Get(key)
-	if old != nil {
-		var v dsInput
-		if e := json.Unmarshal(old, &v); e != nil {
-			return e
-		}
-		if f.Dir && v.File.Dir {
-			return nil
-		}
-		return fail("duplicate or conflicting entry %q", f.Path)
-	}
-	if !f.Dir {
-		if b.staging == nil {
-			b.progress.found(f.Bytes)
-		}
-		b.files++
-		b.bytes += f.Bytes
-	} else {
-		b.dirs++
-	}
-	data, e := json.Marshal(in)
-	if e != nil {
-		return e
-	}
-	if e = files.Put(key, data); e != nil {
-		return e
-	}
-	b.pending++
-	if implicit && path.Dir(f.Path) != "." {
-		if e = b.insert(dsInput{File: dsFile{Path: path.Dir(f.Path), Dir: true}}, true); e != nil {
-			return e
-		}
-	}
-	if b.pending >= 2048 {
-		return b.commit()
-	}
-	return nil
 }
 func (b *dsBuild) scanDir(src string) error {
 	root, e := os.OpenRoot(src)
@@ -376,45 +326,26 @@ func scanBolt(db *bolt.DB, bucket []byte, fn func(k, v []byte) error) error {
 		after = batch[len(batch)-1].k
 	}
 }
-func (b *dsBuild) input(k []byte, in *dsInput) error {
-	return b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(k), in) })
-}
 func (b *dsBuild) makeData() error {
 	label := "生成分片"
 	if b.c.immutableDataset != "" {
 		label = "比对已有分片"
 	}
 	b.progress.phase(label, byteUnit, b.bytes)
-	var pending []struct{ key, val []byte }
-	write := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		e := b.db.Update(func(tx *bolt.Tx) error {
-			bucket := tx.Bucket(dsResults)
-			for _, v := range pending {
-				if e := bucket.Put(v.key, v.val); e != nil {
-					return e
-				}
-			}
-			return nil
-		})
-		pending = pending[:0]
+	b.results = scratchSort{client: b.c}
+	if e := b.directories.scan(func(v scratchRow) error { return b.results.add(v.key, v.data) }); e != nil {
 		return e
 	}
 	last := ""
 	e := b.orderedInputs(func(item buildItem) error {
-		seq, key, in := item.seq, item.key, item.in
+		seq, in := item.seq, item.in
 		var e error
 		group, _, _ := bytes.Cut(seq, []byte{0})
 		if string(group) != last {
 			last = string(group)
-			g, err := b.groupInfo(group)
-			if err != nil {
-				return err
-			}
+			g := item.group
 			if g.Size <= int64(b.packed.target) && int64(len(b.packed.data))+g.Size > int64(b.packed.target) {
-				if err = b.packed.flush(); err != nil {
+				if err := b.packed.flush(); err != nil {
 					return err
 				}
 			}
@@ -447,24 +378,12 @@ func (b *dsBuild) makeData() error {
 		if e != nil {
 			return e
 		}
-		v, e := json.Marshal(struct {
-			Spans []buildSpan
-			Hash  string
-			Mtime string
-		}{spans, h, in.File.Mtime})
-		if e != nil {
-			return e
-		}
-		pending = append(pending, struct{ key, val []byte }{key, v})
-		if len(pending) >= 256 {
-			return write()
-		}
-		return nil
+		return b.record(in, spans, h)
 	})
 	if e != nil {
 		return e
 	}
-	if e = write(); e != nil {
+	if e = b.results.flush(); e != nil {
 		return e
 	}
 	return b.packed.seal()
@@ -571,18 +490,20 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			return nil, err
 		}
 		if o.b["abort"] {
-			if err == nil && published.Generation == j.ID {
-				if o.v["discard-id"] == j.ID {
-					return map[string]bool{"published": true}, finish(true)
-				}
+			isPublished := err == nil && published.Generation == j.ID
+			if isPublished && o.v["discard-id"] != j.ID {
 				return nil, fail("该版本已经发布，保留其数据")
 			}
 			// A replacement or append shares its store with live readers.
-			if j.Instance == "" {
+			if c.h.Tasks {
+				if err := c.discardJob(j.ID, false); err != nil {
+					return nil, err
+				}
+			} else if !isPublished && j.Instance == "" {
 				if _, err = c.removePrivateTree((dsManifest{Generation: j.ID}).storage(root)); err != nil {
 					return nil, err
 				}
-			} else if j.Revision == 0 && j.ID == j.Instance && published.Instance != j.Instance {
+			} else if !isPublished && j.Revision == 0 && j.ID == j.Instance && published.Instance != j.Instance {
 				if _, err = c.removePrivateTree((dsManifest{Format: portableFormat, Instance: j.Instance}).storage(root)); err != nil {
 					return nil, err
 				}
@@ -604,7 +525,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 			} else if !isCode(err, "not_found") {
 				return nil, err
 			}
-			return map[string]bool{"aborted": true}, finish(true)
+			return map[string]bool{"aborted": !isPublished, "published": isPublished}, finish(true)
 		}
 		if err == nil {
 			if published.Generation != j.ID {
@@ -650,14 +571,22 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		return nil, e
 	}
-	defer os.RemoveAll(scratch)
+	defer closeScratch(scratch, "catalog.db")
 	db, e := bolt.Open(filepath.Join(scratch, "catalog.db"), 0600, &bolt.Options{NoSync: true, FreelistType: bolt.FreelistMapType})
 	if e != nil {
+		_ = os.Remove(filepath.Join(scratch, "catalog.db"))
+		_ = os.Remove(scratch)
 		return nil, e
 	}
+	if e = detachIndex(scratch, db.Path()); e != nil {
+		db.Close()
+		return nil, e
+	}
+
 	defer db.Close()
 	b := dsBuild{progress: c.progress, base: base, samples: o.b["samples"], c: c, db: db, layout: layout, root: storage, packed: dsPacker{c: c, root: storage, target: shardMiB << 20}}
 	defer func() {
+		b.closeRuns()
 		b.packed.drain()
 		if b.staging != nil {
 			b.staging.drain()
@@ -860,7 +789,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		if base != nil {
 			previous = base.m.Files
 		}
-		return map[string]any{"obs_directory": b.remote, "obs_source_payload_bytes": remoteBytes, "append": base != nil, "previous_files": previous, "skipped_files": b.skipped, "layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + int64(b.files+b.dirs)*1024, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
+		return map[string]any{"obs_directory": b.remote, "obs_source_payload_bytes": remoteBytes, "append": base != nil, "previous_files": previous, "skipped_files": b.skipped, "layout": b.report, "files": b.files, "directories": b.dirs, "bytes": b.bytes, "output_payload_bytes": b.bytes, "index_scratch_estimate_bytes": stats.TxStats.GetPageAlloc() + b.sorted.size() + b.groups.size() + b.directories.size() + max(b.inputs.peak, b.sorted.peak) + b.files*96, "temporary_obs_payload_bytes": temp, "shard_mib": shardMiB, "destination": root}, nil
 	}
 	if j.fresh && j.Revision > 0 && o.b["overwrite"] {
 		old, err := latestPublication(c, root)
@@ -928,7 +857,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 		return nil, e
 	}
 	c.progress.phase("发布 bundle", "", 0)
-	if _, e = c.dsPut(publicationKey(root, j.Revision), body); e != nil {
+	if _, e = c.publishDescriptor(root, m, body); e != nil {
 		return nil, e
 	}
 	if cleanup != nil {
@@ -954,6 +883,15 @@ func (c *Client) dsWork(src, root string, o options) (string, func(bool) error, 
 		return "", nil, e
 	}
 	journal := c.state("dataset-builds", src, root, o.v["shard-mib"])
+	if o.b["abort"] {
+		if _, er := os.Lstat(journal); er != nil {
+			release()
+			if errors.Is(er, os.ErrNotExist) {
+				return "", nil, fault("not_found", "no staging journal")
+			}
+			return "", nil, er
+		}
+	}
 	unlock, e := checkpointLock(journal)
 	if e != nil {
 		release()
@@ -988,5 +926,12 @@ func (c *Client) dsWork(src, root string, o options) (string, func(bool) error, 
 		}
 		return nil
 	}
-	return path.Join(c.h.Home, ".bucketport-work", id), done, nil
+	space := path.Join(c.h.Home, ".bucketport-work", id)
+	if c.h.Tasks && !o.b["abort"] {
+		if _, err := c.s.Call(Request{Op: "task-stage", Path: space}); err != nil {
+			done(false)
+			return "", nil, err
+		}
+	}
+	return space, done, nil
 }

@@ -175,6 +175,7 @@ func serve(system bool, profile string) error {
 			return e
 		}
 		defer registry.catalog.db.Close()
+		defer registry.catalog.startCollector()()
 	}
 	if st, er := os.Lstat(socket); er == nil {
 		if st.Mode()&os.ModeSocket == 0 {

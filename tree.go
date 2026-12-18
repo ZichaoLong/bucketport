@@ -453,6 +453,8 @@ func (c *Client) endpoint(input string) (*Client, string, func(), error) {
 		return nil, "", nil, e
 	}
 	other.checkpoints = c.checkpoints
+	other.taskGroup = c.taskGroup
+	other.commandContext = c.commandContext
 	return other, p, func() { other.s.Close() }, nil
 }
 func physical(c *Client, p string, write bool) (placement, error) {
@@ -480,12 +482,12 @@ func physicalDir(c *Client, p string) (placement, error) {
 	return *a.Location, nil
 }
 func sameControl(a, b *Client) bool {
-	return a.s == b.s || a.h.Registry && b.h.Registry && a.h.Station != "" && a.h.Station == b.h.Station && a.h.Realm == b.h.Realm
+	return baseSession(a.s) == baseSession(b.s) || a.h.Registry && b.h.Registry && a.h.Station != "" && a.h.Station == b.h.Station && a.h.Realm == b.h.Realm
 }
 
 func nativeCopy(src *Client, sp string, dst *Client, dp string, origin Info, ow bool) error {
 	if sameControl(src, dst) {
-		_, e := src.s.Call(Request{Op: "copy", Path: sp, To: dp, Expected: &origin, Overwrite: ow})
+		_, e := dst.s.Call(Request{Op: "copy", Path: sp, To: dp, Expected: &origin, Overwrite: ow})
 		return e
 	}
 	from, e := physical(src, sp, false)
@@ -503,9 +505,9 @@ func nativeCopy(src *Client, sp string, dst *Client, dp string, origin Info, ow 
 		return fault("route", "regions differ; explicitly download/upload on your chosen client or use an authorized cloud migration")
 	}
 	var personal *Backend
-	if b, ok := dst.s.(*Backend); ok {
+	if b, ok := baseSession(dst.s).(*Backend); ok {
 		personal = b
-	} else if b, ok := src.s.(*Backend); ok {
+	} else if b, ok := baseSession(src.s).(*Backend); ok {
 		personal = b
 	}
 	if personal == nil {

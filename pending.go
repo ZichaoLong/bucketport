@@ -17,6 +17,11 @@ type movePlan struct {
 	Files      []string
 }
 type pendingItem struct {
+	worker   string
+	group    string
+	remote   string
+	children pendingList
+	modified int64
 	Progress string `json:"progress,omitempty"`
 	Busy     bool   `json:"busy"`
 	Bytes    int64  `json:"completed_bytes,omitempty"`
@@ -53,11 +58,37 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	var args []string
 	var loc locator
 	switch k {
+	case "volume-exports":
+		var s downloadState
+		if err = readJSON(p, &s); err != nil {
+			return
+		}
+		if !validDigest(s.ObjectID, 32) || !filepath.IsAbs(s.Target) {
+			return r, fail("invalid volume checkpoint")
+		}
+		loc.Target = s.Target
+		loc.Tag = s.ObjectID
+		r.group = s.Group
+		r.Kind = "export"
+		r.Target = "local:" + s.Target
+		r.token = fmt.Sprint(s.ObjectID, s.Birth, s.Device, s.Inode)
+		args = []string{s.Target, s.ObjectID}
+	case "volume-imports":
+		var cp importReceipt
+		if err = readJSON(p, &cp); err != nil {
+			return
+		}
+		loc.Target = cp.Root
+		r.token = cp.Instance
+		r.Kind = "import"
+		r.Advice = "等待其他迁移卷。重跑 bundle import 继续导入"
+		args = []string{cp.Root}
 	case "transfers":
 		var state copyState
 		if err = readJSON(p, &state); err != nil {
 			return
 		}
+		r.group = state.Group
 		r.Kind = "tree-" + state.Op
 		r.Target = state.Dest
 		r.token = state.ID
@@ -71,6 +102,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		if err = readJSON(p, &cp); err != nil {
 			return
 		}
+		r.group = cp.Group
 		args = []string{cp.Path}
 		r.Bytes = cp.Offset
 		r.token = cp.ID
@@ -95,6 +127,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 			return
 		}
 		loc = s.Pending
+		r.group = s.Group
 		args = []string{loc.Source, loc.Target}
 		r.Kind = "upload"
 		r.token = s.ID
@@ -104,6 +137,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 			return
 		}
 		loc = s.Pending
+		r.group = s.Group
 		args = []string{loc.Source, s.Target, loc.Tag, loc.Version, loc.Modified}
 		r.Kind = "download"
 		if strings.HasPrefix(loc.Source, "tar:") {
@@ -148,6 +182,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		loc = s.Pending
 		r.token = s.ID
 		args = []string{loc.Target, loc.Source, loc.Tag}
+		r.group = s.Group
 		r.Kind = "bundle"
 	case "tar-jobs":
 		var j tarState
@@ -157,6 +192,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		if !j.valid() {
 			return r, fail("tar 断点无效")
 		}
+		r.group = j.Group
 		r.Kind = j.Action
 		r.Target = j.Target
 		r.token = j.ID
@@ -170,6 +206,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		}
 		loc = locator{Source: s.Source, Target: s.Target}
 		r.token = s.Generation
+		r.group = s.Group
 		args = []string{s.Target}
 		r.Kind = "tar"
 	default:
@@ -184,7 +221,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	}
 	return
 }
-func (c *Client) pending(a []string) (any, error) {
+func (c *Client) localPending(a []string) (any, error) {
 	if len(a) == 2 && (a[0] == "show" || a[0] == "discard") && strings.HasPrefix(a[1], "obs:") {
 		return c.pendingImport(a[0], strings.TrimPrefix(a[1], "obs:"))
 	}
@@ -210,7 +247,7 @@ func (c *Client) pending(a []string) (any, error) {
 			return nil, e
 		}
 		if r.ID != "" && (len(a) == 0 || a[1] == r.ID) {
-			if r.Kind == "download" || r.Kind == "tar-local" {
+			if r.Kind == "export" || r.Kind == "download" || r.Kind == "tar-local" {
 				lock := filepath.Join(filepath.Dir(r.loc.Target), ".bucketport-"+digestID("download-lock", filepath.Base(r.loc.Target))+".lock")
 				if file, err := os.OpenFile(lock, os.O_RDWR, 0); err == nil {
 					if tryLockFile(file) != nil {
@@ -231,6 +268,9 @@ func (c *Client) pending(a []string) (any, error) {
 			r.Progress = r.live()
 			if r.Progress != "" {
 				r.Advice = "任务正在运行"
+			}
+			if st, er := os.Lstat(p); er == nil {
+				r.modified = st.ModTime().Unix()
 			}
 			list = append(list, r)
 		}
@@ -256,6 +296,9 @@ func (c *Client) pending(a []string) (any, error) {
 func (c *Client) discardPending(r pendingItem) error {
 	p, l := r.file, r.loc
 	switch r.Kind {
+	case "import":
+		_, err := c.pendingImportChecked("discard", l.Target, r.token)
+		return err
 	case "bundle":
 		_, err := c.buildDataset(l.Source, l.Target, options{b: map[string]bool{"abort": true}, v: map[string]string{"shard-mib": l.Tag, "discard-id": r.token}}, false)
 		return err
@@ -266,7 +309,7 @@ func (c *Client) discardPending(r pendingItem) error {
 	var done func()
 	var d *os.Root
 	var e error
-	if r.Kind == "download" || r.Kind == "tar-local" {
+	if r.Kind == "export" || r.Kind == "download" || r.Kind == "tar-local" {
 		var err error
 		d, err = os.OpenRoot(filepath.Dir(l.Target))
 		if err != nil {
@@ -315,6 +358,22 @@ func (c *Client) discardPending(r pendingItem) error {
 		_, e = c.s.Call(Request{Op: "abort", Path: l.Target, ID: r.token})
 		if e != nil && !isCode(e, "not_found") {
 			return e
+		}
+	case "export":
+		var cp downloadState
+		if e = readJSON(p, &cp); e != nil {
+			return e
+		}
+		name := "." + filepath.Base(cp.Target) + "." + cp.ObjectID + ".partial"
+		if cp.Partial != filepath.Join(d.Name(), name) || cp.ObjectID != l.Tag || cp.Target != l.Target {
+			return fail("导出断点与目标不匹配")
+		}
+		if err := partialIdentity(d, name, cp); err == nil {
+			if err = d.Remove(name); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	case "download", "tar-local":
 		var cp downloadState

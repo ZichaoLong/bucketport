@@ -119,6 +119,7 @@ func (r *objectReader) Read(buf []byte) (int, error) {
 }
 
 type buildItem struct {
+	group    groupState
 	seq, key []byte
 	in       dsInput
 	data     []byte
@@ -158,11 +159,8 @@ func (b *dsBuild) orderedInputs(commit func(buildItem) error) error {
 		batch = nil
 		return e
 	}
-	e := scanBolt(b.db, dsSort, func(seq, key []byte) error {
-		v := buildItem{seq: seq, key: key}
-		if e := b.input(key, &v.in); e != nil {
-			return e
-		}
+	e := b.eachOrdered(func(seq, key []byte, in dsInput, g groupState) error {
+		v := buildItem{seq: seq, key: key, in: in, group: g}
 		if b.remote == "" {
 			return commit(v)
 		}

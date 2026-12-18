@@ -19,6 +19,7 @@ import (
 // user, public and group roots. Keys in the catalog are physical names so
 // recovery never depends on which login happens to start the service.
 type siteSnapshot struct {
+	Jobs    map[string]siteJob `json:",omitempty"`
 	Epoch   int64
 	Realm   string
 	Homes   map[string]binding
@@ -31,6 +32,8 @@ type siteMove struct {
 	Marker       Info
 }
 type siteCatalog struct {
+	leases   map[string]map[string]int64
+	sweeping map[string]bool
 	sync.RWMutex
 	c       *Client
 	prefix  string
@@ -71,6 +74,18 @@ func loadSnapshot(c *Client, realm string) (siteSnapshot, error) {
 	}
 	if json.Unmarshal(raw, &z) != nil || z.Realm != realm || z.Epoch != lastRevision-n || z.Roots == nil || z.Homes == nil {
 		return z, fail("site catalog integrity failure")
+	}
+	for k, j := range z.Jobs {
+		if !validDigest(j.Owner, 32) || !validDigest(j.ID, 16) || jobKey(j.Owner, j.ID) != k || j.Updated <= 0 || j.Abandoned < 0 || !safeRelative(strings.TrimPrefix(j.Target, "/")) {
+			return z, fail("invalid site task identity")
+		}
+		if j.Upload != "" {
+			if j.Kind != "upload" || !validID(j.Upload) || j.Store != "" || j.ID != digestID("upload", j.Upload)[:32] || !strings.HasPrefix(j.Key, c.s.(*Backend).cloud.profile.Prefix) {
+				return z, fail("invalid upload receipt")
+			}
+		} else if (j.Kind != "bundle" && j.Kind != "import" && j.Kind != "reindex") || !validDigest(j.Store, 16) || !validDigest(j.Instance, 16) || !safeRelative(j.Key) || j.Revision < 0 || j.Revision >= lastRevision || j.Abandoned == 0 && z.Roots[j.Key] != j.Store {
+			return z, fail("invalid site writer")
+		}
 	}
 	ids := map[string]bool{}
 	for k, id := range z.Roots {
@@ -274,6 +289,9 @@ func (s *siteCatalog) control(b *Backend, r Request) error {
 		return e
 	}
 	id := s.state.Roots[src]
+	if r.Op != "bundle-reserve" && (s.blocked(src) || dst != "" && s.blocked(dst)) {
+		return fault("conflict", "bundle 有未完成任务，请先查看 pending")
+	}
 	next := s.state
 	next.Roots = maps.Clone(next.Roots)
 	switch r.Op {

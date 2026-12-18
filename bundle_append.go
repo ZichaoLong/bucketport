@@ -3,14 +3,11 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
 	"strconv"
 	"strings"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 // Older readers must reject an inherited tree, especially before retiring a
@@ -83,32 +80,18 @@ func (d *dsRead) subtree(dir string, visit func(dsFile) error) error {
 // their input again. All existing bodies remain in their original generation.
 func (b *dsBuild) filterAppend() error {
 	b.progress.phase("核对追加内容", "项", b.files+b.dirs)
-	var remove [][]byte
-	flush := func() error {
-		if len(remove) == 0 {
-			return nil
+	keep := scratchSort{client: b.c}
+	defer func() {
+		if keep.runs != nil {
+			keep.close()
 		}
-		e := b.db.Update(func(tx *bolt.Tx) error {
-			for _, k := range remove {
-				if e := tx.Bucket(dsInputs).Delete(k); e != nil {
-					return e
-				}
-			}
-			return nil
-		})
-		remove = nil
-		return e
-	}
-	e := scanBolt(b.db, dsInputs, func(k, v []byte) error {
-		var in dsInput
-		if e := json.Unmarshal(v, &in); e != nil {
-			return e
-		}
+	}()
+	e := b.eachInput(func(k []byte, in dsInput, data []byte) error {
 		f := in.File
 		b.progress.advance(1)
 		old, e := b.base.lookup(f.Path)
 		if isCode(e, "not_found") {
-			return nil
+			return keep.add(string(k), data)
 		}
 		if e != nil {
 			return e
@@ -138,50 +121,13 @@ func (b *dsBuild) filterAppend() error {
 			b.bytes -= f.Bytes
 			b.skipped++
 		}
-		remove = append(remove, k)
-		if len(remove) == 1024 {
-			return flush()
-		}
 		return nil
 	})
 	if e != nil {
 		return e
 	}
-	return flush()
-}
-
-// Iterate only this batch. The radix writer supplies unchanged subtrees.
-func (b *dsBuild) batchRows(visit func(dsFile) error) error {
-	return b.db.View(func(tx *bolt.Tx) error {
-		cur := tx.Bucket(dsInputs).Cursor()
-		for k, v := cur.First(); k != nil; k, v = cur.Next() {
-			var in dsInput
-			if e := json.Unmarshal(v, &in); e != nil {
-				return e
-			}
-			f := in.File
-			if !f.Dir {
-				var r struct {
-					Spans []buildSpan
-					Hash  string
-					Mtime string
-				}
-				if e := json.Unmarshal(tx.Bucket(dsResults).Get(k), &r); e != nil {
-					return e
-				}
-				spans, e := b.packed.extents(r.Spans)
-				if e != nil {
-					return e
-				}
-				f.Extents, f.Hash = spans, r.Hash
-				if r.Mtime != "" {
-					f.Mtime = r.Mtime
-				}
-			}
-			if e := visit(f); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
+	b.inputs.close()
+	b.inputs = keep
+	keep = scratchSort{}
+	return nil
 }

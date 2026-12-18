@@ -166,6 +166,8 @@ generator | bucketport cp --stdin --sha256 "$EXPECTED_SHA256" obs:file
 ## 中断后怎么办
 
 ```sh
+bucketport cleanup --dry-run
+bucketport cleanup
 bucketport pending
 bucketport pending show ID
 bucketport pending discard ID
@@ -175,7 +177,11 @@ bucketport pending discard ID
 2. 程序失败或正常取消会尝试清理未发布的分段。若强制退出或清理失败，用 `pending` 找到记录。未读完的流先放弃旧记录，再从头生成。若已读完但发布结果不明，重跑原命令会先核对上次结果，可能直接完成上次任务。
 3. `discard` 可清理指定未完成任务的临时数据。它不会删除已发布的对象，也不会撤销已完成的移动。先核对 ID 和目标，等活动任务退出后再操作。
 
-这里只显示当前用户在此客户端、此空间有记录的任务。其他机器的断点、早期版本缺少路径信息的记录和没有本地记录的云端分段需另行处理。不要先清除断点再尝试取消分段。
+**只想从头再来**　运行 `cleanup`，核对数量，输入 `y`。默认跳过活动任务和没收齐的分卷导入。连这些卷也不要了，才选 `--include-imports`。无交互终端或使用 `--json` 时默认只预览，实际执行需加 `--yes`。如有失败，保留提示并重试。
+
+`pending` 把同一操作的相关断点合并显示。共享站点还可在不同电脑上查看和放弃同一账户登记的云端写入。换电脑不会带走本机文件、下载半成品或本机断点。放弃后请在原电脑再运行 `cleanup`。个人 profile 依靠本机记录，选对入口后再清理。找不到可靠归属的历史记录或孤立分段需另行核对。
+
+普通文件已完成的部分、发布成功的 bundle、导出完的卷及解包到目标目录的文件会保留。工作索引随进程退出释放。`cleanup` 不会清空系统临时目录或卸载程序。
 
 ## 直链存入 OBS
 

@@ -3,52 +3,24 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sync"
 
-	bolt "go.etcd.io/bbolt"
+	"sync"
 )
 
 // The directory index is ordered for lookup. For a full download regroup the
 // small member descriptors by immutable shard, so files separated by many
 // directories can share one range request. File data never enters this DB.
 func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, write func(string, dsFile) error) error {
-	scratch, e := d.client.datasetTemp("bucketport-restore-")
-	if e != nil {
-		return e
-	}
-	defer os.RemoveAll(scratch)
-	db, e := bolt.Open(filepath.Join(scratch, "ranges"), 0600, &bolt.Options{NoSync: true, FreelistType: bolt.FreelistMapType})
-	if e != nil {
-		return e
-	}
-	defer db.Close()
-	bucket := []byte("ranges")
-	if e = db.Update(func(tx *bolt.Tx) error { _, err := tx.CreateBucket(bucket); return err }); e != nil {
-		return e
-	}
-	var tx *bolt.Tx
-	defer func() {
-		if tx != nil {
-			tx.Rollback()
-		}
-	}()
+	runs := scratchSort{client: d.client}
+	defer runs.close()
 	var count int
 	d.client.progress.phase("按分片排列", "文件", d.m.Files)
-	e = visit(func(name string, f dsFile) error {
+	e := visit(func(name string, f dsFile) error {
 		if !f.Dir && len(f.Extents) > 0 {
 			d.client.progress.advance(1)
 		}
 		if f.Dir || len(f.Extents) == 0 {
 			return write(name, f)
-		}
-		if tx == nil {
-			var err error
-			tx, err = db.Begin(true)
-			if err != nil {
-				return err
-			}
 		}
 		x := f.Extents[0]
 		key := fmt.Sprintf("%s/%020d/%s", x.Object.Owner+x.Object.Hash, x.At, name)
@@ -56,26 +28,11 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 		if err != nil {
 			return err
 		}
-		if err = tx.Bucket(bucket).Put([]byte(key), data); err != nil {
-			return err
-		}
 		count++
-		if count%2048 == 0 {
-			err = tx.Commit()
-			tx = nil
-			return err
-		}
-		return nil
+		return runs.add(key, data)
 	})
 	if e != nil {
 		return e
-	}
-	if tx != nil {
-		e = tx.Commit()
-		tx = nil
-		if e != nil {
-			return e
-		}
 	}
 	d.client.progress.phase("恢复文件", "文件", int64(count))
 	d.bulk = true
@@ -124,7 +81,8 @@ func (d *dsRead) inShardOrder(visit func(func(string, dsFile) error) error, writ
 		last, bytes, encoded = "", 0, 0
 		return nil
 	}
-	e = scanBolt(db, bucket, func(_, raw []byte) error {
+	e = runs.scan(func(row scratchRow) error {
+		raw := row.data
 		var f dsFile
 		if e := json.Unmarshal(raw, &f); e != nil {
 			return e

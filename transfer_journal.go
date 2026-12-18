@@ -106,6 +106,7 @@ func (s syncEnd) removePinned(rel string, want fileProof, dir bool) error {
 }
 
 type copyState struct {
+	Group                          string `json:",omitempty"`
 	Key, ID, Op, Dest, BundleID    string
 	FrozenPages                    int `json:",omitempty"`
 	Directory, Cleaning, Overwrite bool
@@ -144,7 +145,7 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 		if e = safeRemove(j.index); e != nil {
 			return nil, e
 		}
-		j.state = copyState{Key: key, ID: hexID(), Op: p.op, Dest: p.to.root, BundleID: p.bundleID, Directory: directory, Overwrite: p.overwrite}
+		j.state = copyState{Group: p.owner.taskGroup, Key: key, ID: hexID(), Op: p.op, Dest: p.to.root, BundleID: p.bundleID, Directory: directory, Overwrite: p.overwrite}
 		if e = writeJSON(file, j.state); e != nil {
 			return nil, e
 		}

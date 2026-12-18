@@ -52,7 +52,7 @@ func (c *Client) transferPolicy(o options, stationStatus func() (limitStatus, bo
 	return policy, nil
 }
 
-func (c *Client) cmd(args []string, o options) (any, error) {
+func (c *Client) dispatch(args []string, o options) (any, error) {
 	if len(args) == 0 {
 		return nil, fail("command required")
 	}
@@ -92,6 +92,12 @@ func (c *Client) cmd(args []string, o options) (any, error) {
 	}
 	if len(args) == 4 && args[0] == "bundle" && (args[1] == "export" && !strings.HasPrefix(args[3], "local:") || args[1] == "import" && !strings.HasPrefix(args[2], "local:")) {
 		return nil, fail("迁移卷目录请写 local: 前缀")
+	}
+	if args[0] == "cleanup" {
+		if len(args) != 1 {
+			return nil, fail("用法 cleanup [--dry-run | --yes]")
+		}
+		return c.cleanup(o)
 	}
 	if args[0] == "pending" {
 		return c.pending(args[1:])

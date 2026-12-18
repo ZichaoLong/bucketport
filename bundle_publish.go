@@ -61,6 +61,7 @@ func (b *dsBuild) samePublication(root string, old dsManifest, shardMiB int) (bo
 	probe.c = &check
 	probe.packed = dsPacker{c: &check, root: probe.root, target: b.packed.target}
 	defer probe.packed.drain()
+	defer probe.results.close()
 	e := probe.makeData()
 	var candidate dsManifest
 	if e == nil {

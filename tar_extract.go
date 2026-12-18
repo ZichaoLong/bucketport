@@ -222,15 +222,16 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 	if e != nil {
 		return e
 	}
-	defer os.RemoveAll(scratch)
+	defer closeScratch(scratch, "names.db")
 	db, e := bolt.Open(filepath.Join(scratch, "names.db"), 0600, &bolt.Options{NoSync: true, NoFreelistSync: true})
 	if e != nil {
+		_ = os.Remove(filepath.Join(scratch, "names.db"))
+		_ = os.Remove(scratch)
 		return e
 	}
-	// Unlink the scratch index early where supported. The open descriptor
-	// remains usable, and a killed client leaves no large path index.
-	if runtime.GOOS != "windows" {
-		_ = os.Remove(db.Path())
+	if e = detachIndex(scratch, db.Path()); e != nil {
+		db.Close()
+		return e
 	}
 	idx := tarNames{db: db, local: t.dst.c == nil}
 	defer idx.close()

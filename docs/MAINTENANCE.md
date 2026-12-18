@@ -13,7 +13,7 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 - `site_catalog_linux.go` 按虚拟路径授权后解析存储。OBS 快照是恢复依据。修改时同时验证重新绑定、冲突拒绝和从移动中断位置重放。恢复步骤见[管理手册](ADMIN.md#v5-站点登记与灾难恢复)。
 
 - `sync.go` 保留原始路径的末尾斜杠，处理目的地解析、冲突和权限。`sync_walk.go` 使用有界分页，`sync_record.go` 管理可选批次记录和延后删除，`sync_guard.go` 复核目录变化，`transfer_journal.go` 将任务和已完成文件的身份绑定。清单不承担全局命名服务。
-- `session.go` 与 `cloud.go` 使用协议 v3，分别检查分页起点与原修改时间。新旧客户端、控制服务不能混用。`bundle append` 保留旧分片，`bundle replace` 用完整新输入替换。更新示例时检查 `cp` 的目标是否已存在，以及 `sync` 源末尾的 `/`。
+- `session.go` 与 `cloud.go` 使用协议 v4，分别检查分页起点与原修改时间。新旧客户端、控制服务不能混用。`bundle append` 保留旧分片，`bundle replace` 用完整新输入替换。更新示例时检查 `cp` 的目标是否已存在，以及 `sync` 源末尾的 `/`。
 
 
 - `stream_put.go` 接入 `fetch_stream.go`。生成程序退出、输入摘要、合并和回读是四个独立阶段。测试须覆盖完整分段边界上的失败、空输入、冲突、取消、丢失确认和私密参数不落盘。
@@ -50,6 +50,10 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 - **站点凭据轮换。** `site configure` 从本次命令重建成员与管理员名单。可增加只更新凭据的方式，并验证受限站点轮换后仍使用原成员范围。现版的轮换与重启步骤见[管理员指南](ADMIN.md#安装和配置)。
 - **同时写入普通对象。** 无版本对象的 `mv` 和 `rm` 在最后一次身份复查与删除之间有时间窗口。既有真实 OBS 验收观察到该桶的 DELETE 忽略了不匹配的 `If-Match`。同一物理键有其他写入方时，应使用独立对象名或协调写入窗口。真实多版本桶和全量落盘恢复仍待验收。[并发写入与删除](ADMIN.md#并发写入与删除) · [实测范围](ACCEPTANCE.md#适用范围)
 - **发行许可。** v0.3.1 包附有 Go、OBS SDK 及运行时依赖的许可和声明。仓库尚未声明 Bucketport 自身的再分发许可，许可证选择由项目所有者决定。
+
+## v6 维护要点
+
+`task.go` 管理操作和取消，`cleanup.go` 合并任务，`site_jobs_linux.go` 处理身份和发布，`site_gc_linux.go` 回收。更改私有布局时同步检查引用枚举与回收逻辑。`scratch_sort.go` 和 `bundle_scratch.go` 只处理构建期数据。使用 `BP_SCALE=1000000 go test -count=1 -v -run '^TestScratchScale$' .` 检查排序临时文件，并比较布局摘要。设置 `BP_LIVE_CATALOG_PROFILE` 仅限已获授权的隔离测试前缀，启用真实 OBS 登记恢复和迟到写入测试。
 
 ## 验证与发行
 

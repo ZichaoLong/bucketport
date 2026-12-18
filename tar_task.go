@@ -12,6 +12,7 @@ import (
 // A job owns at most one open multipart upload. Completed members live at
 // their final paths and are rechecked on replay. No unbounded receipt list.
 type tarState struct {
+	Group                                string `json:",omitempty"`
 	ID, Action, Source, Target, Identity string
 	Upload, Key, Root                    string
 }
@@ -150,7 +151,7 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 	}
 	t := tarTask{
 		c: c, src: src, dst: dst,
-		state:  tarState{ID: hexID(), Source: src.label(), Target: dst.label(), Action: action},
+		state:  tarState{Group: c.taskGroup, ID: hexID(), Source: src.label(), Target: dst.label(), Action: action},
 		result: tarReport{Dry: o.b["dry-run"], Target: dst.label()},
 	}
 	if !t.result.Dry {

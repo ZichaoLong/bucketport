@@ -20,6 +20,7 @@ const maxFetchPart int64 = 64 << 20
 const maxFetchBytes = 10000 * maxFetchPart
 
 type fetchState struct {
+	Group              string `json:",omitempty"`
 	Integrity          string
 	Format             int
 	Path, ID, Expected string

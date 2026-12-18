@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,26 +15,46 @@ import (
 
 const checkpointConfig = "/etc/bucketport/client.json"
 
-var checkpointKinds = []string{"transfers", "transfer-index", "tar-runs", "tar-jobs", "streams", "fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
+var checkpointKinds = []string{"volume-exports", "volume-imports", "transfers", "transfer-index", "tar-runs", "tar-jobs", "streams", "fetches", "archives", "archive-cleanup", "downloads", "uploads", "moves", "tree-moves", "tree-progress", "dataset-builds", "bundle-builds"}
 
 type checkpointLayout struct{ Pool, Active, Legacy string }
 
 func checkpointLocations() (checkpointLayout, error) {
 	legacy := stateDir()
 	layout := checkpointLayout{Active: legacy, Legacy: legacy}
-	if !linuxService || filepath.IsAbs(os.Getenv("XDG_STATE_HOME")) {
+	if !linuxService {
 		return layout, nil
 	}
-	pool, err := configuredPool()
+	cfg, err := clientSettingsFrom(checkpointConfig)
+	if err != nil {
+		return layout, err
+	}
+	mandatory := cfg.Managed && os.Getuid() != 0
+	if !mandatory && filepath.IsAbs(os.Getenv("XDG_STATE_HOME")) {
+		return layout, nil
+	}
+	if mandatory {
+		account, e := user.LookupId(strconv.Itoa(os.Getuid()))
+		if e != nil {
+			return layout, e
+		}
+		layout.Legacy = filepath.Join(account.HomeDir, ".local", "state", "bucketport")
+	}
+	pool, err := checkpointRootFrom(checkpointConfig)
 	if err != nil || pool == "" {
 		return layout, err
 	}
 	dir := filepath.Join(pool, strconv.Itoa(os.Getuid()))
-	if _, err = os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Lstat(dir); !mandatory && errors.Is(err, os.ErrNotExist) {
 		return layout, nil
 	}
 	if err = checkAccountDir(dir, os.Getuid()); err != nil {
 		return layout, err
+	}
+	if mandatory && cfg.RequireMount {
+		if err = checkIsMount(dir); err != nil {
+			return layout, err
+		}
 	}
 	layout.Pool, layout.Active = pool, dir
 	return layout, nil
@@ -46,6 +68,9 @@ func configuredPool() (string, error) {
 }
 
 type localClientSettings struct {
+	Managed      bool `json:"managed"`
+	RequireMount bool `json:"require_mounts"`
+
 	Root          string `json:"checkpoint_root"`
 	BundleScratch string `json:"bundle_scratch"`
 }
@@ -63,6 +88,9 @@ func clientSettingsFrom(config string) (localClientSettings, error) {
 	}
 	if err != nil {
 		return cfg, fail("invalid %s: %v", config, err)
+	}
+	if cfg.Managed && (cfg.Root == "" || (filepath.Base(cfg.BundleScratch) != "{user}" && filepath.Base(cfg.BundleScratch) != "{uid}")) {
+		return cfg, fail("managed storage requires checkpoint_root and a private bundle_scratch ending in {user} or {uid}")
 	}
 	for _, dir := range []string{cfg.Root, cfg.BundleScratch} {
 		if dir != "" && (!filepath.IsAbs(dir) || dir != filepath.Clean(dir) || dir == "/") {
@@ -83,17 +111,49 @@ func checkpointRootFrom(config string) (string, error) {
 }
 func (c *Client) datasetTemp(prefix string) (string, error) {
 	base := os.Getenv("BUCKETPORT_BUNDLE_TMPDIR")
-	if base == "" && linuxService && c.target.Profile == "system" {
+	if linuxService {
 		cfg, e := clientSettingsFrom(checkpointConfig)
 		if e != nil {
 			return "", e
 		}
-		base = cfg.BundleScratch
+		managed := cfg.Managed && os.Getuid() != 0
+		if managed || base == "" && c != nil && c.target.Profile == "system" && !cfg.Managed {
+			base = cfg.BundleScratch
+			if filepath.Base(base) == "{user}" || filepath.Base(base) == "{uid}" {
+				parent := filepath.Dir(base)
+				uid := strconv.Itoa(os.Getuid())
+				name := uid
+				if filepath.Base(base) == "{user}" {
+					u, err := user.LookupId(uid)
+					if err != nil {
+						return "", err
+					}
+					name = u.Username
+					if name == "" || name == "." || name == ".." || name != filepath.Base(name) {
+						return "", fail("invalid account name")
+					}
+				}
+				base = filepath.Join(parent, name)
+				if managed {
+					if e = checkPool(parent); e != nil {
+						return "", e
+					}
+					if e = checkAccountDir(base, os.Getuid()); e != nil {
+						return "", e
+					}
+					if cfg.RequireMount {
+						if e = checkIsMount(parent); e != nil {
+							return "", e
+						}
+					}
+				}
+			}
+		}
 	}
 	if base != "" && !filepath.IsAbs(base) {
 		return "", fail("bundle scratch must be an absolute directory")
 	}
-	return os.MkdirTemp(base, prefix)
+	return newScratch(base, prefix)
 }
 
 // Only known journal files and the bounded lock set belong to Bucketport.
@@ -348,4 +408,28 @@ func purgeCommand(system, only, dry bool) ([]string, error) {
 
 func busyCheckpoint(dir string, err error) error {
 	return fmt.Errorf("checkpoint scope %s is busy or unavailable: %w", dir, err)
+}
+
+// On Unix an open file survives unlink, including during a database remap.
+// Never recursively remove a path that someone could have recreated.
+func detachIndex(dir, file string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if e := os.Remove(file); e != nil {
+		return e
+	}
+	return os.Remove(dir)
+}
+func closeScratch(dir, name string) {
+	if runtime.GOOS == "windows" {
+		if v, ok := scratchLocks.LoadAndDelete(dir); ok {
+			_ = os.Remove(filepath.Join(dir, name))
+			_ = v.(*os.File).Close()
+			_ = os.Remove(filepath.Join(dir, ownerMarker))
+		} else {
+			return
+		}
+		_ = os.Remove(dir)
+	}
 }

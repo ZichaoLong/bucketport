@@ -130,7 +130,7 @@ sudo /usr/local/bin/bucketport service enable --system
 
 **原机器不可用时**，用可访问原桶和前缀的凭据在新机器执行以下步骤。保留站点参数与独立备份仍有必要。
 
-1. 确认旧服务已离线。安装 v5，按上面的 `site configure` 恢复原区域、桶、前缀和准入配置，暂不启用服务。
+1. 确认旧服务已离线。安装 v6，按上面的 `site configure` 恢复原区域、桶、前缀和准入配置，暂不启用服务。
 2. 以 root 执行 `bucketport members recover /root/review.json --json`。输出包含绑定数、包数、共享配置和是否有待重放的移动。清单只写入新文件。核对 UID、登录名和真实用户归属，恢复 Linux 账户与组、共享设置、管理员和准入规则。未能确认身份时不要开放登录。
 3. 执行 `bucketport members import /root/review.json`，再用 `bucketport service enable --system` 启动，按原配置恢复只读挂载。检查日志、用户隔离、旧路径拒读、`bundle info`、`bundle verify` 和抽样恢复。
 4. 缺失 OBS 登记、快照比缓存更旧或重放失败时，保留现场并核对备份，避免初始化新站点或手工挪动内部前缀。旧站点尚未写过 v5 快照时需要原绑定备份。
@@ -139,7 +139,7 @@ sudo /usr/local/bin/bucketport service enable --system
 
 ### 原位升级
 
-v5 使用控制协议 v3 并声明受管 bundle 能力。系统服务、桥接程序、客户机和挂载需在同一维护窗口升级。先逐项处理 `pending`，保存原安装包及配置，检查独立挂载命名空间中的读者。新站点写入 v5 包后，旧程序无法解析或管理这些包。此时优先修复 v5，保留登记和全部数据。仅在未写入新格式时整组回退。上传、下载脚本改用 `cp`，同步脚本先核对源末尾的 `/` 和默认更新行为。`sync` 对同大小对象可能读取元数据，`--delete` 还需要扫描目标并使用临时空间。批量导入按互不重叠的目标前缀分批，给任务记录、移动清单和索引留出空间。
+v6 使用控制协议 v4，继续读写 v5 bundle，原包无需重建。系统服务、桥接程序、客户机和挂载需在同一维护窗口升级。先逐项处理 `pending`，保存原安装包及配置，检查独立挂载命名空间中的读者。v6 在站点快照中增加任务记录。旧服务写入会丢失这些记录。升级后如有在途任务，先停写并用 v6 核验和清理，再考虑回退。不要用旧快照覆盖较新的登记。上传、下载脚本改用 `cp`，同步脚本先核对源末尾的 `/` 和默认更新行为。`sync` 对同大小对象可能读取元数据，`--delete` 还需要扫描目标并使用临时空间。批量导入按互不重叠的目标前缀分批，给任务记录、移动清单和索引留出空间。
 
 在部署机查询当前版本、启用状态和传输占用，保存成员绑定、受保护的站点配置及其凭据来源，保留原版本安装包。选定可中断控制会话的时间，下载与该机系统及架构匹配的新包并核对发布清单。从**新包的解压目录**运行以下命令，适用于原本正在运行的系统站点。
 
@@ -202,7 +202,37 @@ sudo ./bucketport purge --system
 
 退役或回收空间前，先让任务完成，或用 `tar 源目录 成品.tar --abort` 取消。完成或取消会删除该代的分页清单和分段收据。每次任务保留两个小记录以区分并发世代和核对重试。对极端中断（例如 OBS 已创建上传 ID，进程在取得或登记 ID 前退出），桶端的“清理未完成分段上传”生命周期规则可兜底，设置的天数也决定长期停顿任务还能否续传。
 
+## 清理中断任务
+
+在服务器用 root 选择范围。下列命令只预览。实际执行可以去掉 `--dry-run` 后在终端确认，自动化需显式加 `--yes`。只有连同未收齐的分卷也要放弃时，才加 `--include-imports`。
+
+```sh
+sudo bucketport cleanup --system --older-than 30d --dry-run
+sudo bucketport cleanup --system --all --dry-run
+```
+
+按组中的最新记录时间判断闲置天数。站点服务按账户登记 bundle 写入和分段上传。服务器端清理还会以各受管用户自己的身份核验服务器上 system 入口的本地断点。用户电脑上的断点、其他 profile、已导出的卷和用户文件需在原处处理。`purge` 用于卸载后的本机清除，平时请用 `cleanup`。
+
+- 同一 bundle 只允许一个独立写入，允许同一账户、同一导入计划的不同卷并行。写入租约为 120 秒，每 30 秒续期。崩溃后应先等租约到期。重启后租约失效，原任务记录仍在，重跑命令重新取得授权。确认发布由站点服务完成。
+- 放弃后先持久化失效标记，再清理暂存和未完成分段。回收复用分片前核对每个已发布代及附加索引。缺少引用信息、清理冲突或网络不确定时保留记录。服务启动约 15 秒后复查，此后每 30 分钟复查，覆盖传输票据到期后的 24 小时。已放弃的任务可从用户列表消失，实际回收仍可能在重试。小型失效标记和登记日志保留。日志还报告登记超过 30 天未更新的非活动任务数量，不按年龄自动放弃。
+- 旧版遗留、发起分段后回执丢失、第三方写入及缺少归属的对象不能靠猜测路径删除。可为专用前缀配置 OBS 的 `AbortIncompleteMultipartUpload`，期限应覆盖可接受的暂停时间。先核对现有规则、覆盖范围和权限，保留已有规则。不要设置普通对象到期。多版本桶的历史版本按桶策略另计。
+
 ## Linux 客户端的持久断点
+
+共享机器可由管理员在 `/etc/bucketport/client.json` 选择强制策略。以下仅为配置示例。
+
+```json
+{
+  "checkpoint_root": "/var/lib/bucketport-checkpoints",
+  "bundle_scratch": "/mnt/scratch/{user}",
+  "managed": true,
+  "require_mounts": true
+}
+```
+
+管理员预建两个可信父目录和每人的 0700 子目录。断点子目录按数字 UID 命名。临时目录最后一段用 `{user}` 或 `{uid}`。`require_mounts` 要求每人的断点目录及临时目录的父级分别位于独立挂载，客户端通过与上级的设备号差异判断。仅有同盘 bind mount 时请另用系统策略验证挂载。目录容量、inode、启动顺序、账户开户和退役由管理员管理。
+
+`managed` 开启后，非 root 客户端的断点和构建索引遵守该设置，忽略相应的 XDG 状态路径和临时目录覆盖。位置失效会报错。下载半成品仍在目标旁，成功后可原地提交。root 用于救援，按非强制策略解析路径。策略文件应可读且仅 root 可修改。要限制自行编译的程序及其他工具，仍需操作系统配额。
 
 在发起传输的 Linux 客户机部署 root 所有、0644 的 `/etc/bucketport/client.json`，例如 `{"checkpoint_root":"/var/lib/bucketport-checkpoints"}`。客户端需能穿过 `/etc/bucketport`（如 0711），含凭据的 `site.json` 保持 root 所有、0600。仅部署私有服务配置的站点可沿用默认个人断点。断点池的父路径由 root 控制，其他用户不能写；为每个参与账户预建 `<根>/<数字 UID>`，归本人所有、0700。由部署方配置持久挂载、每用户容量和开户流程，并在复用 UID 前处置原身份数据。普通用户只需执行常用命令。显式绝对路径的 `XDG_STATE_HOME` 优先；没有分配子目录的账户沿用原 XDG 路径。凭据、配置、套接字继续使用原路径。
 
@@ -229,7 +259,7 @@ OBS 的移动由复制和删除组成。Bucketport 按大小、ETag、版本、�
 
 安装 Linux 系统版时自动安装 bucketport-mount.service，不会主动启用挂载。启动 bucketport.service 后，按需执行 `sudo systemctl enable --now bucketport-mount`。用 systemctl edit 保存站点定制，避免直接修改收据管理的文件。默认挂载点 /mnt/bucketport，驻留数据上限 1024 MiB，进程预算 2 GiB。可用 systemctl edit 修改 ExecStart、GOMEMLIMIT 和 MemoryMax。cgroup v1 的机器设置 MemoryLimit 并读取对应 memory.limit_in_bytes 核实。为在途缓冲、索引、Go 堆和线程预留余量。应用自身的张量和内核文件页由操作系统记账。
 
-Linux 站点可在 /etc/bucketport/client.json 指定 `"bundle_scratch":"/tmp"`，与已有 checkpoint_root 共存。设置环境变量 BUCKETPORT_BUNDLE_TMPDIR 可覆盖这一选择。新建布局和全数据集排序按调用者 UID 在其中建立 0700 随机目录，结束时清理。多人共用的父目录应由 root 持有并设置 sticky 位，可沿用系统临时目录清理崩溃残留的策略。索引可能超过单用户的断点盘容量，可另选有空间的卷。
+未强制管理时，系统入口可在 `/etc/bucketport/client.json` 配置 `bundle_scratch`，环境变量 `BUCKETPORT_BUNDLE_TMPDIR` 优先。默认使用系统临时目录。
 
 挂载和 CLI 在 /home 列出相同的已绑定成员。ls -l 可查看目录名、所属 UID 和 0500 权限，目录内的枚举、打开和预取仅对所属 UID 开放。FUSE 前端通过内核提供的 UID/PID 和仅 root 可委托的本地接口使用站点身份与传输名额。控制服务继续管理 OBS 凭据。预取默认最多四个在途请求，也受现有每命令、每 UID 和站点总上限约束。站点成员变更后重启控制服务及挂载以结束旧会话。挂载点须为空。检查 findmnt -T /mnt/bucketport 和普通成员实际文件读取，再用 bucketport --profile system prefetch /public 查看缓存计数。使用其他挂载点要同步修改 unit 的启动、停止路径。BUCKETPORT_PREFETCH_SOCKET 可为独立实例选择套接字。
 

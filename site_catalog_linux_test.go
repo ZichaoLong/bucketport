@@ -82,6 +82,7 @@ func TestLiveCatalogRecovery(t *testing.T) {
 		return c
 	}
 	c, r := login(0), login(23)
+	checkLiveTaskRecovery(t, s, c, login(0), r)
 	run := func(c *Client, a ...string) any {
 		o, p, e := parse(append(a, "--json"))
 		if e != nil {
@@ -96,6 +97,7 @@ func TestLiveCatalogRecovery(t *testing.T) {
 	src := t.TempDir()
 	os.WriteFile(filepath.Join(src, "x"), []byte("alpha"), 0600)
 	made := run(c, "bundle", "create", "local:"+src, "obs:demo").(map[string]any)
+	run(c, "bundle", "reindex", "obs:demo")
 	os.WriteFile(filepath.Join(src, "y"), []byte("beta"), 0600)
 	run(c, "bundle", "append", "local:"+src, "obs:demo")
 	v := run(c, "mv", "obs:demo", "obs:/public/shared").(map[string]any)
@@ -161,6 +163,7 @@ func TestLiveCatalogRecovery(t *testing.T) {
 	}
 	c = login(0)
 	run(c, "rm", "-r", "obs:/public/recovered")
+	run(c, "rm", "-r", "obs:fence-test")
 	if len(s.state.Roots) != 0 {
 		t.Fatal("catalog leak")
 	}

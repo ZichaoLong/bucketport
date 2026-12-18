@@ -197,6 +197,13 @@ func (d *dsRead) exportVolume(dir *os.Root, h volumeHeader) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	done, err := d.client.useCheckpoints()
+	if err != nil {
+		return err
+	}
+	defer done()
+	target := filepath.Join(dir.Name(), name)
+	journal := d.client.state("volume-exports", target, h.Plan)
 	tmp := "." + name + "." + h.Plan + ".partial"
 	unlock, err := downloadLock(dir, name)
 	if err != nil {
@@ -215,6 +222,11 @@ func (d *dsRead) exportVolume(dir *os.Root, h volumeHeader) error {
 			return fail("未完成的卷头不一致，请检查 %s", tmp)
 		}
 	} else if err == nil {
+		if err = trackVolume(d.client, dir, f, journal, name, tmp, h.Plan); err != nil {
+			f.Close()
+			_ = dir.Remove(tmp)
+			return err
+		}
 		_, err = f.Write(frame)
 	}
 	if f != nil {
@@ -261,7 +273,10 @@ func (d *dsRead) exportVolume(dir *os.Root, h volumeHeader) error {
 	if err = publishFile(dir, tmp, name, false); err != nil {
 		return err
 	}
-	return syncDownloadDir(dir)
+	if err = syncDownloadDir(dir); err != nil {
+		return err
+	}
+	return safeRemove(journal)
 }
 func (c *Client) exportVolumes(src, dst string, o options) (any, error) {
 	root, e := c.path(src)
@@ -408,6 +423,9 @@ func (c *Client) missingVolumes(root string, s importState) ([]int, error) {
 	return missing, nil
 }
 func (c *Client) pendingImport(op, name string) (any, error) {
+	return c.pendingImportChecked(op, name, "")
+}
+func (c *Client) pendingImportChecked(op, name, expected string) (any, error) {
 	root, e := c.path(name)
 	if e != nil {
 		return nil, e
@@ -415,9 +433,27 @@ func (c *Client) pendingImport(op, name string) (any, error) {
 	if hiddenDatasetPath(root) || c.h.space(root) {
 		return nil, fail("请选择导入的目标 bundle")
 	}
+	if op == "discard" && !c.h.Tasks {
+		done, err := c.useCheckpoints()
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		release, err := fileLockWith(lockPath(c.state("volume-imports", root)), tryLockFile)
+		if err != nil {
+			return nil, busyCheckpoint("import", err)
+		}
+		defer release()
+	}
 	s, e := c.importState(root)
 	if e != nil {
+		if expected != "" && isCode(e, "not_found") {
+			return nil, c.rememberImport(root, importState{Instance: expected}, true)
+		}
 		return nil, e
+	}
+	if expected != "" && s.Instance != expected {
+		return nil, fail("导入身份已变化")
 	}
 	missing, e := c.missingVolumes(root, s)
 	if e != nil {
@@ -431,10 +467,20 @@ func (c *Client) pendingImport(op, name string) (any, error) {
 	r := map[string]any{"path": root, "plan": s.Plan, "volumes": s.Total, "missing_volumes": ranges(missing), "published": published}
 	if op == "discard" {
 		if published {
+			if expected != "" {
+				return nil, c.rememberImport(root, s, true)
+			}
 			return nil, fail("已发布的 bundle 不能通过 pending 删除")
 		}
 		if e = c.writable(root); e != nil {
 			return nil, e
+		}
+		if c.h.Tasks {
+			if e = c.discardJob(s.Instance, false); e != nil {
+				return nil, e
+			}
+			r["discarded"] = true
+			return r, nil
 		}
 		if _, e = c.dsPut(path.Join(importPrefix(root), "decision"), []byte("discard "+s.Instance)); e != nil {
 			return nil, e
@@ -449,6 +495,9 @@ func (c *Client) pendingImport(op, name string) (any, error) {
 			if _, e = c.s.Call(Request{Op: "bundle-release", Path: root}); e != nil {
 				return nil, e
 			}
+		}
+		if e = c.rememberImport(root, s, true); e != nil {
+			return nil, e
 		}
 		r["discarded"] = true
 	}
@@ -507,7 +556,7 @@ func (c *Client) importVolumes(src, dst string, o options) (any, error) {
 		return nil, e
 	}
 	if c.h.Site && !c.h.Registry {
-		return nil, fail("请先将共享站点服务升级到 v5")
+		return nil, fail("请先将共享站点服务升级到 v6")
 	}
 	if hiddenDatasetPath(root) || c.h.space(root) {
 		return nil, fail("请选择新的 OBS 目标")
@@ -597,35 +646,68 @@ func (c *Client) importVolumes(src, dst string, o options) (any, error) {
 		return nil, fail("目标目录已存在")
 	}
 	r := map[string]any{"path": root, "plan": first.Plan, "volumes": first.Total, "selected": len(hs), "selected_bytes": bytesSelected, "dry_run": o.b["dry-run"]}
-	s, e := c.importState(root)
-	if isCode(e, "not_found") {
-		if o.b["dry-run"] {
-			return r, nil
+	if !o.b["dry-run"] && !c.h.Tasks {
+		done, err := c.useCheckpoints()
+		if err != nil {
+			return nil, err
 		}
+		defer done()
+		release, err := checkpointLock(c.state("volume-imports", root))
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	s, e := c.importState(root)
+	newPlan := isCode(e, "not_found")
+	if e != nil && !newPlan {
+		return nil, e
+	}
+	if !newPlan && (s.Plan != first.Plan || s.Total != first.Total) {
+		return nil, fail("目标有不同的导入任务，见 pending show obs:目标")
+	}
+	if o.b["dry-run"] {
+		return r, nil
+	}
+	if newPlan {
 		if c.h.Registry {
 			if _, e = c.s.Call(Request{Op: "bundle-reserve", Path: root}); e != nil {
 				return nil, e
 			}
 		}
+		s = importState{Plan: first.Plan, Owner: c.h.Realm, Total: first.Total, Instance: hexID()}
+	}
+	var success bool
+	if c.h.Tasks {
+		ref, finish, err := c.acquireJob(root, taskRef{Kind: "import", ID: s.Instance, Instance: s.Instance, Plan: s.Plan, Group: s.Instance})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = finish(success) }()
+		s.Instance = ref.Instance
+	}
+	if newPlan {
 		probe := hexID()
 		if e = c.probeCreateOnly(path.Join(importPrefix(root), "probe-"+probe), probe); e != nil {
 			return nil, e
 		}
-		s = importState{Plan: first.Plan, Owner: c.h.Realm, Total: first.Total, Instance: hexID()}
 		raw, _ := json.Marshal(s)
 		if _, e = c.dsPut(path.Join(importPrefix(root), "plan"), raw); e != nil && !isCode(e, "conflict") {
 			return nil, e
 		}
-		s, e = c.importState(root)
+		got, e := c.importState(root)
+		if e != nil {
+			return nil, e
+		}
+		if got.Plan != first.Plan || got.Total != first.Total || c.h.Tasks && got.Instance != s.Instance {
+			return nil, fail("导入计划已改变，未写入迁移卷")
+		}
+		s = got
 	}
-	if e != nil {
-		return nil, e
-	}
-	if s.Plan != first.Plan || s.Total != first.Total {
-		return nil, fail("目标有不同的导入任务，见 pending show obs:目标")
-	}
-	if o.b["dry-run"] {
-		return r, nil
+	if !c.h.Tasks {
+		if e = c.rememberImport(root, s, false); e != nil {
+			return nil, e
+		}
 	}
 	c.progress.phase("核验并导入迁移卷", byteUnit, bytesSelected)
 	for _, h := range hs {
@@ -677,7 +759,25 @@ func (c *Client) importVolumes(src, dst string, o options) (any, error) {
 	if e = c.publishImage(root, m); e != nil {
 		return nil, e
 	}
+	success = true
+	if !c.h.Tasks {
+		if e = safeRemove(c.state("volume-imports", root)); e != nil {
+			return nil, e
+		}
+	}
 	r["published"] = true
 	r["instance"] = s.Instance
 	return r, nil
+}
+
+func trackVolume(c *Client, dir *os.Root, f *os.File, journal, name, tmp, plan string) error {
+	st, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	mark, e := fileIdentity(f, st)
+	if e != nil {
+		return e
+	}
+	return writeJSON(journal, downloadState{Group: c.taskGroup, Target: filepath.Join(dir.Name(), name), Partial: filepath.Join(dir.Name(), tmp), Device: mark.Device, Inode: mark.Inode, Birth: downloadBirth(f, st), ObjectID: plan})
 }

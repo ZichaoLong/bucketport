@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as work:
             saved = termios.tcgetattr(slave)
             with subprocess.Popen(start, cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 welcome = until(master, b"obs:/home/alice> ")
-                for hint in ("local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
+                for hint in ("cleanup", "local", "obs", "[bundle]", "cp local:文件", "cp obs:文件", "fetch 链接"):
                     assert hint.encode() in welcome, hint
                 os.write(master, b"help\r")
                 for page in (welcome, until(master, b"obs:/home/alice> ")):
@@ -53,6 +53,11 @@ with tempfile.TemporaryDirectory() as work:
                     assert len(hints) == 1 and "本地 ↔ OBS 和 OBS 内操作".encode() in hints[0], page
                 if start == command:
                     prompt = b"obs:/home/alice> "
+                    os.write(master, b"cleanup --dry-run\r")
+                    preview = until(master, prompt)
+                    assert "未执行清理".encode() in preview and b"[y/N]" not in preview
+                    os.write(master, b"help cleanup\r")
+                    assert b"--include-imports" in until(master, prompt)
                     target = Path(work, "test-entries")
                     os.write(master, b"mkdir local:test-entries\r")
                     until(master, prompt)
@@ -167,7 +172,7 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 for line in sys.stdin:
     req = json.loads(line)
     if req["op"] == "hello":
-        answer = {"hello": {"protocol": 3, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
+        answer = {"hello": {"protocol": 4, "home": "/home/alice", "realm": "test", "site": True, "directory_usage": True}}
     elif req["op"] == "du":
         if req.get("path", "").endswith("/disconnect"):
             sys.exit(0)

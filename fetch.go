@@ -82,7 +82,7 @@ func (c *Client) fetch(args []string, o options) (any, error) {
 	defer stop()
 	c.fetchContext = ctx
 	defer func() { c.fetchContext = nil; c.activity = nil }()
-	j := fetchJob{c: c, route: "https-to-client-to-obs", cp: fetchState{Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}, meter: &fetchMeter{}}
+	j := fetchJob{c: c, route: "https-to-client-to-obs", cp: fetchState{Group: c.taskGroup, Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}, meter: &fetchMeter{}}
 	result, err := j.run(raw, abort, dry, !o.b["json"])
 	if err != nil && ctx.Err() != nil {
 		return nil, fault("interrupted", "已中断，重跑同一条 fetch 命令可检查并恢复进度")

@@ -21,28 +21,31 @@ import (
 )
 
 type Request struct {
-	Mtime     string  `json:"mtime,omitempty"`
-	After     string  `json:"after,omitempty"`
-	MaxDepth  int     `json:"max_depth,omitempty"`
-	PackID    string  `json:"pack_id,omitempty"`
-	Seq       uint64  `json:"seq,omitempty"`
-	V         int     `json:"v"`
-	Op        string  `json:"op"`
-	Path      string  `json:"path,omitempty"`
-	To        string  `json:"to,omitempty"`
-	Marker    string  `json:"marker,omitempty"`
-	Limit     int     `json:"limit,omitempty"`
-	Overwrite bool    `json:"overwrite,omitempty"`
-	ArchiveV3 bool    `json:"archive_v3,omitempty"`
-	Archive   bool    `json:"archive,omitempty"`
-	SHA       string  `json:"sha256,omitempty"`
-	MD5       string  `json:"md5,omitempty"`
-	ID        string  `json:"upload,omitempty"`
-	Number    int     `json:"number,omitempty"`
-	Pieces    []Piece `json:"parts,omitempty"`
-	Expected  *Info   `json:"expected,omitempty"`
+	Task      *taskRef `json:"task,omitempty"`
+	Body      []byte   `json:"body,omitempty"`
+	Mtime     string   `json:"mtime,omitempty"`
+	After     string   `json:"after,omitempty"`
+	MaxDepth  int      `json:"max_depth,omitempty"`
+	PackID    string   `json:"pack_id,omitempty"`
+	Seq       uint64   `json:"seq,omitempty"`
+	V         int      `json:"v"`
+	Op        string   `json:"op"`
+	Path      string   `json:"path,omitempty"`
+	To        string   `json:"to,omitempty"`
+	Marker    string   `json:"marker,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
+	Overwrite bool     `json:"overwrite,omitempty"`
+	ArchiveV3 bool     `json:"archive_v3,omitempty"`
+	Archive   bool     `json:"archive,omitempty"`
+	SHA       string   `json:"sha256,omitempty"`
+	MD5       string   `json:"md5,omitempty"`
+	ID        string   `json:"upload,omitempty"`
+	Number    int      `json:"number,omitempty"`
+	Pieces    []Piece  `json:"parts,omitempty"`
+	Expected  *Info    `json:"expected,omitempty"`
 }
 type Hello struct {
+	Tasks          bool                  `json:"tasks,omitempty"`
 	Registry       bool                  `json:"managed_bundles,omitempty"`
 	Station        string                `json:"station,omitempty"`
 	GroupSite      bool                  `json:"group_site,omitempty"`
@@ -58,6 +61,7 @@ type Hello struct {
 	DownloadLinks  bool                  `json:"download_links,omitempty"`
 }
 type Answer struct {
+	Tasks    []taskView    `json:"tasks,omitempty"`
 	Usage    *duPage       `json:"usage,omitempty"`
 	Seq      uint64        `json:"seq,omitempty"`
 	Location *placement    `json:"location,omitempty"`
@@ -92,7 +96,9 @@ type Backend struct {
 func (b *Backend) Close() error { return nil }
 func (b *Backend) home() string { return "/home/" + b.name }
 func (b *Backend) hello() Hello {
+	_, tasks := b.catalog.(taskCoordinator)
 	return Hello{
+		Tasks:    tasks,
 		Registry: b.catalog != nil, Station: digestID(b.cloud.profile.Region, b.cloud.profile.Bucket, b.cloud.profile.Prefix), Home: b.home(), Realm: digestID(locationID(b.cloud.profile), b.homePrefix),
 		GroupSite: b.groupAccess != nil, Manager: b.manager(), Shares: b.grants(), Admin: b.admin, Site: b.site, Version: protocol, DownloadLinks: true, Pack: true, DirectoryUsage: true,
 	}
@@ -216,6 +222,28 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		h := b.hello()
 		a.Hello = &h
 		return
+	}
+	if t, ok := b.catalog.(taskCoordinator); ok {
+		if strings.HasPrefix(r.Op, "task-") {
+			return t.action(b, r)
+		}
+		if e = t.guard(b, r); e != nil {
+			return a, e
+		}
+		if r.Op == "start" || r.Op == "finish" || r.Op == "pack-finish" || r.Op == "abort" {
+			defer func() {
+				if e == nil || r.Op == "abort" && isCode(e, "not_found") {
+					if err := t.multipart(b, r, a.ID); err != nil {
+						if r.Op == "start" && a.ID != "" {
+							if k, er := b.resolve(r.Path, true, false); er == nil {
+								_ = b.cloud.abort(k, a.ID)
+							}
+						}
+						e = err
+					}
+				}
+			}()
+		}
 	}
 	if r.Op == "ls" && r.Path == "/home" {
 		a.Page, e = b.homesPage(r)

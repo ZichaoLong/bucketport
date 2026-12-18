@@ -28,7 +28,7 @@ cp -r obs:project local:./restored
 
 ## 在个人电脑上使用
 
-从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v5.0.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
+从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v6.0.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
 
 安装后，在电脑终端把 `my-server` 换成平时登录服务器的 SSH 别名。
 
@@ -54,7 +54,7 @@ bucketport config default --host my-server
 
 ## 管理大文件
 
-普通文件传输中断后，保持源和目标不变，重新执行原命令。用 `pending` 查看待处理的任务。`link` 可以为允许分享的文件生成临时下载链接，持有链接的人均可下载。
+普通文件传输中断后，保持源和目标不变，重新执行原命令。用 `pending` 查看进度。要放弃中断的传输，运行 `cleanup`，核对后确认。已发布文件会保留。`link` 可以为允许分享的文件生成临时下载链接，持有链接的人均可下载。
 
 在系统终端直接上传程序的输出，省去在本地另存完整归档的空间。例如将镜像存入个人 OBS 目录。
 

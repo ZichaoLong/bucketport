@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const fileCommands = "sync fetch status pwd ls du stat checksum link tar bundle prefetch object cp mv rm mkdir rmdir cat less head tail pending"
+const fileCommands = "sync fetch status pwd ls du stat checksum link tar bundle prefetch object cp mv rm mkdir rmdir cat less head tail pending cleanup"
 const clientCommands = "shell config profile credential completion install uninstall purge help version"
 const serverCommands = "service members site mount unmount"
 

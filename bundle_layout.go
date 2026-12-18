@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	bolt "go.etcd.io/bbolt"
 	"io"
 	"os"
 	"regexp"
@@ -236,7 +235,6 @@ type layoutReport struct {
 }
 
 var layoutKeys = []byte("layout")
-var groupSizes = []byte("groups")
 
 type groupState struct {
 	Size       int64
@@ -366,14 +364,13 @@ func (b *dsBuild) arrange() error {
 	b.progress.phase("排列文件", "文件", b.files)
 	var id int
 	digest := sha256.New()
-	e := scanBolt(b.db, dsInputs, func(k, val []byte) error {
-		var in dsInput
-		if e := json.Unmarshal(val, &in); e != nil {
-			return e
-		}
+	b.sorted.client = b.c
+	b.groups.client = b.c
+	b.directories.client = b.c
+	e := b.eachInput(func(k []byte, in dsInput, raw []byte) error {
 		f := in.File
 		if f.Dir {
-			return nil
+			return b.directories.add(string(k), raw)
 		}
 		if b.tx == nil {
 			if e := b.start(); e != nil {
@@ -404,37 +401,21 @@ func (b *dsBuild) arrange() error {
 			group = layoutPlacement{key: "A" + string(rank), label: "order-" + string(rank)}
 		}
 		seq := group.key
+		in.File.Path = ""
+		ent := scratchEntry{Input: in}
 		if seq == "" {
 			seq = "Z" + natural(f.Path)
 			b.report.Unmatched++
 		} else {
 			b.report.Matched++
-			groups := b.tx.Bucket(groupSizes)
-			var state groupState
-			if prev := groups.Get([]byte(seq)); prev != nil {
-				if e = json.Unmarshal(prev, &state); e != nil {
-					return e
-				}
-			}
-			if state.Mask&group.mask != 0 {
-				return fail("duplicate template slot %q", f.Path)
-			}
-			if state.Label == "" {
-				state.Label = group.label
-			}
-			state.Size += f.Bytes
-			state.Mask |= group.mask
-			state.Want = group.want
-			data, e := json.Marshal(state)
-			if e != nil {
-				return e
-			}
-			if e = groups.Put([]byte(seq), data); e != nil {
-				return e
-			}
+			ent.Group = &groupState{Size: f.Bytes, Label: group.label, Mask: group.mask, Want: group.want}
 		}
-		sort := seq + "\x00" + natural(f.Path) + "\x00" + f.Path
-		if e = b.tx.Bucket(dsSort).Put([]byte(sort), k); e != nil {
+		data, e := json.Marshal(ent)
+		if e != nil {
+			return e
+		}
+		key := seq + "\x00" + natural(f.Path) + "\x00" + f.Path
+		if e = b.sorted.add(key, data); e != nil {
 			return e
 		}
 		if id%2048 == 0 {
@@ -454,15 +435,13 @@ func (b *dsBuild) arrange() error {
 	if binaryMode && !bytes.Equal(digest.Sum(nil), b.roster) {
 		return fail("binary layout paths differ from source")
 	}
-	return b.preview()
-}
-func (b *dsBuild) groupInfo(seq []byte) (groupState, error) {
-	var state groupState
-	if seq[0] == 'Z' {
-		return state, nil
+	b.inputs.close()
+	if b.report.Matched > 0 {
+		if e = b.collectGroups(); e != nil {
+			return e
+		}
 	}
-	e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(groupSizes).Get(seq), &state) })
-	return state, e
+	return b.preview()
 }
 func (b *dsBuild) preview() error { return b.simulate(nil) }
 func (b *dsBuild) simulate(emit func(string, int64, []buildSpan) error) error {
@@ -481,14 +460,10 @@ func (b *dsBuild) simulate(emit func(string, int64, []buildSpan) error) error {
 		}
 	}
 	last := ""
-	e := scanBolt(b.db, dsSort, func(key, k []byte) error {
+	e := b.eachOrdered(func(key, k []byte, in dsInput, s groupState) error {
 		seq, _, _ := bytes.Cut(key, []byte{0})
 		if string(seq) != last {
 			last = string(seq)
-			s, e := b.groupInfo(seq)
-			if e != nil {
-				return e
-			}
 			if seq[0] != 'Z' {
 				if s.Mask == s.Want {
 					report.Complete++
@@ -504,10 +479,6 @@ func (b *dsBuild) simulate(emit func(string, int64, []buildSpan) error) error {
 					flush()
 				}
 			}
-		}
-		var in dsInput
-		if e := b.db.View(func(tx *bolt.Tx) error { return json.Unmarshal(tx.Bucket(dsInputs).Get(k), &in) }); e != nil {
-			return e
 		}
 		b.progress.advance(1)
 		n := in.File.Bytes

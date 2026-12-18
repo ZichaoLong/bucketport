@@ -27,7 +27,16 @@ const downloadSync = 4 * block
 
 func partSize(size int64) int64 { return max(block, ((size+9999)/10000+block-1)/block*block) }
 
+func (c *Client) cancelled() error {
+	if c != nil && c.commandContext != nil && c.commandContext.Err() != nil {
+		return fault("interrupted", "操作中断。重跑原命令可恢复，cleanup 可清理中断任务。")
+	}
+	return nil
+}
+
 type Client struct {
+	taskGroup        string
+	commandContext   context.Context
 	virtual          *dsRead
 	grantsUpdated    time.Time
 	shellScanner     *bufio.Scanner
@@ -297,6 +306,7 @@ func parallelParts(c *Client, n int, send func(*Client, int) error) error {
 }
 
 type uploadState struct {
+	Group     string `json:",omitempty"`
 	Mtime     string
 	Pending   locator
 	ID, SHA   string
@@ -375,7 +385,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 		source = bytes.NewReader(buf)
 		sha, md, n = dsHash(buf), md5String(buf), original.Size
 	} else {
-		sha, md, n, e = checksum(observeHash(f, c.activity))
+		sha, md, n, e = checksum(commandReader{observeHash(f, c.activity), c})
 	}
 	if e != nil {
 		return result, e
@@ -469,7 +479,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		if er != nil {
 			return er
 		}
-		saved = uploadState{Mtime: mtime, Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
+		saved = uploadState{Group: c.taskGroup, Mtime: mtime, Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
 		if er = writeJSON(journal, saved); er != nil {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
 			return er
@@ -715,6 +725,7 @@ func publishFile(dir *os.Root, part, local string, overwrite bool) error {
 }
 
 type downloadState struct {
+	Group         string `json:",omitempty"`
 	Pending       locator
 	Birth         int64  `json:",omitempty"`
 	ObjectID      string `json:",omitempty"`
@@ -776,7 +787,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	defer unlock()
 	part := ".bucketport-" + filepath.Base(journal) + ".part"
 	side := part + ".resume"
-	expected := downloadState{Pending: locator{Source: p, Tag: i.ETag, Version: i.Version, Modified: i.Modified}, ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
+	expected := downloadState{Group: c.taskGroup, Pending: locator{Source: p, Tag: i.ETag, Version: i.Version, Modified: i.Modified}, ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
 	if export != nil {
 		expected.ObjectID = digestID(expected.ObjectID, "tar-v1", export.summary.Digest)
 	}
@@ -999,4 +1010,16 @@ func (w *sliceWriter) Write(p []byte) (int, error) {
 		return n, io.ErrShortWrite
 	}
 	return n, nil
+}
+
+type commandReader struct {
+	r io.Reader
+	c *Client
+}
+
+func (r commandReader) Read(p []byte) (int, error) {
+	if e := r.c.cancelled(); e != nil {
+		return 0, e
+	}
+	return r.r.Read(p)
 }

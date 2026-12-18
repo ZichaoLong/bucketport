@@ -78,6 +78,7 @@ func TestLayoutScratch(t *testing.T) {
 			t.Fatal(e)
 		}
 		b := dsBuild{db: db, layout: l, packed: dsPacker{target: 10}}
+		defer b.closeRuns()
 		for i := 0; i < n; i++ {
 			for _, part := range []string{"a", "b"} {
 				if i == n-1 && part == "b" {

@@ -59,7 +59,7 @@ func (c *Client) streamPut(a []string, o options, in io.Reader) (any, error) {
 	defer stop()
 	worker := *c
 	worker.fetchContext = ctx
-	j := fetchJob{c: &worker, input: in, route: "stdin-to-obs", meter: &fetchMeter{stream: true}, cp: fetchState{Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}}
+	j := fetchJob{c: &worker, input: in, route: "stdin-to-obs", meter: &fetchMeter{stream: true}, cp: fetchState{Group: c.taskGroup, Path: p, Format: 1, Size: -1, Overwrite: o.b["overwrite"], Verify: o.b["verify"], Expected: strings.ToLower(expected)}}
 	if o.b["exec"] {
 		j.producer = a[2:]
 		j.route = "command-to-obs"

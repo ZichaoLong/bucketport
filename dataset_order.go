@@ -95,7 +95,7 @@ func (b *dsBuild) makeSamples(m *dsManifest) error {
 		}
 		return w.add(row)
 	}
-	e := scanBolt(b.db, dsSort, func(key, k []byte) error {
+	e := b.eachOrdered(func(key, k []byte, in dsInput, state groupState) error {
 		b.progress.advance(1)
 		seq, _, _ := bytes.Cut(key, []byte{0})
 		if seq[0] == 'Z' {
@@ -106,10 +106,6 @@ func (b *dsBuild) makeSamples(m *dsManifest) error {
 				return e
 			}
 			last = string(seq)
-			state, e := b.groupInfo(seq)
-			if e != nil {
-				return e
-			}
 			row = dsSample{ID: state.Label}
 		}
 		parent, name, _ := bytes.Cut(k, []byte{0})

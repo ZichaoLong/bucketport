@@ -187,11 +187,18 @@ func (p *syncPlan) prune() error {
 	if e != nil {
 		return e
 	}
-	defer os.RemoveAll(scratch)
+	defer closeScratch(scratch, "queue")
 	f, e := os.OpenFile(filepath.Join(scratch, "queue"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
+		_ = os.Remove(filepath.Join(scratch, "queue"))
+		_ = os.Remove(scratch)
 		return e
 	}
+	if e = detachIndex(scratch, f.Name()); e != nil {
+		f.Close()
+		return e
+	}
+
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	var count int64

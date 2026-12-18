@@ -138,7 +138,7 @@ func (c *Client) publishImage(root string, m dsManifest) error {
 		return err
 	}
 	c.progress.phase("发布 bundle", "", 0)
-	if _, err = c.dsPut(publicationKey(root, m.Revision), body); err == nil {
+	if _, err = c.publishDescriptor(root, m, body); err == nil {
 		clear(c.pages)
 	}
 	return err

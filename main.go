@@ -49,7 +49,7 @@ func parse(args []string) (options, []string, error) {
 	}
 	var pos []string
 	values := " " + valueFlags + " "
-	bools := " expand checksum allow-relay size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " yes include-imports all expand checksum allow-relay size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -669,6 +669,12 @@ func clientOnly() error {
 	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")
 }
 func run(a []string) (err error) {
+	if len(a) == 0 || !strings.HasPrefix(a[0], "__") {
+		recoverWindowsScratch()
+	}
+	if len(a) == 2 && a[0] == "__cleanup-tasks" {
+		return localTaskWorker(a[1])
+	}
 	if len(a) > 0 && a[0] == "__client-mount" {
 		return mountWorker(a[1:])
 	}
@@ -827,6 +833,12 @@ func run(a []string) (err error) {
 		return fail("use %s inside bucketport shell", cmd)
 	}
 	target := entry{Profile: o.v["profile"], Host: o.v["host"]}
+	if cmd == "cleanup" && o.b["system"] {
+		if target != (entry{}) {
+			return fail("站点管理请在服务器上运行")
+		}
+		target.Profile = "system"
+	}
 	if target == (entry{}) {
 		if alias := defaultEndpoint(args); alias != "" {
 			target, e = namedEntry(alias)

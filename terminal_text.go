@@ -96,6 +96,9 @@ func renderWelcome(w io.Writer, width int) error {
 	if _, err := fmt.Fprintln(w, tarHint(width, widest)); err != nil {
 		return err
 	}
+	if err := (textRows{{"cleanup", "清理我的中断任务和临时文件"}}).render(w, width, widest); err != nil {
+		return err
+	}
 	fmt.Fprintln(w)
 	// Break only between complete hints when the terminal is narrow.
 	notes := func(sep string, items ...string) error {

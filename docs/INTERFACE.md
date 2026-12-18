@@ -1,4 +1,4 @@
-# CLI v5 与控制协议 v3
+# CLI v6 与控制协议 v4
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。仅当标准输入、输出、错误均为终端时，裸命令或只选入口会进入 shell。其他场景无命令时显示帮助。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -22,11 +22,12 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `cp [-r]`、`mv` 普通文件或目录 | 操作摘要。`--overwrite` 授权替换已有文件。脚本冲突时不询问 |
 | `cp --exec obs:FILE -- PROGRAM [ARG...]` 或 `cp --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
-| `pending`、`pending show ID` | 当前空间的本地任务数组。含 `id`、`kind`、`target`、`busy`、`next`，可有 `completed_bytes`（断点已确认的字节数）和 `progress`（运行中的展示文本，可能省略，不适合解析或判断成功）。`discard ID` 只清理匹配代号的临时数据并返回说明字符串 |
+| `pending`、`pending show ID` | 本机及当前站点身份的任务数组。含 `id`、`kind`、`target`、`busy`、`next`，可有 `completed_bytes`（断点已确认的字节数）和 `progress`（运行中的展示文本，可能省略，不适合解析或判断成功）。`discard ID` 只清理匹配代号的临时数据并返回说明字符串 |
 | `mount`、`mount obs:ROOT DIR` | Linux 个人挂载数组。每项含 `dir`、`root`、`target`、`realm`、`name`、`socket`。`unmount DIR` 只卸载匹配的个人挂载 |
 | `sync SOURCE DESTINATION [--dry-run] [--ignore-existing 或 --size-only] [--delete] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
+| `cleanup [--dry-run] [--include-imports] [--yes]` | `preview`、`interrupted`、`busy`、`imports`、`removed`、`failed`。`--json` 默认预览。执行后 `imports` 是保留的导入数，错误需检查退出码并重新列出任务 |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
 | `tar local:目录 obs:文件.tar`、`tar -x 归档 新目录`、任意 `tar --dry-run` | `target`、`files`（普通文件数）、`bytes`（内容总量）、`tar_bytes`（归档实际或预计字节数）、`dry_run`。实际传输和解包预演返回 `sha256`，针对原始归档字节。可有 `reused_files`。新断点类型为 `tar-upload`、`tar-extract`。`--abort` 成功返回说明字符串，保留已发布的文件 |
 | `tar OBS_DIR local:文件.tar [--abort]` | 成功返回 path、bytes、sha256 和 route，断点类型为 tar-local。`--stdout` 替代文件名时只输出 tar，不能加 `--json` |
@@ -94,7 +95,9 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 
 共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。普通成员访问其他成员目录由服务返回 `denied`。站点 UID 0 的命令连接可管理已绑定且仍有效的家目录。个人 profile 在该位置只列自己的逻辑家目录。
 
-控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":3` 与 `"op"`。握手 `{"v":3,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。`managed_bundles` 表示支持 v5 站点登记，`station` 区分站点，路径仍由服务端鉴权。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
+站点握手中的 `tasks: true` 表示支持任务列表、独占写入和服务端发布。`task-list` 和 `task-discard` 受会话身份约束。`task-open` 取得临时写入权，`task-renew` 续期，`task-stage` 绑定暂存目录，`task-publish` 校验目标及发布代，`task-close` 释放写入权。分段上传按上传 ID 登记，`task-pulse` 和 `task-pause` 维护活动状态。控制服务私有字段不应作为 CLI 脚本的状态接口。
+
+控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":4` 与 `"op"`。握手 `{"v":4,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。`managed_bundles` 表示支持 v5 站点登记，`station` 区分站点，路径仍由服务端鉴权。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
 对接层应优先使用上面的 CLI JSON 接口，从而复用路径解析、校验、重试、续传及本机清理。交互控制和文件正文走不同连接。`mkdir`、`rmdir`、`rm` 省略路径前缀时使用 OBS，显式 `local:` 才操作本地文件。`rm -r` 在交互终端需要输入 `y`。非交互或 `--json` 直接执行，请先用 `--dry-run` 查看范围。`cp`、`mv`、`sync`、`tar` 的本地路径始终在发起 CLI 的机器解析。`--host` 不提供服务端文件系统入口。跨区域用 `--allow-relay` 允许分段中转。原生复制要求同一区域，且执行复制的云身份对源、目标均有相应权限。
 

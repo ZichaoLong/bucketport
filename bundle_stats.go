@@ -230,6 +230,14 @@ func (d *dsRead) reindex(dry bool) (any, error) {
 	if _, e := c.s.Call(Request{Op: "allow-write", Path: d.root}); e != nil {
 		return nil, e
 	}
+	var completed bool
+	if !dry && c.h.Tasks && d.m.Format == portableFormat {
+		_, finish, err := c.acquireJob(d.root, taskRef{Kind: "reindex", ID: hexID(), Instance: d.m.Instance, Group: c.taskGroup, Revision: d.m.Revision + 1})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = finish(completed) }()
+	}
 	cached, e := d.cachedMap()
 	if e != nil {
 		return nil, e
@@ -305,6 +313,7 @@ func (d *dsRead) reindex(dry bool) (any, error) {
 			return nil, e
 		}
 	}
+	completed = true
 	return map[string]any{"generation": d.m.id(), "files": n, "directories": d.m.Dirs, "bytes": size, "existing": old != nil, "dry_run": dry}, nil
 }
 
