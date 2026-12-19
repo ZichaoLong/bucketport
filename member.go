@@ -93,18 +93,19 @@ func writeVerifiedMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 		}
 		return nil
 	}
-	return publishMember(dir, dst, v, r, ow, checkpoints)
+	c := &Client{checkpoints: checkpoints}
+	return c.publishMember(dir, dst, v, r, ow)
 }
 
 // The caller has already checked the target. Publish by descriptor, with
 // a no-replace operation unless the caller explicitly requested overwrite.
-func publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string) error {
-	return publishStreamMember(dir, dst, v, r, ow, checkpoints, true)
+func (c *Client) publishMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool) error {
+	return c.publishStreamMember(dir, dst, v, r, ow, true)
 }
 
 // A tar stream has no per-member SHA. Only this path may accept a member
 // without an expected digest. The caller verifies the enclosing stream.
-func publishStreamMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow bool, checkpoints string, checkHash bool) error {
+func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow, checkHash bool) (result error) {
 	if !localComponent(dst) {
 		return fail("unsupported local name %q", dst)
 	}
@@ -132,27 +133,62 @@ func publishStreamMember(dir *os.Root, dst string, v restoreMember, r io.Reader,
 			r = tmp
 		}
 	}
-	journal := filepath.Join(checkpoints, "downloads", digestID("restore", hexID())+".json")
+	// Each restore owns its own temporary file. The caller may already hold
+	// the destination lock. Use the journal lock to exclude a concurrent sweep.
+	base, e := filepath.Abs(dir.Name())
+	if e != nil {
+		return e
+	}
+	source := "restore:" + hexID()
+	target := filepath.Join(base, dst)
+	journal := c.state("downloads", source, target, "", "", "")
+	unlock, e := checkpointLock(journal)
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	tmpName := ".bucketport-" + filepath.Base(journal) + ".part"
 	tmp, e := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if e != nil {
 		return e
 	}
-	defer dir.Remove(tmpName)
+	var held os.FileInfo
+	var recorded bool
+	defer func() {
+		// Never unlink a replacement. Keep the receipt on cleanup failure.
+		current, err := dir.Lstat(tmpName)
+		if err == nil {
+			if held == nil || !os.SameFile(held, current) {
+				err = fail("恢复临时文件身份已改变，保留断点")
+			} else {
+				err = dir.Remove(tmpName)
+			}
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err == nil && recorded {
+			err = safeRemove(journal)
+		}
+		if err != nil {
+			result = errors.Join(result, err)
+		}
+	}()
 	defer tmp.Close()
-	real := filepath.Join(dir.Name(), tmpName)
 	st, e := tmp.Stat()
 	if e != nil {
 		return e
 	}
+	held = st
 	identity, e := fileIdentity(tmp, st)
 	if e != nil {
 		return e
 	}
-	if e = writeJSON(journal, downloadState{Partial: real, Device: identity.Device, Inode: identity.Inode}); e != nil {
+	cp := downloadState{Pending: locator{Source: source}, Group: c.taskGroup, Target: target, ObjectID: digestID(source, target), Partial: filepath.Join(base, tmpName), Birth: downloadBirth(tmp, st), Device: identity.Device, Inode: identity.Inode}
+	if e = writeJSON(journal, cp); e != nil {
 		return e
 	}
-	defer os.Remove(journal)
+	recorded = true
 	if e = fillStreamMember(tmp, v, r, checkHash); e != nil {
 		return e
 	}

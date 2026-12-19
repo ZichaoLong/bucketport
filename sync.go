@@ -520,7 +520,11 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 			if openErr != nil {
 				return nil, openErr
 			}
-			defer func() { j.close(err == nil) }()
+			defer func() {
+				if e := j.close(err == nil); err == nil {
+					err = e
+				}
+			}()
 			p.journal = j
 			if !j.state.Cleaning {
 				return nil, fail("任务状态已变化")
@@ -568,7 +572,11 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 			return nil, openErr
 		}
 		p.journal = j
-		defer func() { j.close(err == nil) }()
+		defer func() {
+			if e := j.close(err == nil); err == nil {
+				err = e
+			}
+		}()
 	}
 	p.result.Destination = p.to.label()
 	if err = p.validate(si.Dir); err != nil {

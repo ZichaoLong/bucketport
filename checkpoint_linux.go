@@ -177,9 +177,6 @@ func managedTasks(only, id string) (pendingList, error) {
 			if er != nil || u == 0 || strconv.FormatUint(u, 10) != d.Name() {
 				continue
 			}
-			if er = checkAccountDir(filepath.Join(pool, d.Name()), int(u)); er != nil {
-				return r, er
-			}
 			accounts = append(accounts, d.Name())
 		}
 	}
@@ -188,18 +185,24 @@ func managedTasks(only, id string) (pendingList, error) {
 		return r, e
 	}
 	defer exe.Close()
-	for _, uid := range accounts {
-		if id != "" && uid != only {
-			continue
+	return combineManagedTasks(accounts, only, id, func(uid string) (pendingList, error) {
+		var rows pendingList
+		u, err := strconv.ParseUint(uid, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		if u != 0 {
+			if err = checkAccountDir(filepath.Join(pool, uid), int(u)); err != nil {
+				return nil, err
+			}
 		}
 		a, err := user.LookupId(uid)
 		if err != nil {
-			return r, err
+			return nil, err
 		}
-		u, _ := strconv.ParseUint(uid, 10, 32)
 		g, err := strconv.ParseUint(a.Gid, 10, 32)
 		if err != nil {
-			return r, err
+			return nil, err
 		}
 		cmd := exec.Command("/proc/self/fd/3", "__cleanup-tasks", id)
 		cmd.ExtraFiles = []*os.File{exe}
@@ -208,21 +211,37 @@ func managedTasks(only, id string) (pendingList, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(u), Gid: uint32(g), Groups: []uint32{}}}
 		raw, err := cmd.Output()
 		if err != nil {
-			return r, fmt.Errorf("检查 UID %s 的本地任务失败，已保留未确认的断点: %w", uid, err)
+			return nil, fmt.Errorf("检查 UID %s 的本地任务失败，已保留未确认的断点: %w", uid, err)
 		}
 		var x []taskView
 		if err = json.Unmarshal(raw, &x); err != nil {
-			return r, err
+			return nil, err
 		}
 		for _, item := range x {
 			if !validDigest(item.ID, 6) || !validDigest(item.Group, 16) {
 				return nil, fail("invalid task worker response")
 			}
-			r = append(r, pendingItem{worker: uid, ID: item.ID, group: item.Group, Kind: item.Kind, Busy: item.Busy, modified: item.Updated})
+			rows = append(rows, pendingItem{worker: uid, ID: item.ID, group: item.Group, Kind: item.Kind, Busy: item.Busy, modified: item.Updated})
 		}
+		return rows, nil
+	})
+}
+
+func combineManagedTasks(accounts []string, only, id string, inspect func(string) (pendingList, error)) (pendingList, error) {
+	var r pendingList
+	for _, uid := range accounts {
 		if id != "" {
-			return nil, nil
+			if uid == only {
+				return inspect(uid)
+			}
+			continue
 		}
+		rows, err := inspect(uid)
+		if err != nil {
+			r = append(r, pendingItem{worker: uid, ID: digestID("retained-account", uid)[:12], Kind: "retained"})
+			continue
+		}
+		r = append(r, rows...)
 	}
 	if id != "" {
 		return nil, fail("account changed")

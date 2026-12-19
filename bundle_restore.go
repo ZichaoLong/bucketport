@@ -204,7 +204,7 @@ func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syn
 		if !f.Dir && prog != nil {
 			input = observedReader{input, prog.advance}
 		}
-		if err := publishMember(dir, path.Base(name), member, input, ow, d.client.checkpointBase()); err != nil {
+		if err := d.client.publishMember(dir, path.Base(name), member, input, ow); err != nil {
 			return err
 		}
 		return applyStamp(dir, path.Base(name), Info{Mtime: v.Mtime})

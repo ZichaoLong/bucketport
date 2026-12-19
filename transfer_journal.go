@@ -122,6 +122,7 @@ type transferJournal struct {
 }
 
 var copied = []byte("copied")
+var indexOwner = []byte("transfer-owner-v1")
 
 func (p *syncPlan) journalKey(dst syncEnd, contents, slash bool) string {
 	return digestID(p.op, p.from.realm(), p.from.root, dst.realm(), dst.root, fmt.Sprint(contents, slash))
@@ -171,6 +172,22 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 		return nil, e
 	}
 	e = j.db.Update(func(tx *bolt.Tx) error {
+		if owner := tx.Bucket(indexOwner); owner != nil {
+			if string(owner.Get([]byte("key"))) != key || string(owner.Get([]byte("id"))) != j.state.ID {
+				return fail("目录传输索引与任务不匹配，已保留")
+			}
+		} else {
+			owner, err := tx.CreateBucket(indexOwner)
+			if err != nil {
+				return err
+			}
+			if err = owner.Put([]byte("key"), []byte(key)); err != nil {
+				return err
+			}
+			if err = owner.Put([]byte("id"), []byte(j.state.ID)); err != nil {
+				return err
+			}
+		}
 		if tx.Bucket(copied) == nil && j.state.Cleaning {
 			return fail("移动记录不完整")
 		}
@@ -196,7 +213,7 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 	success = true
 	return j, nil
 }
-func (j *transferJournal) close(done bool) {
+func (j *transferJournal) close(done bool) error {
 	defer j.unlock()
 	if j.encoder != nil {
 		j.encoder.Close()
@@ -212,13 +229,64 @@ func (j *transferJournal) close(done bool) {
 				return nil
 			})
 		}
-		if j.db.Close() != nil {
-			return
+		if err := j.db.Close(); err != nil {
+			return err
 		}
 	}
-	if done && safeRemove(j.path) == nil {
-		_ = safeRemove(j.index)
+	if done {
+		if err := safeRemove(j.index); err != nil {
+			return err
+		}
+		return safeRemove(j.path)
 	}
+	return nil
+}
+
+// The journal and index share a basename. Avoid opening a live Bolt database.
+// Only an index with its own matching realm and generation can be recovered
+// without a journal. Older index-only files remain visible for manual review.
+func (c *Client) orphanIndex(p string) (r pendingItem, err error) {
+	parent := filepath.Join(c.checkpointBase(), "transfers", filepath.Base(p))
+	if _, e := os.Lstat(parent); e == nil {
+		return r, nil
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return r, e
+	}
+	st, e := os.Lstat(p)
+	if e != nil {
+		return r, e
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		return r, fail("无法核验目录传输索引")
+	}
+	// A damaged Bolt page can panic when traversed, even in a read-only
+	// transaction. Isolate that failure to the detached file being inspected.
+	defer func() {
+		if recover() != nil {
+			r, err = pendingItem{}, fail("无法核验目录传输索引")
+		}
+	}()
+	db, e := bolt.Open(p, 0600, &bolt.Options{ReadOnly: true, Timeout: 100 * time.Millisecond})
+	if e != nil {
+		return r, e
+	}
+	defer db.Close()
+	e = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(indexOwner)
+		if b == nil {
+			return fail("旧索引缺少归属信息")
+		}
+		key, id := string(b.Get([]byte("key"))), string(b.Get([]byte("id")))
+		if !validDigest(key, 32) || !validDigest(id, 16) {
+			return fail("目录传输索引记录无效")
+		}
+		if c.state("transfer-index", key) != p {
+			return nil
+		}
+		r = pendingItem{file: p, token: id, ID: digestID("orphan-index", filepath.Base(p), id)[:12], Kind: "orphan-index", Target: "本地传输索引", Advice: "主记录已丢失，可清理此索引"}
+		return nil
+	})
+	return r, e
 }
 func (j *transferJournal) save(pair filePair) error {
 	key := "0" + pair.Relative

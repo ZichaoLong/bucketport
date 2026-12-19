@@ -58,7 +58,7 @@ var commands = map[string]commandDoc{
 	"mv":              {"mv SOURCE TARGET", "同一受管站点移动整个 bundle 只改元数据。其他移动先复制、核验再清理源。同名非空目录不合并。\n  请保持两端稳定，中断后重跑原命令。重复同步或分批导入请用 sync。", "overwrite dry-run jobs allow-relay", "mv obs:old obs:new"},
 	"rm":              {"rm [-r] [local:|obs:]路径", "删除文件，目录加 -r。省略前缀时操作 OBS。删除本地文件必须写 local:。\n本地路径在运行命令的机器上解析。符号链接只删除链接本身。bundle 仅可整份删除。\n递归删除会在交互终端确认。脚本和 --json 不询问。中断后已删除的内容无法自动恢复。\n先用 --dry-run 核对路径、数量和大小。", "recursive dry-run", "rm -r local:./old --dry-run"},
 	"view":            {"view files|shards", "在当前 bundle 中切换文件或分片视图（交互 shell）。", "", "view files"},
-	"cleanup":         {"cleanup [--dry-run | --yes] [--include-imports]", "清理当前入口下自己的中断任务和临时文件，保留活动任务和已发布文件。默认保留未收齐的分卷导入。\n  终端询问后执行，脚本和 --json 默认只预览。站点管理员可用 --system --all 或 --system --older-than 30d。", "dry-run yes include-imports system all older-than", "cleanup --dry-run"},
+	"cleanup":         {"cleanup [--dry-run | --yes] [--include-imports]", "清理当前入口下自己的中断任务和临时文件，保留活动任务和已发布文件。默认保留未收齐的分卷导入。\n  终端询问后执行，脚本和 --json 默认只预览。用 --dry-run 查看后台回收和无法核验的记录。\n  站点管理员可用 --system --all 或 --system --older-than 30d。", "dry-run yes include-imports system all older-than", "cleanup --dry-run"},
 	"pending":         {"pending [show ID | discard ID]", "查看本机断点和同一站点账户登记的云端任务。可续传的任务用原命令恢复。discard 清理断点和未发布分段，保留已经发布的文件。移动操作不会回滚。", "", "pending"},
 	"pending show":    {"pending show ID", "查看任务进度和恢复方式。跨设备查看缺卷用 pending show obs:目标。", "", "pending show ID"},
 	"pending discard": {"pending discard ID", "取消未完成传输，清理对应临时数据。放弃未发布的分卷导入用 pending discard obs:目标。已发布的文件和已经完成的移动保持原状。", "", "pending discard ID"},

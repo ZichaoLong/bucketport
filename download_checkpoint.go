@@ -294,21 +294,25 @@ func cleanDownloadLocator(journalName string, index downloadState) error {
 }
 func removeDownloadPartial(dir *os.Root, part string, index downloadState) error {
 	cp, err := readDownloadAt(dir, part+".resume")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing {
+		// A restore has no resume sidecar. Ordinary downloads can lose
+		// theirs too. The identity in the journal still pins the file.
+		cp = index
+	} else if err != nil {
 		return err
 	}
-	if cp.ObjectID != index.ObjectID || cp.Partial != index.Partial || cp.Device != index.Device || cp.Inode != index.Inode || cp.Target != index.Target {
-		return nil
+	if cp.ObjectID != index.ObjectID || cp.Partial != index.Partial || cp.Device != index.Device || cp.Inode != index.Inode || cp.Birth != index.Birth || cp.Target != index.Target {
+		return fail("下载临时文件记录不一致，已保留")
 	}
 	if err = partialIdentity(dir, part, cp); err == nil {
 		if err = dir.Remove(part); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		// The named file now has a different owner. Keep its evidence with it.
+		return err
+	}
+	if missing {
 		return nil
 	}
 	return dir.Remove(part + ".resume")

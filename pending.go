@@ -37,7 +37,7 @@ type pendingList []pendingItem
 
 func (l pendingList) print() {
 	if len(l) == 0 {
-		fmt.Println("当前入口没有未完成的任务记录")
+		fmt.Println("当前入口没有可继续或放弃的任务。用 cleanup --dry-run 查看后台回收情况。")
 		return
 	}
 	for _, r := range l {
@@ -58,6 +58,8 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	var args []string
 	var loc locator
 	switch k {
+	case "transfer-index":
+		return c.orphanIndex(p)
 	case "volume-exports":
 		var s downloadState
 		if err = readJSON(p, &s); err != nil {
@@ -140,6 +142,13 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		r.group = s.Group
 		args = []string{loc.Source, s.Target, loc.Tag, loc.Version, loc.Modified}
 		r.Kind = "download"
+		if strings.HasPrefix(loc.Source, "restore:") {
+			r.Kind = "restore"
+			r.Advice = "恢复中断。清理临时文件后重跑原命令"
+		}
+		if s.Target == "" && s.Partial != "" {
+			return r, fail("旧版临时文件缺少归属信息")
+		}
 		if strings.HasPrefix(loc.Source, "tar:") {
 			r.Kind = "tar-local"
 			if side, err := os.OpenRoot(filepath.Dir(s.Target)); err == nil {
@@ -212,7 +221,10 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 	default:
 		return
 	}
-	if loc.Target != "" && r.token != "" && c.state(k, args...) == p {
+	if loc.Target == "" || r.token == "" {
+		return r, fail("断点缺少目标或任务标识")
+	}
+	if c.state(k, args...) == p {
 		r.ID = digestID(k, filepath.Base(p), r.token)[:12]
 		if r.Target == "" {
 			r.Target = "obs:" + loc.Target
@@ -233,18 +245,28 @@ func (c *Client) localPending(a []string) (any, error) {
 		return nil, e
 	}
 	defer done()
-	files, e := checkpointFiles(c.checkpointBase(), false)
+	list := pendingList{}
+	retain := func(p string) {
+		id := digestID("retained", p)[:12]
+		if len(a) == 0 || a[1] == id {
+			list = append(list, pendingItem{ID: id, Kind: "retained", Target: "本地断点", Advice: "记录无法核验，已保留。请检查断点盘和目录权限。"})
+		}
+	}
+	files, e := scanCheckpointFiles(c.checkpointBase(), false, retain)
 	if e != nil {
 		return nil, e
 	}
-	list := pendingList{}
 	for _, p := range files {
+		if !strings.HasSuffix(p, ".json") {
+			continue
+		}
 		r, e := c.inspectPending(p)
 		if errors.Is(e, os.ErrNotExist) {
 			continue
 		}
 		if e != nil {
-			return nil, e
+			retain(p)
+			continue
 		}
 		if r.ID != "" && (len(a) == 0 || a[1] == r.ID) {
 			if r.Kind == "export" || r.Kind == "download" || r.Kind == "tar-local" {
@@ -257,7 +279,7 @@ func (c *Client) localPending(a []string) (any, error) {
 					file.Close()
 				}
 			} else {
-				done, err := fileLockWith(lockPath(p), tryLockFile)
+				done, err := fileLockWith(c.pendingLock(r), tryLockFile)
 				if err != nil {
 					r.Busy = true
 					r.Advice = "任务或同组断点正在使用，请稍后查看"
@@ -293,7 +315,16 @@ func (c *Client) localPending(a []string) (any, error) {
 	}
 	return "已清理 " + r.ID + "，已发布的文件保持原状", nil
 }
+func (c *Client) pendingLock(r pendingItem) string {
+	if r.Kind == "orphan-index" {
+		return lockPath(filepath.Join(c.checkpointBase(), "transfers", filepath.Base(r.file)))
+	}
+	return lockPath(r.file)
+}
 func (c *Client) discardPending(r pendingItem) error {
+	if r.Kind == "retained" {
+		return fail("无法核验断点，已保留")
+	}
 	p, l := r.file, r.loc
 	switch r.Kind {
 	case "import":
@@ -318,7 +349,7 @@ func (c *Client) discardPending(r pendingItem) error {
 		defer d.Close()
 		done, e = acquireDownload(d, filepath.Base(l.Target), tryLockFile)
 	} else {
-		done, e = fileLockWith(lockPath(p), tryLockFile)
+		done, e = fileLockWith(c.pendingLock(r), tryLockFile)
 	}
 	if e != nil {
 		return busyCheckpoint("pending", e)
@@ -332,6 +363,9 @@ func (c *Client) discardPending(r pendingItem) error {
 		return fail("任务已改变，请重新查看 pending")
 	}
 	switch r.Kind {
+	case "orphan-index":
+		// inspectPending above rechecked that no journal appeared under the lock.
+		return safeRemove(p)
 	case "tar-upload", "tar-extract":
 		var j tarState
 		if e = readJSON(p, &j); e != nil {
@@ -375,7 +409,14 @@ func (c *Client) discardPending(r pendingItem) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	case "download", "tar-local":
+	case "download", "tar-local", "restore":
+		if r.Kind == "restore" {
+			d, e = os.OpenRoot(filepath.Dir(l.Target))
+			if e != nil {
+				return e
+			}
+			defer d.Close()
+		}
 		var cp downloadState
 		if e = readJSON(p, &cp); e != nil {
 			return e

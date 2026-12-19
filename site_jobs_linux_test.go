@@ -1,11 +1,66 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestCleanupIndependentUIDs(t *testing.T) {
+	accounts := []string{"0", "1001", "1002"}
+	inspect := func(uid string) (pendingList, error) {
+		if uid == "1001" {
+			return nil, errors.New("bad user storage")
+		}
+		return pendingList{{worker: uid, Kind: "download"}}, nil
+	}
+	rows, e := combineManagedTasks(accounts, "", "", inspect)
+	if e != nil || len(rows) != 3 || rows[1].Kind != "retained" || rows[2].worker != "1002" {
+		t.Fatal(rows, e)
+	}
+	if _, e = combineManagedTasks(accounts, "1001", "id", inspect); e == nil {
+		t.Fatal("discard reported a false success")
+	}
+	if rows, e = combineManagedTasks(accounts, "1002", "id", inspect); e != nil || len(rows) != 1 || rows[0].worker != "1002" {
+		t.Fatal(rows, e)
+	}
+}
+
+func TestCleanupDeferredCollector(t *testing.T) {
+	isolated(t)
+	b := testBackend()
+	owner := b.hello().Realm
+	id := hexID()
+	k := jobKey(owner, id)
+	job := siteJob{Kind: "bundle", Owner: owner, Target: b.home() + "/d", ID: id, Store: hexID(), Key: "dest", Abandoned: time.Now().Unix()}
+	s := &siteCatalog{prefix: b.cloud.profile.Prefix, state: siteSnapshot{Roots: map[string]string{"dest": job.Store}, Jobs: map[string]siteJob{k: job, "other": {Key: "dest", Store: job.Store}}}}
+	b.catalog = s
+	c, e := client(b, entry{Profile: "system"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !c.h.Tasks {
+		t.Fatal("missing task support")
+	}
+	v, e := c.cleanup(options{b: map[string]bool{"dry-run": true}})
+	if e != nil || v.(cleanupSummary).Reclaiming != 1 || v.(cleanupSummary).Stopped != 0 {
+		t.Fatal(v, e)
+	}
+	var summary cleanupSummary
+	rows := pendingList{{Kind: "bundle", children: pendingList{{remote: id}}}}
+	if e = c.applyCleanup(rows, false, false, &summary); e != nil || summary.Queued != 1 || summary.Removed != 0 {
+		t.Fatal(summary, e)
+	}
+	other := *b
+	other.homePrefix += "other/"
+	a, e := other.Call(Request{Op: "task-list"})
+	if e != nil || a.Reclaiming != 0 || len(a.Tasks) != 0 {
+		t.Fatal(a, e)
+	}
+}
 
 func TestSiteTaskBoundary(t *testing.T) {
 	b := testBackend()

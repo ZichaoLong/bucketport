@@ -82,7 +82,13 @@ func (s *siteCatalog) action(b *Backend, r Request) (a Answer, e error) {
 			}
 			k = r.ID
 		}
-		return a, s.discard(k)
+		e = s.discard(k)
+		s.RLock()
+		if s.state.Jobs[k].Abandoned != 0 {
+			a.Reclaiming = 1
+		}
+		s.RUnlock()
+		return a, e
 	}
 	raw := *b
 	raw.catalog = nil
@@ -126,7 +132,11 @@ func (s *siteCatalog) action(b *Backend, r Request) (a Answer, e error) {
 			return a, fault("denied", "仅限站点管理")
 		}
 		for k, j := range s.state.Jobs {
-			if j.Abandoned != 0 || !r.Overwrite && j.Owner != owner {
+			if !r.Overwrite && j.Owner != owner {
+				continue
+			}
+			if j.Abandoned != 0 {
+				a.Reclaiming++
 				continue
 			}
 			id := j.ID

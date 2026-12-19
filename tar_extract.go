@@ -504,5 +504,5 @@ func (t *tarTask) extractLocal(name string, dir bool, size int64, r io.Reader) e
 			return err
 		}
 	}
-	return publishStreamMember(d, path.Base(name), restoreMember{Size: size, Mode: 0600}, r, false, t.c.checkpointBase(), false)
+	return t.c.publishStreamMember(d, path.Base(name), restoreMember{Size: size, Mode: 0600}, r, false, false)
 }

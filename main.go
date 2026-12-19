@@ -866,7 +866,8 @@ func run(a []string) (err error) {
 }
 func commandOutput(v any, e error, jsonMode bool) error {
 	_, partial := v.(syncResult)
-	if e == nil || partial {
+	_, cleanup := v.(cleanupSummary)
+	if e == nil || partial || cleanup {
 		if out := emit(v, jsonMode); out != nil {
 			return out
 		}

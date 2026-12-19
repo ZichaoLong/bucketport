@@ -61,18 +61,19 @@ type Hello struct {
 	DownloadLinks  bool                  `json:"download_links,omitempty"`
 }
 type Answer struct {
-	Tasks    []taskView    `json:"tasks,omitempty"`
-	Usage    *duPage       `json:"usage,omitempty"`
-	Seq      uint64        `json:"seq,omitempty"`
-	Location *placement    `json:"location,omitempty"`
-	Hello    *Hello        `json:"hello,omitempty"`
-	Page     *Page         `json:"page,omitempty"`
-	Info     *Info         `json:"object,omitempty"`
-	Ticket   *Ticket       `json:"ticket,omitempty"`
-	Link     *downloadLink `json:"link,omitempty"`
-	ID       string        `json:"upload,omitempty"`
-	Pieces   []Piece       `json:"parts,omitempty"`
-	Error    *Fault        `json:"error,omitempty"`
+	Reclaiming int           `json:"reclaiming,omitempty"`
+	Tasks      []taskView    `json:"tasks,omitempty"`
+	Usage      *duPage       `json:"usage,omitempty"`
+	Seq        uint64        `json:"seq,omitempty"`
+	Location   *placement    `json:"location,omitempty"`
+	Hello      *Hello        `json:"hello,omitempty"`
+	Page       *Page         `json:"page,omitempty"`
+	Info       *Info         `json:"object,omitempty"`
+	Ticket     *Ticket       `json:"ticket,omitempty"`
+	Link       *downloadLink `json:"link,omitempty"`
+	ID         string        `json:"upload,omitempty"`
+	Pieces     []Piece       `json:"parts,omitempty"`
+	Error      *Fault        `json:"error,omitempty"`
 }
 type Session interface {
 	Call(Request) (Answer, error)

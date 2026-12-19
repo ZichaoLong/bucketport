@@ -32,6 +32,9 @@ func (c *Client) rememberImport(root string, s importState, finished bool) error
 // Merge journal rows and durable site records by operation. Retain the
 // underlying immutable identity for every subsequent recheck.
 func (c *Client) tasks(system bool) (pendingList, error) {
+	return c.taskInventory(system, nil)
+}
+func (c *Client) taskInventory(system bool, report *cleanupSummary) (pendingList, error) {
 	var entries pendingList
 	if system {
 		var e error
@@ -50,6 +53,9 @@ func (c *Client) tasks(system bool) (pendingList, error) {
 		a, e := c.s.Call(Request{Op: "task-list", Overwrite: system})
 		if e != nil {
 			return nil, e
+		}
+		if report != nil {
+			report.Reclaiming = a.Reclaiming
 		}
 		for _, t := range a.Tasks {
 			advice := "可在原客户端重试，或在此放弃云端任务"
@@ -95,14 +101,23 @@ func (c *Client) tasks(system bool) (pendingList, error) {
 	return out, nil
 }
 func (c *Client) discardGroup(x pendingItem, system bool) error {
+	_, err := c.clearGroup(x, system)
+	return err
+}
+func (c *Client) clearGroup(x pendingItem, system bool) (queued bool, err error) {
+	if x.Kind == "retained" {
+		return false, fail("无法核验断点，已保留")
+	}
 	if x.Busy {
-		return fault("busy", "任务正在使用，请稍后再试")
+		return false, fault("busy", "任务正在使用，请稍后再试")
 	}
 	for _, v := range x.children {
 		if v.remote != "" {
-			if e := c.discardJob(v.remote, system); e != nil {
-				return e
+			a, e := c.s.Call(Request{Op: "task-discard", ID: v.remote, Overwrite: system})
+			if e != nil {
+				return queued, e
 			}
+			queued = queued || a.Reclaiming > 0
 		}
 	}
 	// Child uploads/downloads first, the outer resume record last.
@@ -113,17 +128,17 @@ func (c *Client) discardGroup(x pendingItem, system bool) error {
 		}
 		if system {
 			if _, err := managedTasks(v.worker, v.ID); err != nil {
-				return err
+				return queued, err
 			}
 			continue
 		}
 		if _, err := c.localPending([]string{"discard", v.ID}); err != nil {
 			if _, e := os.Lstat(v.file); !errors.Is(e, os.ErrNotExist) {
-				return err
+				return queued, err
 			}
 		}
 	}
-	return nil
+	return queued, nil
 }
 func (c *Client) pending(a []string) (any, error) {
 	if len(a) == 2 && strings.HasPrefix(a[1], "obs:") {
@@ -151,27 +166,51 @@ func (c *Client) pending(a []string) (any, error) {
 	if a[0] == "show" {
 		return matches, nil
 	}
-	if e = c.discardGroup(matches[0], false); e != nil {
+	queued, e := c.clearGroup(matches[0], false)
+	if e != nil {
 		return nil, e
+	}
+	if queued {
+		return "已放弃 " + a[1] + "，站点正在后台回收或复查。已发布文件保持原状。", nil
 	}
 	return "已清理 " + a[1] + "，已发布的文件保持原状", nil
 }
 
 type cleanupSummary struct {
-	Preview bool `json:"preview"`
-	Stopped int  `json:"interrupted"`
-	Busy    int  `json:"busy"`
-	Imports int  `json:"imports"`
-	Removed int  `json:"removed"`
-	Failed  int  `json:"failed"`
+	Retained     int      `json:"retained"`
+	RetainedUIDs []string `json:"retained_uids,omitempty"`
+	Reclaiming   int      `json:"reclaiming"`
+	Queued       int      `json:"queued"`
+	Preview      bool     `json:"preview"`
+	Stopped      int      `json:"interrupted"`
+	Busy         int      `json:"busy"`
+	Imports      int      `json:"imports"`
+	Removed      int      `json:"removed"`
+	Failed       int      `json:"failed"`
 }
 
 func (r cleanupSummary) print() {
+	if r.Retained > 0 {
+		fmt.Printf("无法核验 %d 项，已保留。", r.Retained)
+		if len(r.RetainedUIDs) > 0 {
+			fmt.Printf(" 涉及 UID %s。", strings.Join(r.RetainedUIDs, ", "))
+		}
+		fmt.Println()
+	}
+	if r.Reclaiming > 0 {
+		fmt.Printf("检查时站点已有 %d 条记录在后台回收或复查。\n", r.Reclaiming)
+	}
 	if r.Preview {
 		fmt.Printf("预览  中断 %d 项，分卷导入 %d 项，跳过活动任务 %d 项。未执行清理。\n", r.Stopped, r.Imports, r.Busy)
 		return
 	}
 	fmt.Printf("已清理 %d 项，跳过活动任务 %d 项。已发布文件保持原状。\n", r.Removed, r.Busy)
+	if r.Queued > 0 {
+		fmt.Printf("另有 %d 项已放弃，站点将在后台继续回收或复查。\n", r.Queued)
+	}
+	if r.Failed > 0 {
+		fmt.Printf("清理失败 %d 项，请检查后重试。\n", r.Failed)
+	}
 	if r.Imports > 0 {
 		fmt.Printf("保留了 %d 项未完成的分卷导入。\n", r.Imports)
 	}
@@ -197,10 +236,17 @@ func cleanupCutoff(o options) (int64, error) {
 	return time.Now().Add(-time.Duration(n) * 24 * time.Hour).Unix(), nil
 }
 func (c *Client) enumerate(system bool, cut int64) (pendingList, cleanupSummary, error) {
-	rows, e := c.tasks(system)
 	var r cleanupSummary
+	rows, e := c.taskInventory(system, &r)
 	var ready pendingList
 	for _, x := range rows {
+		if x.Kind == "retained" {
+			r.Retained++
+			if x.worker != "" && !slices.Contains(r.RetainedUIDs, x.worker) {
+				r.RetainedUIDs = append(r.RetainedUIDs, x.worker)
+			}
+			continue
+		}
 		if x.Busy {
 			r.Busy++
 			continue
@@ -223,13 +269,17 @@ func (c *Client) applyCleanup(rows pendingList, system, imports bool, r *cleanup
 		if x.Kind == "import" && !imports {
 			continue
 		}
-		if e := c.discardGroup(x, system); e != nil {
+		if queued, e := c.clearGroup(x, system); e != nil {
 			r.Failed++
 			if first == nil {
 				first = fmt.Errorf("%s: %w", x.ID, e)
 			}
 		} else {
-			r.Removed++
+			if queued {
+				r.Queued++
+			} else {
+				r.Removed++
+			}
 			if x.Kind == "import" {
 				r.Imports--
 			}
@@ -274,6 +324,9 @@ func (c *Client) cleanup(o options) (any, error) {
 	}
 	if e = c.applyCleanup(rows, system, imports, &r); e != nil {
 		return r, fmt.Errorf("保留 %d 项待重试，%w", r.Failed, e)
+	}
+	if r.Retained > 0 {
+		return r, fail("部分断点无法核验，已保留")
 	}
 	return r, nil
 }

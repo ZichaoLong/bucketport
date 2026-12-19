@@ -159,6 +159,12 @@ func (c *Client) datasetTemp(prefix string) (string, error) {
 // Only known journal files and the bounded lock set belong to Bucketport.
 // Locate download partials through their ownership receipts when actually cleaning.
 func checkpointFiles(dir string, locks bool) ([]string, error) {
+	return scanCheckpointFiles(dir, locks, nil)
+}
+
+// Purge and migration require a complete inventory. An interactive cleanup
+// can report individual unreadable entries and continue with healthy ones.
+func scanCheckpointFiles(dir string, locks bool, retain func(string)) ([]string, error) {
 	var out []string
 	for _, kind := range checkpointKinds {
 		sub := filepath.Join(dir, kind)
@@ -166,14 +172,18 @@ func checkpointFiles(dir string, locks bool) ([]string, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		if err == nil && !st.IsDir() {
+			err = fail("expected checkpoint directory: %s", sub)
 		}
-		if !st.IsDir() {
-			return nil, fail("expected checkpoint directory: %s", sub)
+		var entries []os.DirEntry
+		if err == nil {
+			entries, err = os.ReadDir(sub)
 		}
-		entries, err := os.ReadDir(sub)
 		if err != nil {
+			if retain != nil {
+				retain(sub)
+				continue
+			}
 			return nil, err
 		}
 		for _, entry := range entries {
@@ -183,6 +193,10 @@ func checkpointFiles(dir string, locks bool) ([]string, error) {
 				continue
 			}
 			if !entry.Type().IsRegular() {
+				if retain != nil {
+					retain(filepath.Join(sub, name))
+					continue
+				}
 				return nil, fail("unexpected checkpoint entry: %s", name)
 			}
 			out = append(out, filepath.Join(sub, name))

@@ -415,7 +415,7 @@ func (c *Client) smallTreeFile(dir *os.Root, name string, f treeFile) (Info, str
 	if current.Size != f.size || current.ETag != actual.ETag || objectVersion(current.Version) != objectVersion(actual.Version) || current.Modified != f.listed.Modified || current.SHA != "" && current.SHA != sha {
 		return Info{}, "", fault("conflict", "source changed or checksum mismatch during download")
 	}
-	if err = publishMember(dir, name, restoreMember{Size: f.size, SHA: sha, Mode: 0600}, bytes.NewReader(buf), false, c.checkpointBase()); err != nil {
+	if err = c.publishMember(dir, name, restoreMember{Size: f.size, SHA: sha, Mode: 0600}, bytes.NewReader(buf), false); err != nil {
 		return Info{}, "", err
 	}
 	return current, sha, applyStamp(dir, name, current)

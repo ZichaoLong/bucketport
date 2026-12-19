@@ -27,7 +27,7 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `sync SOURCE DESTINATION [--dry-run] [--ignore-existing 或 --size-only] [--delete] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
-| `cleanup [--dry-run] [--include-imports] [--yes]` | `preview`、`interrupted`、`busy`、`imports`、`removed`、`failed`。`--json` 默认预览。执行后 `imports` 是保留的导入数，错误需检查退出码并重新列出任务 |
+| `cleanup [--dry-run] [--include-imports] [--yes]` | `preview`、`interrupted`、`busy`、`imports`、`removed`、`queued`、`reclaiming`、`retained`、`failed`。管理员还可见 `retained_uids`。`--json` 默认预览。执行后 `imports` 是保留的导入数，错误需检查退出码并重新列出任务 |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
 | `tar local:目录 obs:文件.tar`、`tar -x 归档 新目录`、任意 `tar --dry-run` | `target`、`files`（普通文件数）、`bytes`（内容总量）、`tar_bytes`（归档实际或预计字节数）、`dry_run`。实际传输和解包预演返回 `sha256`，针对原始归档字节。可有 `reused_files`。新断点类型为 `tar-upload`、`tar-extract`。`--abort` 成功返回说明字符串，保留已发布的文件 |
 | `tar OBS_DIR local:文件.tar [--abort]` | 成功返回 path、bytes、sha256 和 route，断点类型为 tar-local。`--stdout` 替代文件名时只输出 tar，不能加 `--json` |
@@ -96,6 +96,8 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 共享站点在 `ls /home` 返回已绑定、UID 与登录名仍匹配且有准入资格的成员目录，按名排序，沿用 `limit`、`next` 与 `cursor`。普通成员访问其他成员目录由服务返回 `denied`。站点 UID 0 的命令连接可管理已绑定且仍有效的家目录。个人 profile 在该位置只列自己的逻辑家目录。
 
 站点握手中的 `tasks: true` 表示支持任务列表、独占写入和服务端发布。`task-list` 和 `task-discard` 受会话身份约束。`task-open` 取得临时写入权，`task-renew` 续期，`task-stage` 绑定暂存目录，`task-publish` 校验目标及发布代，`task-close` 释放写入权。分段上传按上传 ID 登记，`task-pulse` 和 `task-pause` 维护活动状态。控制服务私有字段不应作为 CLI 脚本的状态接口。
+
+`cleanup` 的 `reclaiming` 是扫描时已有的后台回收及复查记录数。`queued` 是本次放弃并转入后台的操作组数，与 `removed` 分列。后台记录数和操作组数不能直接相加。`retained` 为无法核验的记录或账户数，不受时间筛选影响。执行时有保留或失败项会输出部分结果并返回非零退出码。站点需同步更新才能报告后台状态。
 
 控制协议每行一个 JSON 请求，每行一个响应，同一连接允许多个在途请求，响应按完成顺序返回。客户端发送单调递增的 `seq`，用回传的同一 `seq` 匹配响应。请求带 `"v":4` 与 `"op"`。握手 `{"v":4,"seq":1,"op":"hello"}` 返回 `hello` 中的 `home`、`realm`、`admin`、`site` 和 `protocol`。可选 `manager` 表示站点家目录管理权，`group_site` 表示站点配置了组共享，`shares` 将授权目录映射到 `gid` 和可选 `write`。`managed_bundles` 表示支持 v5 站点登记，`station` 区分站点，路径仍由服务端鉴权。协议版本不符会报错。目录与对象操作传入规范化的绝对虚拟路径。数据操作以 `ticket` 返回短期 URL 和必要 HTTP 头。分段与复制、查询、删除分别通过控制操作办理。请求和响应可能含临时访问能力，禁止作为普通调试跟踪保存。
 
