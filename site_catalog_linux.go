@@ -32,6 +32,7 @@ type siteMove struct {
 	Marker       Info
 }
 type siteCatalog struct {
+	meter    *siteMeter
 	leases   map[string]map[string]int64
 	sweeping map[string]bool
 	sync.RWMutex
@@ -374,7 +375,10 @@ func (s *siteCatalog) control(b *Backend, r Request) error {
 		if e = s.commit(next); e != nil {
 			return e
 		}
-		return s.replay()
+		if e = s.replay(); e == nil {
+			s.meter.move(s.prefix+src+"/", s.prefix+dst+"/", current)
+		}
+		return e
 	}
 	return fail("invalid catalog operation")
 }

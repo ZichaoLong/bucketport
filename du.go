@@ -71,6 +71,9 @@ func (b *Backend) usagePage(prefix string, r Request) (*duPage, error) {
 	if r.MaxDepth != 0 && r.MaxDepth != 1 {
 		return nil, fail("max-depth must be 0 or 1")
 	}
+	return b.usagePageWithBundles(prefix, r, nil)
+}
+func (b *Backend) usagePageWithBundles(prefix string, r Request, bundles map[string]duCount) (*duPage, error) {
 	aead, err := duCursorCipher()
 	if err != nil {
 		return nil, err
@@ -115,6 +118,9 @@ func (b *Backend) usagePage(prefix string, r Request) (*duPage, error) {
 				return nil, err
 			}
 			v = duCount{Bytes: m.Bytes, Objects: m.Files}
+			if bundles != nil {
+				bundles[strings.TrimSuffix(obj.Key, datasetMarker)] = v
+			}
 		} else if strings.Contains(rel, "/"+datasetObjects+"/") {
 			continue
 		}

@@ -110,6 +110,7 @@ func (m siteMembers) member(c *Cloud, uid uint32) (*Backend, error) {
 			return nil, err
 		}
 		backend.catalog = m.catalog
+		backend.meter = m.catalog.meter
 	}
 	if uid == 0 {
 		backend.rootHome = m.managedHomes()
@@ -175,6 +176,8 @@ func serve(system bool, profile string) error {
 			return e
 		}
 		defer registry.catalog.db.Close()
+		registry.catalog.meter = newMeter(filepath.Join(registry.dir, "usage.cache"), c.profile.Prefix)
+		defer registry.catalog.meter.run()()
 		defer registry.catalog.startCollector()()
 	}
 	if st, er := os.Lstat(socket); er == nil {

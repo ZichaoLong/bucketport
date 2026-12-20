@@ -255,8 +255,10 @@ func (s *siteCatalog) action(b *Backend, r Request) (a Answer, e error) {
 			return a, fail("发布内容与登记任务不符")
 		}
 		c, root := s.internal(key, j.Store)
+		var previous dsManifest
 		if j.Revision > 0 {
 			last, err := latestPublication(c, root)
+			previous = last
 			if err != nil {
 				return a, err
 			}
@@ -265,6 +267,9 @@ func (s *siteCatalog) action(b *Backend, r Request) (a Answer, e error) {
 			}
 		}
 		_, e = c.dsPut(publicationKey(root, j.Revision), r.Body)
+		if e == nil {
+			s.meter.publish(s.prefix+key+"/", previous, m)
+		}
 		return a, e
 	}
 	return a, fail("unsupported task operation")

@@ -210,6 +210,8 @@ func configCmd(a []string, o options) (any, error) {
 			return nil, fail("invalid or reserved profile alias")
 		}
 		return nil, editConfig(func(c *Config) error { c.Profiles[args[0]] = p; return nil })
+	case "site usage", "site usage refresh":
+		return siteUsage(args, key == "site usage refresh")
 	case "site limits":
 		if len(args) != 0 {
 			return nil, fail("usage: site limits [set OPTIONS]")

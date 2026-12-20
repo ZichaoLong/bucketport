@@ -61,6 +61,7 @@ type Hello struct {
 	DownloadLinks  bool                  `json:"download_links,omitempty"`
 }
 type Answer struct {
+	Totals     usageReport   `json:"site_usage,omitempty"`
 	Reclaiming int           `json:"reclaiming,omitempty"`
 	Tasks      []taskView    `json:"tasks,omitempty"`
 	Usage      *duPage       `json:"usage,omitempty"`
@@ -84,6 +85,7 @@ type managedRegistry interface {
 	control(*Backend, Request) error
 }
 type Backend struct {
+	meter            *siteMeter
 	catalog          managedRegistry
 	groupAccess      func() map[string]shareGrant
 	rootHome         func(string) (string, error)
@@ -224,6 +226,10 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 		a.Hello = &h
 		return
 	}
+	if r.Op == "site-usage" || r.Op == "site-usage-refresh" {
+		a.Totals, e = b.meter.report(b, r)
+		return
+	}
 	if t, ok := b.catalog.(taskCoordinator); ok {
 		if strings.HasPrefix(r.Op, "task-") {
 			return t.action(b, r)
@@ -284,6 +290,9 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 	legacy := r.V != 0 && !r.ArchiveV3
 	if legacy && (r.Archive || protectedShard(r.Path) && r.Op != "ls" || protectedShard(r.To)) {
 		return a, fault("upgrade_required", "upgrade the client to Bucketport v0.4.0 or later to access archives")
+	}
+	if b.meter != nil && (r.Op == "put" || r.Op == "stat" || r.Op == "delete" || r.Op == "finish" || r.Op == "pack-finish") {
+		defer func() { b.meter.observe(key, r, a, e) }()
 	}
 	switch r.Op {
 	case "du":
@@ -431,6 +440,7 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 			return a, fault("conflict", "source changed")
 		}
 		e = c.copyFrom(c, key, dest, i, r.Overwrite)
+		b.meter.observe(dest, r, Answer{Info: &i}, e)
 	case "delete":
 		e = c.del(key, r.Expected)
 	default:
