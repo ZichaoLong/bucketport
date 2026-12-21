@@ -11,27 +11,29 @@ cp obs:model.pt local:./copy.pt
 cp -r local:./project obs:project
 cp -r obs:project local:./restored
 </code></pre>
-<p>先写来源，再写目标。上传下载目录需加 <code>-r</code> 参数。目标目录已存在时会保留源目录名。只复制里面的内容，可用 <code>cp -r local:./project/. obs:project/</code>。</p>
+<p>先写来源，再写目标。上传下载目录需加 <code>-r</code> 参数。目标目录已存在时会保留源目录名。</p>
+<details><summary>目录同步与文件管理</summary><p>只复制里面的内容，可用 <code>cp -r local:./project/. obs:project/</code>。</p>
 <p>用 <code>cd</code> 切换目录，<code>cat</code> 阅读文本，<code>mv</code> 移动文件。反复备份同一个目录时先用 <code>sync local:./project/ obs:project/ --dry-run</code> 预览差异。删除前用 <code>help rm</code> 确认范围。</p>
-</article><article id="client"><h2>在个人电脑上使用</h2><p>从 <a href="https://github.com/ZichaoLong/bucketport">GitHub 官方仓库</a> 查看安装说明，或<a href="https://github.com/ZichaoLong/bucketport/releases/tag/v6.1.0">下载与本手册配套的客户端</a>。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。</p>
+</details></article><article id="client"><h2>在个人电脑上使用</h2><p>从 <a href="https://github.com/ZichaoLong/bucketport">GitHub 官方仓库</a> 查看安装说明，或<a href="https://github.com/ZichaoLong/bucketport/releases/tag/v6.1.1">下载与本手册配套的客户端</a>。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。</p>
 <p>安装后，在电脑终端把 <code>my-server</code> 换成平时登录服务器的 SSH 别名。</p>
 <pre><code>bucketport --host my-server
 </code></pre>
 <p>SSH 用于身份验证和请求授权，无需个人 AK/SK。上传下载由电脑通过 HTTPS 直连 OBS，使用电脑的网络带宽。此时 <code>local:</code> 指电脑上的文件。</p>
-<p>若经常使用同一站点，可退出交互终端后保存默认入口。以后直接运行 <code>bucketport</code> 即可。</p>
+<details><summary>设置默认入口或使用个人 AK/SK</summary><p>若经常使用同一站点，可退出交互终端后保存默认入口。以后直接运行 <code>bucketport</code> 即可。</p>
 <pre><code>bucketport config default --host my-server
 </code></pre>
 <p>有自己的 AK/SK 时，也可以在任意客户端配置独立的个人 OBS 空间。配置仅保存在当前用户的客户端，不会向共享站点登记或展示。访问范围由你的云端授权决定。详见 <code>bucketport help profile add</code>。</p>
-</article><article id="mount"><h2>直接读取文件</h2><p>站点提供只读挂载时，程序可以直接通过文件路径读取。个人目录只对本人开放，<code>/public</code> 提供公共数据。组共享目录由站点配置，有写权限的成员可以覆盖或删除其他成员的文件。写入和整理文件请使用 Bucketport。</p>
-<p>在 Linux 客户端还可以自行挂载。需要 FUSE3、空目录和可免交互登录的 SSH 别名。详见 <code>bucketport help mount</code>。</p>
-</article><article id="large"><h2>管理大文件</h2><p>普通文件传输中断后，保持源和目标不变，重新执行原命令。用 <code>pending</code> 查看进度。要放弃中断的传输，运行 <code>cleanup</code>，核对后确认。已发布文件会保留。<code>link</code> 可以为允许分享的文件生成临时下载链接，持有链接的人均可下载。</p>
+</details></article><article id="mount"><h2>直接读取文件</h2><p>站点提供只读挂载时，程序可以直接通过文件路径读取。个人目录只对本人开放，<code>/public</code> 提供公共数据。组共享目录由站点配置，有写权限的成员可以覆盖或删除其他成员的文件。写入和整理文件请使用 Bucketport。</p>
+<details><summary>在 Linux 客户端自行挂载</summary><p>需要 FUSE3、空目录和可免交互登录的 SSH 别名。详见 <code>bucketport help mount</code>。</p>
+</details></article><article id="large"><h2>管理大文件</h2><p>普通文件传输中断后，保持源和目标不变，重新执行原命令。</p>
 <p>在系统终端直接上传程序的输出，省去在本地另存完整归档的空间。例如将镜像存入个人 OBS 目录。</p>
 <pre><code>bucketport cp --verify --exec obs:project-v1.tar -- podman save --format docker-archive localhost/project:v1
 </code></pre>
 <p>将示例标签换成自己的镜像。<code>--verify</code> 会完整回读一次。生成程序仍可能使用临时空间，输出流中断后需重新生成。详见 <code>bucketport help stream</code>。</p>
-</article><article id="bundle"><h2>大量小文件与训练数据</h2><p>在交互终端中将大量小文件存为一个 <code>bundle</code>，可以继续按原目录浏览和读取。</p>
+<details><summary>查看中断任务和分享文件</summary><p>用 <code>pending</code> 查看进度。用 <code>cleanup</code> 放弃中断的传输，核对清单后再确认。已发布文件会保留。用 <code>link</code> 创建临时下载链接，持有链接的人均可下载。</p>
+</details></article><article id="bundle"><h2>大量小文件与训练数据</h2><p>在交互终端中将大量小文件存为一个 <code>bundle</code>，可以继续按原目录浏览和读取。</p>
 <pre><code>bundle create local:./images obs:images
 ls obs:images
 </code></pre>
 <p>先通过挂载路径直接读，再按需要选择预取、调整布局或按分片采样。用 <code>bucketport help bundle</code> 查看存储方式，<code>bucketport help training</code> 了解训练读取优化。</p>
-</article><small>Bucketport v6.1.0</small></div></div>
+</article><small>Bucketport v6.1.1</small></div></div>

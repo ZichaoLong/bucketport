@@ -13,7 +13,11 @@ menu, body = [], []
 for key, label, content in zip(("start", "cp", "client", "mount", "large", "bundle"),
                                parts[::2], parts[1::2], strict=True):
     menu.append(f'<a href="#{key}">{escape(label)}</a>')
-    html = md.render(content)
+    intro, *details = re.split(r"^### (.+)$", content, flags=re.M)
+    html = md.render(intro)
+    for summary, note in zip(details[::2], details[1::2], strict=True):
+        html += f'<details><summary>{escape(summary)}</summary>{md.render(note)}</details>'
+
     html = re.sub(r'<code class="language-\w+">', '<code>', html)
     body.append(f'<article id="{key}"><h2>{escape(label)}</h2>{html}</article>')
 page = (md.render(title) + '<div class="guide rules"><aside>' + ''.join(menu)

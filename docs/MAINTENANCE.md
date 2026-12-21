@@ -6,6 +6,8 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 维护 `docs/QUICKSTART.md`，用 Python 3.10+ 和 markdown-it-py 运行 `python3 scripts/render-guide.py`。发行前用 `--check` 检查，并确认下载标签与程序版本匹配。安装资源中的 `guide/index.html` 为独立的 UTF-8 静态正文，可由管理员嵌入站点，系统安装路径为 `/usr/local/share/bucketport/guide/index.html`。离线阅读使用 `docs/QUICKSTART.md`。站点升级后请刷新缓存页面并核对版本。
 
+日常步骤优先展示，补充操作用三级标题生成可展开内容。会影响数据安全和共享权限的提醒紧跟相应操作。新增后台能力时检查是否需要使用者改变操作，低频排障留在对应帮助和专题手册。通用手册不依赖站点目录或部署名称。
+
 ## v5 接续
 
 - `bundle_radix.go` 管理页分裂、子树摘要和目录统计，`bundle_versions.go` 处理发布。改变分裂规则会影响内容标识。测试乱序新目录、分散插入、空目录和跨页分页。
