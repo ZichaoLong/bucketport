@@ -324,7 +324,11 @@ func transferWindows(jobs int) (int, chan struct{}) {
 }
 
 func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeFile) (bool, error)) (int, error) {
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := c.commandContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	tasks := make(chan treeFile)
 	var workers sync.WaitGroup
@@ -390,6 +394,9 @@ func (c *Client) transferTree(produce treeProducer, transfer func(*Client, treeF
 	}
 	close(tasks)
 	workers.Wait()
+	if first == nil {
+		first = c.cancelled()
+	}
 	clear(c.pages)
 	return int(done.Load()), first
 }

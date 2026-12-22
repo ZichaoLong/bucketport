@@ -194,6 +194,14 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 	if inside {
 		prefix = ""
 	}
+	if key == "shell" {
+		shortcuts := "\n  ←/→ 移动    Ctrl+←/→、Alt+B/F 跳词    Ctrl+A/E 行首、行尾\n  Ctrl+W 删除前一段    Ctrl+U/K 删到行首、行尾    Ctrl+Y 粘回\n  Tab 补全    ↑/↓ 历史    Ctrl+R 搜索    Ctrl+L 清屏\n  Ctrl+C 取消输入或中断任务    空行 Ctrl+D 退出"
+		if inShell {
+			_, err := fmt.Fprintln(w, "交互快捷键"+shortcuts)
+			return err
+		}
+		d.description += shortcuts
+	}
 	if key == "rm" {
 		d.description += "\n  " + prefix + "rm obs:old.txt\n  " + prefix + "rm -r obs:old --dry-run"
 	}

@@ -285,8 +285,7 @@ func (c *Client) askWithNotice(notice, msg string) (string, error) {
 	var answer string
 	var e error
 	if c.shellEditor != nil {
-		c.shellEditor.SetPrompt(msg)
-		answer, e = readTerminalLine(c.shellEditor)
+		answer, e = c.shellEditor.read(msg, confirmInput)
 	} else {
 		fmt.Fprint(os.Stderr, msg)
 		answer, e = bufio.NewReader(os.Stdin).ReadString('\n')

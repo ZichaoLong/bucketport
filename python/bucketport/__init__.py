@@ -172,4 +172,4 @@ def trace(filename, data_version):
 
 from .training import analyze, buffered, cache_stats, lookahead, shard_batches
 
-__version__ = "6.1.1"
+__version__ = "6.2.0"

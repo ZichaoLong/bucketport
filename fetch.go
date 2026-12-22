@@ -17,15 +17,10 @@ import (
 	"golang.org/x/term"
 )
 
-func readFetchLink(scanner *bufio.Scanner, editor *term.Terminal) (string, error) {
+func readFetchLink(scanner *bufio.Scanner, editor *shellEditor) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if editor != nil {
-		state, e := term.MakeRaw(fd)
-		if e != nil {
-			return "", e
-		}
-		defer term.Restore(fd, state)
-		return editor.ReadPassword("HTTPS 链接（不回显）> ")
+		return editor.read("HTTPS 链接（不回显）> ", secretInput)
 	}
 	if term.IsTerminal(fd) {
 		fmt.Fprint(os.Stderr, "HTTPS 链接（不回显）> ")

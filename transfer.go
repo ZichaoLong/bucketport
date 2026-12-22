@@ -18,8 +18,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/term"
 )
 
 const block int64 = 8 << 20
@@ -40,7 +38,7 @@ type Client struct {
 	virtual          *dsRead
 	grantsUpdated    time.Time
 	shellScanner     *bufio.Scanner
-	shellEditor      *term.Terminal
+	shellEditor      *shellEditor
 	fetchContext     context.Context
 	fetchVerified    *atomic.Int64
 	immutableDataset string
@@ -374,7 +372,7 @@ func (c *Client) putOpened(f *os.File, lp, p string, overwrite, remove bool) (re
 			return result, err
 		}
 		h := sha256.New()
-		n, spans, e = planUpload(h, observeHash(f, c.activity), original.Size, step)
+		n, spans, e = planUpload(h, commandReader{observeHash(f, c.activity), c}, original.Size, step)
 		sha = hex.EncodeToString(h.Sum(nil))
 	} else if original.Size <= 1<<20 {
 		// Keep small PUTs and any retries independent of later writes.
@@ -537,7 +535,7 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 		}
 		// Files requiring larger OBS parts still use bounded working memory.
 		m := md5.New()
-		count, err := io.Copy(io.MultiWriter(m, h), r)
+		count, err := io.Copy(io.MultiWriter(m, h), commandReader{r, c})
 		if err != nil {
 			return err
 		}
@@ -861,7 +859,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 			prefix = observeHash(f, a)
 		}
 	}
-	if _, e = io.CopyN(sha, prefix, cp.Size); e != nil {
+	if _, e = io.CopyN(sha, commandReader{prefix, c}, cp.Size); e != nil {
 		return result, e
 	}
 	if cp.Size > 0 && hex.EncodeToString(sha.Sum(nil)) != cp.PrefixSHA {
@@ -872,7 +870,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	// without a persistent inode birth time.
 	if tail := st.Size() - cp.Size; tail > 0 && export == nil {
 		local, remote := sha256.New(), sha256.New()
-		if _, e = io.CopyN(local, io.NewSectionReader(f, cp.Size, tail), tail); e != nil {
+		if _, e = io.CopyN(local, commandReader{io.NewSectionReader(f, cp.Size, tail), c}, tail); e != nil {
 			return result, e
 		}
 		// Verification reads are separate from newly transferred bytes.
@@ -973,7 +971,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 		}
 	} else {
 		h := sha256.New()
-		if _, e = io.Copy(h, io.NewSectionReader(f, 0, i.Size)); e != nil {
+		if _, e = io.Copy(h, commandReader{io.NewSectionReader(f, 0, i.Size), c}); e != nil {
 			return result, e
 		}
 		if !bytes.Equal(h.Sum(nil), sha.Sum(nil)) {

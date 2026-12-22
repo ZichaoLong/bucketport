@@ -213,7 +213,7 @@ python3 tests/managed_live.py --binary /path/to/bucketport --host my-test-site
 ## v0.2.0 客户端与站点升级
 
 - 原生测试矩阵包含 Linux、macOS 和 Windows 的 AMD64、ARM64。使用本机 OpenSSH 连接带固定主机公钥的临时 SSH 服务，覆盖握手、同一连接内多次浏览及拒绝访问其他家目录。独立的 HTTPS 测试服务覆盖直传、断线续取、覆盖冲突及内容比对。还检查嵌套归档、中文路径、本地文件身份、个人别名和安装清除。
-- 交互测试在 Unix 伪终端或 Windows 控制台中实际发送 Tab、Enter、Ctrl+D，检查目录切换以及 `exit`、`quit` 和 EOF 返回父终端。Bash、Zsh 与 PowerShell 的外层补全分别从安装生成的配置加载。
+- 交互测试在 Unix 伪终端或 Windows 控制台中实际发送 Tab、Enter、Ctrl+D，检查目录切换以及 `exit`、`quit` 和 EOF 返回父终端。Unix 伪终端还检查中文连续退格后的实际擦除位置、跨行和缩放重绘、按词编辑、搜索、隐藏输入、取消和粘贴。Bash、Zsh 与 PowerShell 的外层补全分别从安装生成的配置加载。
 - 一个现有 Linux ARM64 系统站点从 v0.1.1 原位升级，原站点配置与已有的 UID 绑定文件逐一通过校验。普通成员从服务器和远程客户端访问同一家目录与公共只读空间，越权请求返回 `denied` 和退出码 3。
 - Linux AMD64 客户端与真实 OBS 完成 26,214,417 字节文件的上传、下载和中断重试，取回的 SHA-256 一致。上传、下载的 SSH 控制消息分别合计 7,889、6,854 字节。另一次归档将 256 个普通小文件存为一个分片，使用独立的私有状态目录完成源清理和恢复，逐文件内容一致。
 - GitHub 托管的桌面测试使用临时测试身份和本地测试端点。真实 OBS 的云端凭据只用于 Linux 站点验收。构建和测试记录可在 [Native clients 工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml) 查看。

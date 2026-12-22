@@ -16,7 +16,7 @@ func (c *Client) confirmRemoval(target string, o options) error {
 		return nil
 	}
 	answer, err := c.askWithNotice("即将递归删除 "+safeLabel(target), "确认删除？[y/N] ")
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, errEditCancel) {
 		return err
 	}
 	if err != nil || answer != "y" {
@@ -189,7 +189,7 @@ func (c *Client) localChange(op, raw string, o options) (any, error) {
 			}
 		}
 	}
-	m := localRemoval{dry: dry, progress: c.progress, root: target, identity: info}
+	m := localRemoval{client: c, dry: dry, progress: c.progress, root: target, identity: info}
 	phase := "删除本地文件"
 	if dry {
 		phase = "预演删除"
@@ -208,6 +208,7 @@ func (c *Client) localChange(op, raw string, o options) (any, error) {
 }
 
 type localRemoval struct {
+	client                             *Client
 	dry                                bool
 	progress                           *progress
 	root                               string
@@ -240,6 +241,9 @@ func (m *localRemoval) checkRoot() error {
 // The same descriptor-relative walk powers previews and deletion. One
 // directory page per depth, no all-path journal and no symlink traversal.
 func (m *localRemoval) visit(parent *os.Root, name string, st os.FileInfo) error {
+	if err := m.client.cancelled(); err != nil {
+		return err
+	}
 	var size int64
 	switch {
 	case st.IsDir():
@@ -257,6 +261,9 @@ func (m *localRemoval) visit(parent *os.Root, name string, st os.FileInfo) error
 		return fail("不删除设备、管道等特殊文件 %q", filepath.Join(parent.Name(), name))
 	}
 	if !m.dry {
+		if err := m.client.cancelled(); err != nil {
+			return err
+		}
 		if e := m.checkRoot(); e != nil {
 			return e
 		}

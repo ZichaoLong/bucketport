@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"golang.org/x/term"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -89,7 +89,7 @@ func quoteWord(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
-func (c *Client) tabComplete(t *term.Terminal) func(string, int, rune) (string, int, bool) {
+func (c *Client) tabComplete(t io.Writer) func(string, int, rune) (string, int, bool) {
 	return func(line string, pos int, key rune) (string, int, bool) {
 		if key != '\t' {
 			return "", 0, false

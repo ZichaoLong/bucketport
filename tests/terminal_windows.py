@@ -39,6 +39,12 @@ with tempfile.TemporaryDirectory() as work:
             welcome = vt.sub("", until(proc, "obs:/home/alice>"))
             for hint in ("local", "obs", "[bundle]", "fetch", "tar [-x]", "Ctrl+D"):
                 assert hint in welcome, hint
+            proc.write("help shell\r")
+            assert "Ctrl+W" in vt.sub("", until(proc, "obs:/home/alice>"))
+            proc.write("help du中文\x08\x08\r")
+            assert "du --max-depth 1 ." in vt.sub("", until(proc, "obs:/home/alice>"))
+            proc.write("help du extra\x17\r")
+            assert "du --max-depth 1 ." in vt.sub("", until(proc, "obs:/home/alice>"))
             proc.write("help fetch\r")
             detail = vt.sub("", until(proc, "obs:/home/alice>"))
             assert "--url-stdin" in detail and "--sha256" in detail

@@ -54,7 +54,19 @@ func interruptedTask() error {
 }
 func (c *Client) cmd(args []string, o options) (any, error) {
 	if len(args) == 0 || !slices.Contains([]string{"cp", "mv", "sync", "tar", "bundle", "fetch", "rm"}, args[0]) {
-		return c.dispatch(args, o)
+		if c.shellEditor == nil || len(args) == 0 {
+			return c.dispatch(args, o)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		prev, oldFetch := c.commandContext, c.fetchContext
+		c.commandContext, c.fetchContext = ctx, ctx
+		defer func() { c.commandContext, c.fetchContext = prev, oldFetch }()
+		v, err := c.dispatch(args, o)
+		if ctx.Err() != nil && err != nil {
+			return v, fault("interrupted", "操作中断")
+		}
+		return v, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

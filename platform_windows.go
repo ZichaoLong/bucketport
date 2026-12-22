@@ -136,3 +136,6 @@ func syncDownloadDir(*os.Root) error { return nil }
 // NTFS can inherit a recently deleted name's creation time on rename.
 // Use the volume and file index from fileIdentity plus the content checkpoint.
 func downloadBirth(*os.File, os.FileInfo) int64 { return 0 }
+
+// Console input reports its new dimensions on the next key event.
+func terminalReady(fd int) bool { return true }

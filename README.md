@@ -107,7 +107,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v6.1.1-darwin-arm64
+package=bucketport-v6.2.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -117,7 +117,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v6.1.1-windows-amd64'
+$package = 'bucketport-v6.2.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -131,7 +131,7 @@ bucketport --version
 
 个人安装将程序放在用户主目录的 `.local/bin`。请把该目录加入用户的 PATH，使新终端也能找到程序。共享站点的管理员在 Linux 上使用下节的 `install --system`。Windows 和 macOS 可通过 OpenSSH 连接站点，也可直接用个人配置连接 OBS。
 
-**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `eval "$(bucketport completion bash)"`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如输入 `cp local:./` 补全本地文件，输入 `cp obs:` 补全 OBS 路径。`exit`、`quit` 或空行上的 Ctrl+D 都可返回原终端。
+**Tab 补全**　在启用 bash-completion 的 Bash 中，安装后可补全命令、选项和个人别名。Linux 系统安装同时提供 Zsh 函数。macOS 的个人安装会为 Zsh 配置补全，Windows 会为已安装的 PowerShell 配置补全。重新打开终端即可使用。也可在 Bash 临时执行 `eval "$(bucketport completion bash)"`，在 Zsh 执行 `source <(bucketport completion zsh)`，在 PowerShell 执行 `bucketport completion powershell | Out-String | Invoke-Expression`。进入 `bucketport shell` 后，Tab 会按参数位置补全本机路径或当前身份可见的 OBS 路径。例如输入 `cp local:./` 补全本地文件，输入 `cp obs:` 补全 OBS 路径。用 `help shell` 查看移动、删除和历史搜索快捷键。按 Ctrl+C 取消当前输入或中断任务，输入 `exit`、`quit` 或在空行按 Ctrl+D 返回原终端。
 
 ## 共享站点
 
@@ -246,11 +246,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v6.1.1
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/bucketport-v6.1.1-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v6.1.1/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v6.2.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/bucketport-v6.2.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.0/SHA256SUMS

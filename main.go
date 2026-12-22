@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/term"
-	"golang.org/x/text/encoding"
-	"golang.org/x/text/transform"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/term"
 )
 
 const usage = `Bucketport ` + version + `   ·   OBS 文件管理
@@ -536,18 +536,19 @@ func (c *Client) shell() error {
 	reader := bufio.NewScanner(os.Stdin)
 	reader.Buffer(make([]byte, 4096), 1<<20)
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
-	var editor *term.Terminal
+	var editor *shellEditor
 	if interactive {
 		restoreOutput, err := terminalOutput()
 		if err != nil {
 			return err
 		}
 		defer restoreOutput()
-		editor = term.NewTerminal(struct {
-			io.Reader
-			io.Writer
-		}{transform.NewReader(os.Stdin, encoding.UTF8Validator), os.Stderr}, "")
-		editor.AutoCompleteCallback = c.tabComplete(editor)
+		editor = c.newShellEditor()
+		// Foreground operations install their own cancellation contexts. Keep
+		// SIGINT in the gaps (including command output) from killing the shell.
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
 		where, err := c.here()
 		if err != nil {
 			return err
@@ -574,14 +575,12 @@ func (c *Client) shell() error {
 					label += " [bundle · 只读]"
 				}
 			}
-			editor.SetPrompt(label + "> ")
-			if w, h, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 && h > 0 {
-				editor.SetSize(w, h)
-			}
 			var err error
-			line, err = readTerminalLine(editor)
+			line, err = editor.read(safeLabel(label)+"> ", commandInput)
+			if errors.Is(err, errEditCancel) {
+				continue
+			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr)
 				if errors.Is(err, io.EOF) {
 					return nil
 				}
@@ -624,7 +623,7 @@ func (c *Client) shell() error {
 				return e
 			}
 			fmt.Fprintln(os.Stderr, e)
-			if isCode(e, "interrupted") && c.target.Host != "" {
+			if w, ok := c.s.(*wire); c.target.Host != "" && (isCode(e, "interrupted") || ok && w.ended()) {
 				if err := c.resumeSSHAfterInterrupt(); err != nil {
 					return err
 				}
@@ -653,19 +652,6 @@ func (c *Client) resumeSSHAfterInterrupt() error {
 	return nil
 }
 
-func readTerminalLine(t *term.Terminal) (line string, err error) {
-	fd := int(os.Stdin.Fd())
-	state, e := term.MakeRaw(fd)
-	if e != nil {
-		return "", e
-	}
-	defer func() {
-		if e := term.Restore(fd, state); e != nil {
-			err = e
-		}
-	}()
-	return t.ReadLine()
-}
 func rootRequired() error { return fault("denied", "此操作需要 Linux 系统管理员权限。") }
 func clientOnly() error {
 	return fail("本机服务仅支持 Linux。请用 --host SSH_ALIAS 连接站点，或用 --profile ALIAS 选择个人区域。")

@@ -186,6 +186,9 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		}
 		var page Page
 		for _, v := range entries {
+			if err := c.cancelled(); err != nil {
+				return nil, err
+			}
 			i, e := v.Info()
 			if e != nil {
 				return nil, e
@@ -219,6 +222,9 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 		var total duCount
 		groups := duGroups{}
 		e = filepath.WalkDir(p, func(name string, f os.DirEntry, e error) error {
+			if err := c.cancelled(); err != nil {
+				return err
+			}
 			if e != nil {
 				return e
 			}
@@ -282,7 +288,12 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 			return nil, e
 		}
 		defer f.Close()
-		return display(a[0], st.Size(), f.ReadAt, o)
+		return display(a[0], st.Size(), func(buf []byte, off int64) (int, error) {
+			if err := c.cancelled(); err != nil {
+				return 0, err
+			}
+			return f.ReadAt(buf, off)
+		}, o)
 	}
 }
 

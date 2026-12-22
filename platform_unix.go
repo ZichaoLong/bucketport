@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const executableName = "bucketport"
@@ -61,4 +63,12 @@ func syncDownloadDir(dir *os.Root) error {
 	}
 	defer f.Close()
 	return f.Sync()
+}
+
+// A bounded wait notices terminal resizes without a second reader consuming
+// input intended for a foreground task or pager.
+func terminalReady(fd int) bool {
+	events := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(events, 250)
+	return n > 0 || err != nil && err != unix.EINTR
 }

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Exercise interactive Tab, clean exits and piped output without a cloud account."""
+import fcntl
 import json
 import os
 from pathlib import Path
 import pty
 import select
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,64 @@ def until(fd, expected):
             raise AssertionError((expected, data[-1024:]))
         data += os.read(fd, 4096)
     return data
+
+
+def edit_checks(fd, prompt, work):
+    def send(data):
+        os.write(fd, data.encode())
+
+    def submit(keys, expected):
+        send(keys + "\r")
+        out = until(fd, b"\x1b[?2004h" + prompt)
+        assert expected in out, out[-400:]
+
+    # Compare submitted text, not just echo. A deleted wide character must
+    # disappear even before Enter or a full-screen repaint.
+    submit("help shell", b"Ctrl+W")
+    send("中文")
+    until(fd, "中文".encode())
+    send("\x7f")
+    until(fd, b"\r\x1b[19C\x1b[J")
+    send("\x7f")
+    until(fd, b"\r\x1b[17C\x1b[J")
+    submit("pwd --json", b'"/home/alice"')
+    for keys in ("pwd中文\x08\x7f", "pw👩‍💻d\x02\x7f", "pwd界\x02\x04",
+                 "pwd e\u0301\x7f", "pwd\x04", "pwd old\x17", "pwd\x15\x19",
+                 "pwd\x1b[H\x1b[F", "pd\x1b[Dw", "pwd\x1b[1;5D\x0b\x19",
+                 "pwd\x7f\x1f", "pwd\x1b[1;3D\x1bd\x19", "pwd\x0c",
+                 "\x1b[200~pwd\x1b[201~", "\x12pwd"):
+        submit(keys, b"/home/alice\r\n")
+    send("mkdir local:abandoned\x03")
+    until(fd, prompt)
+    assert not Path(work, "abandoned").exists()
+    send("\x03")
+    until(fd, prompt)
+    send("\x1b[200~mkdir local:abandoned\npwd\x1b[201~")
+    submit("pwd", b"/home/alice\r\n")
+    assert not Path(work, "abandoned").exists()
+    for cancel in ("\x03", "\x04"):
+        send("fetch --url-stdin obs:cancel\r")
+        until(fd, "不回显".encode())
+        send("hidden-value" + cancel)
+        assert b"hidden-value" not in until(fd, prompt)
+        send("\x10")
+        until(fd, b"fetch --url-stdin obs:cancel")
+        send("\x03")
+        until(fd, prompt)
+    # Exercise Tab in a CJK path and both narrow and wide redraws.
+    Path(work, "训练数据").mkdir()
+    send("cd local:训练\t\r")
+    assert "训练数据".encode() in until(fd, prompt)
+    submit("cd local:..", b"/home/alice")
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 27, 0, 0))
+    until(fd, prompt)
+    send("cp local:./训练数据/模型-v2.pt obs:备份/实验一/模型.pt")
+    until(fd, ".pt".encode())
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    until(fd, "模型.pt".encode())
+    send("\x03")
+    until(fd, prompt)
+    submit("pwd", b"/home/alice\r\n")
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -53,6 +113,11 @@ with tempfile.TemporaryDirectory() as work:
                     assert len(hints) == 1 and "本地 ↔ OBS 和 OBS 内操作".encode() in hints[0], page
                 if start == command:
                     prompt = b"obs:/home/alice> "
+                    try:
+                        edit_checks(master, prompt, work)
+                    except BaseException:
+                        child.terminate()
+                        raise
                     os.write(master, b"cleanup --dry-run\r")
                     preview = until(master, prompt)
                     assert "未执行清理".encode() in preview and b"[y/N]" not in preview
@@ -88,7 +153,7 @@ with tempfile.TemporaryDirectory() as work:
                     assert not target.exists()
                     os.write(master, b"rm -r local:old --json\r")
                     reply = until(master, prompt)
-                    assert not Path(work,"old").exists() and b"[y/N]" not in reply
+                    assert not Path(work, "old").exists() and b"[y/N]" not in reply
                 os.write(master, b"fet\t--url-stdin obs:file\r")
                 until(master, "不回显".encode())
                 os.write(master, b"http://invalid/?token=hidden-value\r")
@@ -136,7 +201,11 @@ with tempfile.TemporaryDirectory() as work:
                 os.write(master, ("rm -r local:" + guarded.name + "\r").encode())
                 until(master, b"[y/N]")
                 os.write(master, keypress)
-                until(master, "已取消删除".encode())
+                cancelled = until(master, b"obs:/home/alice> ")
+                assert "已取消删除".encode() in cancelled
+                os.write(master, b"pwd --json\r")
+                assert b'"/home/alice"' in until(master, b"obs:/home/alice> ")
+                os.write(master, b"\x04")
                 assert child.wait(timeout=8) == 0
                 assert guarded.is_dir()
         finally:
@@ -215,4 +284,4 @@ for line in sys.stdin:
                 pass
             os.waitpid(pid, 0)
         os.close(master)
-print("Shell help, Tab, Ctrl+C recovery, clean exits, terminal restoration and piped JSON passed.")
+print("Unicode edits, history, resize, shell help, Tab, Ctrl+C recovery, clean exits, terminal restoration and piped JSON passed.")
