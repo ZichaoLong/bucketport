@@ -88,7 +88,7 @@ bucketport unmount ~/east
 
 - `bucketport help bundle` 查看保存与恢复。默认按自然顺序打包，读取时保留原目录。
 - `bucketport help training` 从更换根目录开始。可按需选择[预取](docs/TRAINING.md)、[文件布局](docs/LAYOUT.md)或[按片采样](docs/PYTHON.md)。
-- `bucketport help python` 显示随包 Python 路径、可选 wheel、[示例](examples)和 [AI Skill](skills/bucketport/SKILL.md)。默认操作无需 Python。
+- `bucketport help skill` 查看本次安装的 AI Skill 及注册方法。`bucketport help python` 显示随包 Python 路径、可选 wheel、[示例](examples)和 [AI Skill](skills/bucketport/SKILL.md)。默认操作无需 Python。
 
 ## 下载与安装
 
@@ -107,7 +107,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v6.2.1-darwin-arm64
+package=bucketport-v6.3.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -117,7 +117,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v6.2.1-windows-amd64'
+$package = 'bucketport-v6.3.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -246,11 +246,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v6.2.1
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/bucketport-v6.2.1-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v6.2.1/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v6.3.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/SHA256SUMS

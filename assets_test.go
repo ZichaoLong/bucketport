@@ -3,7 +3,9 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,7 +26,7 @@ func TestResources(t *testing.T) {
 	if _, e = zipfile.Open("bucketport/__init__.py"); e != nil {
 		t.Fatal(e)
 	}
-	for _, name := range []string{"python", "layout", "training", "sampling", "bundle", "prefetch"} {
+	for _, name := range []string{"skill", "python", "layout", "training", "sampling", "bundle", "prefetch"} {
 		var buf bytes.Buffer
 		if e = printHelp(&buf, []string{"help", name}, true); e != nil || buf.Len() == 0 {
 			t.Fatal(name, e)
@@ -114,6 +116,39 @@ func TestQuickStart(t *testing.T) {
 					t.Fatal(cmd, arg)
 				}
 			}
+		}
+	}
+}
+
+func TestPublicSkill(t *testing.T) {
+	const dir = "skills/bucketport"
+	var spec struct {
+		Schema  int
+		Topics  map[string]string
+		Indexes map[string]string
+	}
+	raw, err := distribution.ReadFile(dir + "/public.json")
+	if err != nil || json.Unmarshal(raw, &spec) != nil || spec.Schema != 1 {
+		t.Fatal("missing public catalog", err)
+	}
+	allowed := map[string]bool{}
+	for name, file := range spec.Topics {
+		target := path.Join(dir, file)
+		if _, err := distribution.ReadFile(target); err != nil || strings.HasSuffix(target, "/ADMIN.md") {
+			t.Fatal(name, err)
+		}
+		allowed[target] = true
+	}
+	for _, file := range spec.Indexes {
+		allowed[path.Join(dir, file)] = true
+	}
+	body, err := distribution.ReadFile(dir + "/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range regexp.MustCompile("\\]\\(([^)#]+)").FindAllStringSubmatch(string(body), -1) {
+		if !allowed[path.Join(dir, link[1])] {
+			t.Error("unregistered link", link[1])
 		}
 	}
 }

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "topics": {
+    "user": "../../docs/USER.md",
+    "interface": "../../docs/INTERFACE.md",
+    "layout": "../../docs/LAYOUT.md",
+    "bundle": "../../docs/BUNDLE.md",
+    "training": "../../docs/TRAINING.md",
+    "python": "../../docs/PYTHON.md",
+    "format": "../../docs/FORMAT.md",
+    "example-loaders": "../../examples/loaders.py",
+    "example-quick": "../../examples/quick.py",
+    "example-torch": "../../examples/torch_demo.py",
+    "example-trace": "../../examples/trace.py"
+  },
+  "indexes": {"examples": "../../examples"}
+}

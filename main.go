@@ -31,6 +31,7 @@ const usage = `Bucketport ` + version + `   ·   OBS 文件管理
   help all      完整命令        help stream   直接上传程序输出
   help mount    只读挂载        help bundle   存放大量小文件
   help pending  中断与恢复      help training 训练读取与 Python
+  help skill    查看随包 AI Skill 和注册方法
 `
 
 type options struct {

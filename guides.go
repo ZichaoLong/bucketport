@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const guideNames = "all stream transfer training python layout sampling"
+const guideNames = "all skill stream transfer training python layout sampling"
 
 var guides = map[string]string{
 	"transfer": `跨入口传输 · 先用 --dry-run 检查路径、方向和流量
@@ -113,6 +113,16 @@ paths_for(batch) 返回这批将打开的相对路径。保留原批次顺序。
 }
 
 func showGuide(w io.Writer, key string, inShell bool) (bool, error) {
+	if key == "skill" {
+		root := installedRoot()
+		folder := filepath.Join(root, "skills", "bucketport")
+		if !present(filepath.Join(folder, "SKILL.md")) {
+			_, err := fmt.Fprintln(w, "请从与当前版本匹配的发行目录运行或安装 Bucketport，再查看 skills/bucketport/SKILL.md。")
+			return true, err
+		}
+		_, err := fmt.Fprintf(w, "Bucketport %s · AI Skill\n  %s\n手册  %s\n示例  %s\n按客户端要求将 Skill 目录链接到个人 Skills 目录下的 bucketport。已有同名配置请先核对。\n本命令只显示位置，不修改配置。\n", version, filepath.Join(folder, "SKILL.md"), filepath.Join(root, "docs"), filepath.Join(root, "examples"))
+		return true, err
+	}
 	if key == "python" {
 		_, e := fmt.Fprint(w, pythonHelp())
 		return true, e
