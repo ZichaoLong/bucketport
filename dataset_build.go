@@ -162,7 +162,7 @@ type dsBuild struct {
 func (b *dsBuild) start() error {
 	tx, e := b.db.Begin(true)
 	if e != nil {
-		return e
+		return scratchDBError(b.db, e)
 	}
 	b.tx = tx
 	for _, key := range [][]byte{dsRanks, layoutKeys} {
@@ -179,7 +179,7 @@ func (b *dsBuild) commit() error {
 	tx := b.tx
 	b.tx = nil
 	b.pending = 0
-	return tx.Commit()
+	return scratchDBError(b.db, tx.Commit())
 }
 func (b *dsBuild) scanDir(src string) error {
 	root, e := os.OpenRoot(src)
@@ -404,7 +404,7 @@ func (r *dsMemberReader) Read(p []byte) (int, error) {
 	return n, e
 }
 
-func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, error) {
+func (c *Client) buildDataset(src, dest string, o options, repack bool) (out any, failure error) {
 	if o.v["preview-index"] != "" && !o.b["dry-run"] {
 		return nil, fail("--preview-index requires --dry-run")
 	}
@@ -567,6 +567,13 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		return nil, e
 	}
+	// All scratch work precedes publication. A failed replacement leaves
+	// the previous descriptor intact.
+	defer func() {
+		if failure != nil && isCode(failure, indexSpace) && !o.b["dry-run"] {
+			failure = spaceState(failure, "not_published", "本次没有发布新 bundle。重试时会重新建立临时索引。")
+		}
+	}()
 	scratch, e := c.datasetTemp("bucketport-index-")
 	if e != nil {
 		return nil, e
@@ -576,7 +583,7 @@ func (c *Client) buildDataset(src, dest string, o options, repack bool) (any, er
 	if e != nil {
 		_ = os.Remove(filepath.Join(scratch, "catalog.db"))
 		_ = os.Remove(scratch)
-		return nil, e
+		return nil, fileSpaceError(indexSpace, scratch, e)
 	}
 	if e = detachIndex(scratch, db.Path()); e != nil {
 		db.Close()
@@ -906,11 +913,14 @@ func (c *Client) dsWork(src, root string, o options) (string, func(bool) error, 
 			return "", nil, fault("not_found", "no staging journal")
 		}
 		id = hexID()
-		e = writeJSON(journal, id)
+		e = writeCheckpoint(journal, id)
 	}
 	if e != nil || !validDigest(id, 16) {
 		unlock()
 		release()
+		if e != nil {
+			return "", nil, e
+		}
 		return "", nil, fail("invalid bundle build journal")
 	}
 	var once bool

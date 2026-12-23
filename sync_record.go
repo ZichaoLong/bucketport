@@ -65,7 +65,7 @@ func (p *syncPlan) openRecord(name string) error {
 	}
 	f, e := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
-		return e
+		return fileSpaceError(recordSpace, file, e)
 	}
 	h := sha256.New()
 	p.record = &batchLog{file: f, enc: json.NewEncoder(io.MultiWriter(f, h)), hash: h}
@@ -73,13 +73,13 @@ func (p *syncPlan) openRecord(name string) error {
 	if e != nil {
 		f.Close()
 	}
-	return e
+	return fileSpaceError(recordSpace, file, e)
 }
 func (b *batchLog) add(pair filePair) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.n++
-	return b.enc.Encode(recordLine{File: &pair})
+	return fileSpaceError(recordSpace, b.file.Name(), b.enc.Encode(recordLine{File: &pair}))
 }
 func (b *batchLog) skip(rel, why string) error {
 	if b == nil {
@@ -91,14 +91,14 @@ func (b *batchLog) close(done bool) error {
 	if done {
 		if err := b.enc.Encode(recordLine{Count: b.n, End: hex.EncodeToString(b.hash.Sum(nil))}); err != nil {
 			b.file.Close()
-			return err
+			return fileSpaceError(recordSpace, b.file.Name(), err)
 		}
 	}
 	if e := b.file.Sync(); e != nil {
 		b.file.Close()
-		return e
+		return fileSpaceError(recordSpace, b.file.Name(), e)
 	}
-	return b.file.Close()
+	return fileSpaceError(recordSpace, b.file.Name(), b.file.Close())
 }
 func (p *syncPlan) checkRecord(name string) (any, error) {
 	file, e := p.recordPath(name)
@@ -192,7 +192,7 @@ func (p *syncPlan) prune() error {
 	if e != nil {
 		_ = os.Remove(filepath.Join(scratch, "queue"))
 		_ = os.Remove(scratch)
-		return e
+		return fileSpaceError(indexSpace, scratch, e)
 	}
 	if e = detachIndex(scratch, f.Name()); e != nil {
 		f.Close()
@@ -267,7 +267,7 @@ func (p *syncPlan) prune() error {
 				}
 				count++
 				if er = enc.Encode(pair); er != nil {
-					return er
+					return fileSpaceError(indexSpace, scratch, er)
 				}
 			}
 			return nil

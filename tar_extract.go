@@ -71,13 +71,13 @@ func (x *tarNames) add(h *tar.Header) (string, bool, error) {
 	if x.tx == nil || x.count%2048 == 0 {
 		if x.tx != nil {
 			if e := x.tx.Commit(); e != nil {
-				return "", false, e
+				return "", false, scratchDBError(x.db, e)
 			}
 		}
 		var e error
 		x.tx, e = x.db.Begin(true)
 		if e != nil {
-			return "", false, e
+			return "", false, scratchDBError(x.db, e)
 		}
 		x.names, e = x.tx.CreateBucketIfNotExists([]byte("paths"))
 		if e != nil {
@@ -227,7 +227,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 	if e != nil {
 		_ = os.Remove(filepath.Join(scratch, "names.db"))
 		_ = os.Remove(scratch)
-		return e
+		return fileSpaceError(indexSpace, scratch, e)
 	}
 	if e = detachIndex(scratch, db.Path()); e != nil {
 		db.Close()

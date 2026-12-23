@@ -106,6 +106,11 @@ func (c *Client) publishMember(dir *os.Root, dst string, v restoreMember, r io.R
 // A tar stream has no per-member SHA. Only this path may accept a member
 // without an expected digest. The caller verifies the enclosing stream.
 func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, r io.Reader, ow, checkHash bool) (result error) {
+	defer func() {
+		if result != nil {
+			result = spaceError(destinationSpace, dir.Name(), result)
+		}
+	}()
 	if !localComponent(dst) {
 		return fail("unsupported local name %q", dst)
 	}
@@ -185,7 +190,7 @@ func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, 
 		return e
 	}
 	cp := downloadState{Pending: locator{Source: source}, Group: c.taskGroup, Target: target, ObjectID: digestID(source, target), Partial: filepath.Join(base, tmpName), Birth: downloadBirth(tmp, st), Device: identity.Device, Inode: identity.Inode}
-	if e = writeJSON(journal, cp); e != nil {
+	if e = writeCheckpoint(journal, cp); e != nil {
 		return e
 	}
 	recorded = true

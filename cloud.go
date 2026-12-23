@@ -52,12 +52,24 @@ func openCloud(p Profile, k Credentials, delegated bool) (*Cloud, error) {
 }
 
 type Fault struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string       `json:"code"`
+	Message string       `json:"message"`
+	Space   *spaceDetail `json:"space,omitempty"`
 }
 
-func (f *Fault) Error() string     { return f.Code + ": " + f.Message }
-func fault(code, msg string) error { return &Fault{code, msg} }
+func (f *Fault) Error() string {
+	if f.Space != nil {
+		return f.Message
+	}
+	return f.Code + ": " + f.Message
+}
+func (f *Fault) Unwrap() error {
+	if f.Space == nil {
+		return nil
+	}
+	return f.Space.cause
+}
+func fault(code, msg string) error { return &Fault{Code: code, Message: msg} }
 func cloudErr(err error) error {
 	if err == nil {
 		return nil

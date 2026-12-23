@@ -139,3 +139,13 @@ func downloadBirth(*os.File, os.FileInfo) int64 { return 0 }
 
 // Console input reports its new dimensions on the next key event.
 func terminalReady(fd int) bool { return true }
+
+func diskFailure(err error) string {
+	switch {
+	case errors.Is(err, windows.ERROR_DISK_QUOTA_EXCEEDED):
+		return "quota"
+	case errors.Is(err, windows.ERROR_DISK_FULL), errors.Is(err, windows.ERROR_HANDLE_DISK_FULL):
+		return "no_space"
+	}
+	return ""
+}

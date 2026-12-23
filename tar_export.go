@@ -270,7 +270,7 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 		name = filepath.Base(dest)
 		if !o.b["abort"] {
 			if e = os.MkdirAll(filepath.Dir(dest), 0700); e != nil {
-				return nil, e
+				return nil, fileSpaceError(destinationSpace, dest, e)
 			}
 		}
 		parent, e := filepath.EvalSymlinks(filepath.Dir(dest))
@@ -331,8 +331,5 @@ func (x *tarExport) checkSpace(dir string, have int64) error {
 	if err != nil {
 		return err
 	}
-	if space < uint64(x.summary.TarBytes-have) {
-		return fail("磁盘可用空间不足，还需要 %s，可用 %s", readableSize(x.summary.TarBytes-have), readableSize(int64(space)))
-	}
-	return nil
+	return checkSpace(destinationSpace, uint64(x.summary.TarBytes-have), space, 0, nil)
 }

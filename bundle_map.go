@@ -145,6 +145,7 @@ func (d *dsRead) newMapBuilder() (*mapBuilder, error) {
 // Export a simulated packing for offline trace comparison. Physical names bind
 // only to this preview, never to the live reader. Writes only to a new file.
 func (b *dsBuild) exportPreview(file string) (err error) {
+	defer func() { err = fileSpaceError(destinationSpace, file, err) }()
 	f, e := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if e != nil {
 		return e

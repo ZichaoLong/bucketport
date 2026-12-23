@@ -127,7 +127,7 @@ func (c *Client) localChange(op, raw string, o options) (any, error) {
 	defer parent.Close()
 	if op == "mkdir" {
 		if e = parent.Mkdir(leaf, 0777); e != nil {
-			return nil, fmt.Errorf("创建 %q 失败: %w", label, e)
+			return nil, fmt.Errorf("创建 %q 失败: %w", label, spaceError(destinationSpace, base, e))
 		}
 		return label, nil
 	}

@@ -257,7 +257,7 @@ func prepareDownload(dir *os.Root, part, side, journal string, expected download
 		return cp, err
 	}
 	// The volatile record is only a locator for purge. Progress lives with the data.
-	err = writeJSON(journal, cp)
+	err = writeCheckpoint(journal, cp)
 	return cp, err
 }
 

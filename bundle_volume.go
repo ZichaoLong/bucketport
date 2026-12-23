@@ -347,10 +347,14 @@ func (c *Client) exportVolumes(src, dst string, o options) (any, error) {
 		return r, nil
 	}
 	if full {
-		return nil, fail("磁盘空间不足。建议本次 --volumes %s", ranges(recommend))
+		err := checkSpace(destinationSpace, uint64(need), plan.Available, 0, nil)
+		if len(recommend) > 0 {
+			err = fmt.Errorf("%w本次可选 --volumes %s。", err, ranges(recommend))
+		}
+		return nil, err
 	}
 	if err := os.MkdirAll(plan.Destination, 0700); err != nil {
-		return nil, err
+		return nil, fileSpaceError(destinationSpace, plan.Destination, err)
 	}
 	dir, e := os.OpenRoot(plan.Destination)
 	if e != nil {
@@ -361,7 +365,7 @@ func (c *Client) exportVolumes(src, dst string, o options) (any, error) {
 	for _, h := range vols {
 		if selected[h.Number] {
 			if e = d.exportVolume(dir, h); e != nil {
-				return nil, e
+				return nil, spaceError(destinationSpace, dir.Name(), e)
 			}
 		}
 	}
@@ -439,7 +443,7 @@ func (c *Client) pendingImportChecked(op, name, expected string) (any, error) {
 			return nil, err
 		}
 		defer done()
-		release, err := fileLockWith(lockPath(c.state("volume-imports", root)), tryLockFile)
+		release, err := lockCheckpoint(c.state("volume-imports", root), tryLockFile)
 		if err != nil {
 			return nil, busyCheckpoint("import", err)
 		}
@@ -779,5 +783,5 @@ func trackVolume(c *Client, dir *os.Root, f *os.File, journal, name, tmp, plan s
 	if e != nil {
 		return e
 	}
-	return writeJSON(journal, downloadState{Group: c.taskGroup, Target: filepath.Join(dir.Name(), name), Partial: filepath.Join(dir.Name(), tmp), Device: mark.Device, Inode: mark.Inode, Birth: downloadBirth(f, st), ObjectID: plan})
+	return writeCheckpoint(journal, downloadState{Group: c.taskGroup, Target: filepath.Join(dir.Name(), name), Partial: filepath.Join(dir.Name(), tmp), Device: mark.Device, Inode: mark.Inode, Birth: downloadBirth(f, st), ObjectID: plan})
 }

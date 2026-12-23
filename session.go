@@ -452,9 +452,15 @@ func (b *Backend) Call(r Request) (a Answer, e error) {
 func asFault(e error) *Fault {
 	var f *Fault
 	if errors.As(e, &f) {
+		if f.Space != nil && e != f {
+			// Preserve the affected member or task context in --json.
+			copy := *f
+			copy.Message = e.Error()
+			return &copy
+		}
 		return f
 	}
-	return &Fault{"error", e.Error()}
+	return &Fault{Code: "error", Message: e.Error()}
 }
 func scanner(r io.Reader) *bufio.Scanner {
 	s := bufio.NewScanner(r)

@@ -94,7 +94,16 @@ func (s fetchState) fingerprint() string {
 }
 func (j *fetchJob) save() error {
 	j.cp.Integrity = j.cp.fingerprint()
-	if err := writeJSON(j.journal, j.cp); err != nil {
+	if err := writeCheckpoint(j.journal, j.cp); err != nil {
+		if j.cp.Published != nil {
+			if !j.publishing {
+				return spaceState(err, "check_target", "目标已存在，尚未核实内容。重跑原命令核对结果。")
+			}
+			return spaceState(err, "published", "目标已发布，完成记录未写入。重跑原命令核对结果。")
+		}
+		if j.input == nil {
+			return spaceState(err, "not_published", "本次未发布。腾出空间后重跑原命令，检查已保存的进度。")
+		}
 		return err
 	}
 	j.c.progress.watch(j.journal, j.cp.ID)
@@ -199,7 +208,7 @@ func (j *fetchJob) run(raw string, abort, dry, display bool) (result any, err er
 			kind = "streams"
 		}
 		j.journal = c.state(kind, s.Path)
-		unlock, err := fileLockWith(lockPath(j.journal), tryLockFile)
+		unlock, err := lockCheckpoint(j.journal, tryLockFile)
 		if err != nil {
 			return nil, busyCheckpoint("fetch", err)
 		}

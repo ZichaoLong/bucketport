@@ -65,6 +65,12 @@ func (c *Client) streamPut(a []string, o options, in io.Reader) (any, error) {
 		j.route = "command-to-obs"
 	}
 	v, err := j.run("", false, o.b["dry-run"], !o.b["json"])
+	if isSpaceError(err) {
+		if j.publishing {
+			return nil, spaceState(err, "check_target", "请核对目标和断点后再操作。")
+		}
+		return nil, spaceState(err, "not_published", "本次未发布。输入流无法续传，请从头生成。")
+	}
 	if err != nil && j.publishing {
 		return nil, fault(asFault(err).Code, "发布或回读结果待核对，请用 pending 查看。"+asFault(err).Message)
 	}

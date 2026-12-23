@@ -593,8 +593,8 @@ func (c *Client) shell() error {
 			line = reader.Text()
 		}
 		a, e := words(line)
+		var o options
 		if e == nil && len(a) > 0 {
-			var o options
 			o, a, e = parse(a)
 			if e == nil && (o.v["host"] != "" || o.v["profile"] != "") {
 				e = fail("select --host or --profile when starting the shell")
@@ -620,9 +620,16 @@ func (c *Client) shell() error {
 		}
 		if e != nil {
 			if !interactive {
+				if o.b["json"] {
+					return &shellJSONFailure{e}
+				}
 				return e
 			}
-			fmt.Fprintln(os.Stderr, e)
+			if o.b["json"] {
+				printJSONError(e)
+			} else {
+				fmt.Fprintln(os.Stderr, e)
+			}
 			if w, ok := c.s.(*wire); c.target.Host != "" && (isCode(e, "interrupted") || ok && w.ended()) {
 				if err := c.resumeSSHAfterInterrupt(); err != nil {
 					return err
@@ -862,9 +869,18 @@ func commandOutput(v any, e error, jsonMode bool) error {
 	}
 	return e
 }
+
+// A piped shell command may request JSON even when the outer shell did not.
+type shellJSONFailure struct{ error }
+
+func (f *shellJSONFailure) Unwrap() error { return f.error }
+func printJSONError(e error) {
+	json.NewEncoder(os.Stderr).Encode(map[string]any{"error": asFault(e)})
+}
+
 func main() {
 	if e := run(os.Args[1:]); e != nil {
-		machine := false
+		_, machine := e.(*shellJSONFailure)
 		for _, s := range os.Args[1:] {
 			if s == "--" {
 				break
@@ -872,7 +888,7 @@ func main() {
 			machine = machine || s == "--json"
 		}
 		if machine {
-			json.NewEncoder(os.Stderr).Encode(map[string]any{"error": asFault(e)})
+			printJSONError(e)
 		} else {
 			fmt.Fprintln(os.Stderr, "bucketport:", e)
 		}

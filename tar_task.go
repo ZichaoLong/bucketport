@@ -90,7 +90,7 @@ func (t *tarTask) save() error {
 	if !t.state.valid() {
 		return fail("无效的 tar 任务")
 	}
-	if err := writeJSON(t.journal, t.state); err != nil {
+	if err := writeCheckpoint(t.journal, t.state); err != nil {
 		return err
 	}
 	t.c.progress.watch(t.journal, t.state.ID)
@@ -161,7 +161,7 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 		}
 		defer release()
 		t.journal = c.state("tar-jobs", action, dst.label())
-		done, e := fileLockWith(lockPath(t.journal), tryLockFile)
+		done, e := lockCheckpoint(t.journal, tryLockFile)
 		if e != nil {
 			return nil, busyCheckpoint("tar", e)
 		}
@@ -235,7 +235,13 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 		t.result.Files, t.result.Bytes, t.result.TarBytes = s.Files, s.Bytes, s.TarBytes
 	}
 	if err != nil {
+		if localOut {
+			err = fileSpaceError(destinationSpace, dst.root, err)
+		}
 		if !t.result.Dry && t.state.Identity != "" && present(t.journal) {
+			if isSpaceError(err) {
+				return nil, spaceState(err, "check_target", "可能已有部分结果，请查看 pending，保持两端不变后重跑原命令。")
+			}
 			return nil, fault(asFault(err).Code, err.Error()+"。可能已有部分结果，请查看 pending，保持两端不变后重跑原命令")
 		}
 		return nil, err

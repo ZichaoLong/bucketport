@@ -222,6 +222,8 @@ with tempfile.TemporaryDirectory() as work:
     for raw in (b"pwd --host unrelated --json\n", b"pwd --profile other --json\n", b"pwd \xff\n"):
         refused = subprocess.run(command, env=env, input=raw, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout, raw
+        if b"--json" in raw:
+            assert json.loads(refused.stderr)["error"]["code"] == "error", refused
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave) as child:

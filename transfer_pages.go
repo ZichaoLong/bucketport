@@ -124,7 +124,7 @@ func (j *transferJournal) packPage(p *proofPage) ([]byte, error) {
 	return raw, nil
 }
 func (j *transferJournal) finishPage(p *proofPage) error {
-	return j.db.Update(func(tx *bolt.Tx) error {
+	return j.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(copied)
 		p.pairs = make([]filePair, len(p.names))
 		for n, k := range p.names {
@@ -228,7 +228,7 @@ func (p *syncPlan) movePages(clean bool) error {
 			return nil
 		}
 		put := func(v []byte) error {
-			return j.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(sealed).Put(k, v) })
+			return j.update(func(tx *bolt.Tx) error { return tx.Bucket(sealed).Put(k, v) })
 		}
 		if stage == frozen {
 			active, err := json.Marshal(page.pairs)
@@ -275,7 +275,7 @@ func (j *transferJournal) beginPage(p *proofPage, items []Info, missing bool) (b
 	// Quotas can change while a batch runs. Always propagate write failures too.
 	need := uint64(128<<10) + uint64(len(items))*3072
 	if free, _, e := availableBytes(filepath.Dir(j.index)); e == nil && free < need {
-		return false, fail("断点目录 %q 可用 %s，本批建议至少 %s。用 pending 核对任务，释放空间后重试。分批导入可用 sync", filepath.Dir(j.index), readableSize(int64(free)), readableSize(int64(need)))
+		return false, fmt.Errorf("%w分批导入可用 sync。", checkSpace(checkpointSpace, need, free, 0, nil))
 	}
 	if !missing && !j.resuming {
 		return false, nil
@@ -286,7 +286,7 @@ func (j *transferJournal) beginPage(p *proofPage, items []Info, missing bool) (b
 	}
 	id := sha256.Sum256(raw)
 	if missing {
-		return false, j.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(intents).Put(p.key[:], id[:]) })
+		return false, j.update(func(tx *bolt.Tx) error { return tx.Bucket(intents).Put(p.key[:], id[:]) })
 	}
 	var match bool
 	e = j.db.View(func(tx *bolt.Tx) error {

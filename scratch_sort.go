@@ -82,7 +82,7 @@ func (s *scratchSort) save(level int, scan func(func(scratchRow) error) error) (
 		} else {
 			_ = os.Remove(dir)
 		}
-		return nil, e
+		return nil, fileSpaceError(indexSpace, dir, e)
 	}
 	r := &scratchRun{f: f, dir: dir, level: level}
 	defer func() {
@@ -106,10 +106,10 @@ func (s *scratchSort) save(level int, scan func(func(scratchRow) error) error) (
 		binary.LittleEndian.PutUint32(h[:4], uint32(len(raw)))
 		binary.LittleEndian.PutUint32(h[4:], uint32(len(buf)))
 		if _, e = f.Write(h[:]); e != nil {
-			return e
+			return fileSpaceError(indexSpace, dir, e)
 		}
 		if _, e = f.Write(raw); e != nil {
-			return e
+			return fileSpaceError(indexSpace, dir, e)
 		}
 		r.size += int64(len(raw) + 8)
 		buf = buf[:0]

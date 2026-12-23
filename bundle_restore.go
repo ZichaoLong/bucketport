@@ -61,10 +61,7 @@ func (p *downloadPlan) add(name string, n int64, dir bool) error {
 	return nil
 }
 func (p downloadPlan) fits() error {
-	if p.Disk > p.Available || p.Free != nil && p.Inodes > *p.Free {
-		return fail("目标空间、配额或 inode 不足。预计需要 %d 字节、%d 个 inode，可用 %d 字节", p.Disk, p.Inodes, p.Available)
-	}
-	return nil
+	return checkSpace(destinationSpace, p.Disk, p.Available, p.Inodes, p.Free)
 }
 
 func (d *dsRead) restoreWith(rel, local string, f dsFile, o options, planOp *syncPlan) (any, error) {

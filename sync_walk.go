@@ -340,7 +340,11 @@ func (p *syncPlan) process(batch []Info, rel string, single, missing bool) error
 			action, err = p.file(s, d, f, old, exists, recoverWrites)
 		}
 		if err != nil {
-			if p.op != "sync" && !p.dry {
+			// Do not queue thousands of doomed writes or lose the reason in a summary.
+			if d.c == nil {
+				err = fileSpaceError(destinationSpace, d.name(f.local), err)
+			}
+			if isSpaceError(err) || p.op != "sync" && !p.dry {
 				return false, fmt.Errorf("%q: %w", d.name(f.local), err)
 			}
 			p.problem(f.local, err, isCode(err, "conflict") || isCode(err, "exists"))

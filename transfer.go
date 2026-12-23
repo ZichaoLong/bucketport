@@ -94,7 +94,7 @@ func (c *Client) state(kind string, stringsToHash ...string) string {
 
 // A fixed set of locks per operation keeps successful transfers from consuming one inode per file.
 func checkpointLock(journal string) (func(), error) {
-	return fileLock(lockPath(journal))
+	return lockCheckpoint(journal, lockFile)
 }
 func lockPath(journal string) string {
 	return filepath.Join(filepath.Dir(journal), ".lock-"+filepath.Base(journal)[:2])
@@ -478,9 +478,9 @@ func (c *Client) uploadMulti(f io.ReaderAt, lp, p, sha string, n int64, overwrit
 			return er
 		}
 		saved = uploadState{Group: c.taskGroup, Mtime: mtime, Pending: locator{Source: lp, Target: p}, ID: r.ID, SHA: sha, Size: n, Overwrite: overwrite, Step: uploadStep(n)}
-		if er = writeJSON(journal, saved); er != nil {
+		if er = writeCheckpoint(journal, saved); er != nil {
 			_, _ = c.s.Call(Request{Op: "abort", Path: p, ID: r.ID})
-			return er
+			return spaceState(er, "not_published", "本文件未发布，腾出空间后请重试。")
 		}
 	} else {
 		return e
@@ -755,7 +755,7 @@ func (c *Client) getKnown(p, local string, i Info, overwrite bool) (receipt, err
 		return result, e
 	}
 	if e = os.MkdirAll(filepath.Dir(lp), 0700); e != nil {
-		return result, e
+		return result, fileSpaceError(destinationSpace, lp, e)
 	}
 	canonicalParent, e := filepath.EvalSymlinks(filepath.Dir(lp))
 	if e != nil {
@@ -774,7 +774,12 @@ func (c *Client) getKnown(p, local string, i Info, overwrite bool) (receipt, err
 func (c *Client) getAt(p string, dir *os.Root, name string, i Info, overwrite bool) (receipt, error) {
 	return c.downloadAt(p, dir, name, i, overwrite, nil)
 }
-func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwrite bool, export *tarExport) (receipt, error) {
+func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwrite bool, export *tarExport) (out receipt, failure error) {
+	defer func() {
+		if failure != nil {
+			failure = spaceError(destinationSpace, dir.Name(), failure)
+		}
+	}()
 	canonicalTarget := filepath.Join(dir.Name(), name)
 	result := receipt{Path: canonicalTarget, Route: "obs-to-client"}
 	journal := c.state("downloads", p, canonicalTarget, i.ETag, i.Version, i.Modified)
@@ -909,7 +914,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	}
 	commit := func(_ int, b *[]byte) error {
 		if _, err := io.MultiWriter(f, sha).Write(*b); err != nil {
-			return err
+			return spaceState(spaceError(destinationSpace, dir.Name(), err), "not_published", "本文件未发布，重跑原命令可核对已有下载进度。")
 		}
 		cp.Size += int64(len(*b))
 		if cp.Size == i.Size || cp.Size-last >= downloadSync || (c.jobs <= 1 && export == nil) {
@@ -948,7 +953,9 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	if e != nil {
 		// Flush a contiguous prefix even when a later Range failed.
 		if cp.Size > last {
-			_ = syncPrefix()
+			if saveErr := syncPrefix(); diskFailure(saveErr) != "" && diskFailure(e) == "" {
+				return result, errors.Join(spaceError(destinationSpace, dir.Name(), saveErr), e)
+			}
 		}
 		return result, e
 	}

@@ -26,7 +26,7 @@ func (c *Client) rememberImport(root string, s importState, finished bool) error
 		}
 		return safeRemove(p)
 	}
-	return writeJSON(p, importReceipt{Root: root, Instance: s.Instance})
+	return writeCheckpoint(p, importReceipt{Root: root, Instance: s.Instance})
 }
 
 // Merge journal rows and durable site records by operation. Retain the

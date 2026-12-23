@@ -32,7 +32,7 @@ cp -r obs:project local:./restored
 
 ## 在个人电脑上使用
 
-从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v6.2.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
+从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v6.2.1)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
 
 安装后，在电脑终端把 `my-server` 换成平时登录服务器的 SSH 别名。
 

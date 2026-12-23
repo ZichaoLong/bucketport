@@ -73,6 +73,7 @@ type localClientSettings struct {
 
 	Root          string `json:"checkpoint_root"`
 	BundleScratch string `json:"bundle_scratch"`
+	QuotaCommand  string `json:"quota_command"`
 }
 
 func clientSettingsFrom(config string) (localClientSettings, error) {
@@ -153,7 +154,8 @@ func (c *Client) datasetTemp(prefix string) (string, error) {
 	if base != "" && !filepath.IsAbs(base) {
 		return "", fail("bundle scratch must be an absolute directory")
 	}
-	return newScratch(base, prefix)
+	dir, err := newScratch(base, prefix)
+	return dir, spaceError(indexSpace, base, err)
 }
 
 // Only known journal files and the bounded lock set belong to Bucketport.
@@ -274,15 +276,15 @@ func (c *Client) useCheckpoints() (func(), error) {
 		}
 		if err = migrateCheckpoints(layout); err != nil {
 			unlockPool()
-			return nil, err
+			return nil, spaceError(checkpointSpace, layout.Active, err)
 		}
 	} else if err = os.MkdirAll(layout.Active, 0700); err != nil {
-		return nil, err
+		return nil, spaceError(checkpointSpace, layout.Active, err)
 	}
 	release, err := checkpointLease(layout.Active, false)
 	if err != nil {
 		unlockPool()
-		return nil, err
+		return nil, spaceError(checkpointSpace, layout.Active, err)
 	}
 	c.checkpoints = layout.Active
 	return func() { c.checkpoints = ""; release(); unlockPool() }, nil
@@ -421,6 +423,9 @@ func purgeCommand(system, only, dry bool) ([]string, error) {
 }
 
 func busyCheckpoint(dir string, err error) error {
+	if isSpaceError(err) {
+		return err
+	}
 	return fmt.Errorf("checkpoint scope %s is busy or unavailable: %w", dir, err)
 }
 

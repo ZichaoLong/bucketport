@@ -115,7 +115,7 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 	if o.v["discard-id"] != "" {
 		acquire = tryLockFile
 	}
-	unlock, err := fileLockWith(lockPath(journal), acquire)
+	unlock, err := lockCheckpoint(journal, acquire)
 	if err != nil {
 		release()
 		return j, noop, err
@@ -201,7 +201,7 @@ func (c *Client) beginBuild(root, source string, o options) (buildJournal, func(
 		if j.Instance == "" {
 			j.Instance = j.ID
 		}
-		err = writeJSON(journal, j)
+		err = writeCheckpoint(journal, j)
 	}
 	if err == nil && !o.b["abort"] && (j.Append != o.b["append"] || j.Intent != intent) {
 		return j, finish, fail("已有不同模式的构建断点，请先查看 pending")

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -71,4 +72,14 @@ func terminalReady(fd int) bool {
 	events := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	n, err := unix.Poll(events, 250)
 	return n > 0 || err != nil && err != unix.EINTR
+}
+
+func diskFailure(err error) string {
+	switch {
+	case errors.Is(err, syscall.EDQUOT):
+		return "quota"
+	case errors.Is(err, syscall.ENOSPC):
+		return "no_space"
+	}
+	return ""
 }

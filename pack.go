@@ -117,7 +117,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	}
 	defer release()
 	record := c.state("tar-runs", dst)
-	unlock, err := fileLockWith(lockPath(record), tryLockFile)
+	unlock, err := lockCheckpoint(record, tryLockFile)
 	if err != nil {
 		return nil, busyCheckpoint("tar", err)
 	}
@@ -183,7 +183,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 			if abort {
 				return j.cancel()
 			}
-			if err = writeJSON(record, run); err != nil {
+			if err = writeCheckpoint(record, run); err != nil {
 				return nil, err
 			}
 			c.progress.watch(record, run.Generation)
@@ -247,7 +247,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 		}
 	}
 	j := packJob{c, run, base}
-	if err = writeJSON(record, run); err != nil {
+	if err = writeCheckpoint(record, run); err != nil {
 		return nil, err
 	}
 	c.progress.watch(record, run.Generation)

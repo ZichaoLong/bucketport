@@ -256,7 +256,8 @@ func (p *syncPlan) problem(rel string, e error, conflict bool) {
 	} else {
 		p.result.Failed++
 	}
-	if len(p.result.Issues) < 20 {
+	// Terminal space faults are already returned with the failing path.
+	if !isSpaceError(e) && len(p.result.Issues) < 20 {
 		p.result.Issues = append(p.result.Issues, fmt.Sprintf("%q · %v", rel, e))
 	}
 }
@@ -427,6 +428,9 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		return nil, e
 	}
 	defer closeD()
+	if dst.c == nil {
+		defer func() { err = fileSpaceError(destinationSpace, dst.root, err) }()
+	}
 
 	if src.c == nil && dst.c == nil {
 		return nil, fail("请用系统命令操作本地文件")
@@ -659,11 +663,17 @@ func (c *Client) transferCommand(args []string, o options) (out any, err error) 
 		}
 	}
 	if err != nil {
+		if p.to.c == nil {
+			err = fileSpaceError(destinationSpace, p.to.root, err)
+		}
 		p.problem(".", err, isCode(err, "conflict") || isCode(err, "exists"))
 	}
 	c.progress.scannedAll()
 	p.result.Seconds = time.Since(start).Seconds()
-	if err != nil && !si.Dir {
+	if err != nil && (!si.Dir || isSpaceError(err)) {
+		if si.Dir && !p.dry {
+			err = spaceState(err, "check_target", "目录可能已部分写入，请先核对目标。")
+		}
 		return p.result, err
 	}
 	if p.result.Failed+p.result.Conflicts > 0 {

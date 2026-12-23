@@ -147,7 +147,7 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 			return nil, e
 		}
 		j.state = copyState{Group: p.owner.taskGroup, Key: key, ID: hexID(), Op: p.op, Dest: p.to.root, BundleID: p.bundleID, Directory: directory, Overwrite: p.overwrite}
-		if e = writeJSON(file, j.state); e != nil {
+		if e = writeCheckpoint(file, j.state); e != nil {
 			return nil, e
 		}
 	} else if e != nil {
@@ -165,13 +165,13 @@ func (p *syncPlan) openJournal(dst syncEnd, directory, contents, slash bool) (*t
 		}
 	}
 	if e = os.MkdirAll(filepath.Dir(j.index), 0700); e != nil {
-		return nil, e
+		return nil, fileSpaceError(checkpointSpace, j.index, e)
 	}
 	j.db, e = bolt.Open(j.index, 0600, &bolt.Options{Timeout: time.Second})
 	if e != nil {
-		return nil, e
+		return nil, fileSpaceError(checkpointSpace, j.index, e)
 	}
-	e = j.db.Update(func(tx *bolt.Tx) error {
+	e = j.update(func(tx *bolt.Tx) error {
 		if owner := tx.Bucket(indexOwner); owner != nil {
 			if string(owner.Get([]byte("key"))) != key || string(owner.Get([]byte("id"))) != j.state.ID {
 				return fail("目录传输索引与任务不匹配，已保留")
@@ -230,7 +230,7 @@ func (j *transferJournal) close(done bool) error {
 			})
 		}
 		if err := j.db.Close(); err != nil {
-			return err
+			return fileSpaceError(checkpointSpace, j.index, err)
 		}
 	}
 	if done {
@@ -288,6 +288,9 @@ func (c *Client) orphanIndex(p string) (r pendingItem, err error) {
 	})
 	return r, e
 }
+func (j *transferJournal) update(fn func(*bolt.Tx) error) error {
+	return fileSpaceError(checkpointSpace, j.index, j.db.Update(fn))
+}
 func (j *transferJournal) save(pair filePair) error {
 	key := "0" + pair.Relative
 	if pair.Action == "dir" {
@@ -301,7 +304,7 @@ func (j *transferJournal) save(pair filePair) error {
 	if e != nil {
 		return e
 	}
-	return j.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(copied).Put([]byte(key), raw) })
+	return j.update(func(tx *bolt.Tx) error { return tx.Bucket(copied).Put([]byte(key), raw) })
 }
 func (j *transferJournal) directory(rel string, i Info) error {
 	return j.save(filePair{Relative: rel, Action: "dir", Source: fileProof{Info: i}})
@@ -396,7 +399,7 @@ func (p *syncPlan) cleanupMove(resume bool) error {
 		}
 	}
 	j.state.Cleaning = true
-	if err = writeJSON(j.path, j.state); err != nil {
+	if err = writeCheckpoint(j.path, j.state); err != nil {
 		return err
 	}
 	p.owner.progress.phase("清理源", "文件", total)
