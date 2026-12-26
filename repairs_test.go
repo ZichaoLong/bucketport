@@ -281,3 +281,26 @@ func TestDownloadPartialOwnership(t *testing.T) {
 		t.Fatal("purge left partial or receipt", err)
 	}
 }
+
+func TestPendingInstallPreservesChangedAssets(t *testing.T) {
+	isolated(t)
+	p := filepath.Join(t.TempDir(), "guide")
+	old := hashString([]byte("previous"))
+	next := installRecord{Assets: map[string]string{p: hashString([]byte("intended"))}}
+	before := installRecord{Pending: &next, Assets: map[string]string{p: old}}
+	for _, text := range []string{"previous", "intended", "operator edit"} {
+		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		actual, err := installedFiles("", "", before, next)
+		if (err != nil) != (text == "operator edit") {
+			t.Fatalf("unexpected recovery decision for %q: %v", text, err)
+		}
+		if err == nil && actual.Assets[p] != hashString([]byte(text)) {
+			t.Fatal("mismatched installation fingerprint")
+		}
+		if got, err := os.ReadFile(p); err != nil || string(got) != text {
+			t.Fatal("preflight modified the installation")
+		}
+	}
+}
