@@ -34,7 +34,10 @@ func sampleTar(t *testing.T, headers ...tar.Header) []byte {
 }
 func unpackTestTask(t *testing.T) *tarTask {
 	t.Helper()
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dest := filepath.Join(base, "new")
 	c := &Client{checkpoints: base}
 	target := "local:" + dest

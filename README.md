@@ -34,6 +34,8 @@ exit
 
 写明 `local:` 和 `obs:` 就能看出方向。`cp -r` 复制目录，目标是已有目录时会保留源目录名。只复制里面的内容用 `cp -r local:./dir/. obs:dir/`。同名文件在交互终端询问，脚本默认拒绝覆盖。大量稳定的小文件可用 [bundle](docs/BUNDLE.md) 保存。
 
+**查看修改时间**　用 `ls --time obs` 查看对象最后修改时间，用 `ls --time both` 对照原始文件时间。只查一个文件用 `stat 文件名`。原始时间需要逐个查询普通对象，大目录可先加 `--limit 20`。[时间的来源](docs/USER.md#查看修改时间)
+
 **管理本地和 OBS 文件**　`mkdir`、`rmdir`、`rm` 默认操作 OBS。用 `mkdir local:./downloads` 在运行命令的电脑上建目录。用 `rm -r local:./old --dry-run` 核对删除范围。交互终端递归删除需确认，脚本和 `--json` 不询问。[目录与删除](docs/USER.md#目录与删除)
 
 **迁移 bundle**　`cp -r obs:images obs:copy` 保留布局，`cp -r obs:images local:./images` 恢复文件树。也可用 `bundle export` 和 `bundle import` 分卷搬运。[复制与迁移](docs/BUNDLE.md)
@@ -63,7 +65,7 @@ tar -caf obs:images.tar.zst local:./images
 tar -xf obs:images.tar.zst -C local:./restored
 ```
 
-`-caf` 按后缀选择 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 或 `.tar.bz2`。`-xf` 按内容识别。默认保留 `images/`，只打包里面的内容用 `tar -caf obs:images.tar.zst -C local:./images .`。v7 调整了参数顺序，旧脚本需要修改。
+`-caf` 按后缀选择 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 或 `.tar.bz2`。`-xf` 按内容识别。v7.1 保留普通文件修改时间。默认保留 `images/`，只打包里面的内容用 `tar -caf obs:images.tar.zst -C local:./images .`。v7 调整了参数顺序，旧脚本需要修改。
 
 处理器和带宽由运行命令的机器提供。`tar -caf local:./images.tar.zst obs:images` 要先从 OBS 读原文件。想省笔记本的下载流量，可在服务器上打包到 OBS，再下载压缩包。重跑原命令可恢复，压缩流可能从头读取。[用法、流量和限制](docs/USER.md#打包与解包)
 
@@ -116,7 +118,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v7.0.0-darwin-arm64
+package=bucketport-v7.1.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -126,7 +128,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v7.0.0-windows-amd64'
+$package = 'bucketport-v7.1.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -255,11 +257,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v7.0.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v7.1.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/SHA256SUMS

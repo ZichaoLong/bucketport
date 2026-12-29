@@ -8,10 +8,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 )
 
 type restoreMember struct {
 	Name, SHA  string
+	ModTime    time.Time
 	Size, Mode int64
 }
 
@@ -121,7 +123,7 @@ func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, 
 		if tmp, publish, release := anonymousMember(dir, dst); tmp != nil {
 			defer release()
 			defer tmp.Close()
-			if e = fillStreamMember(tmp, v, r, checkHash); e != nil {
+			if e = fillStreamMember(dir, tmp, v, r, checkHash); e != nil {
 				return e
 			}
 			if e = publish(); e == nil {
@@ -194,7 +196,7 @@ func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, 
 		return e
 	}
 	recorded = true
-	if e = fillStreamMember(tmp, v, r, checkHash); e != nil {
+	if e = fillStreamMember(dir, tmp, v, r, checkHash); e != nil {
 		return e
 	}
 	if e = tmp.Close(); e != nil {
@@ -214,7 +216,7 @@ func (c *Client) publishStreamMember(dir *os.Root, dst string, v restoreMember, 
 	return syncDownloadDir(dir)
 }
 
-func fillStreamMember(tmp *os.File, v restoreMember, r io.Reader, checkHash bool) error {
+func fillStreamMember(dir *os.Root, tmp *os.File, v restoreMember, r io.Reader, checkHash bool) error {
 	var e error
 	var dest io.Writer = tmp
 	sum := sha256.New()
@@ -230,6 +232,12 @@ func fillStreamMember(tmp *os.File, v restoreMember, r io.Reader, checkHash bool
 	}
 	if e = tmp.Chmod(os.FileMode(v.Mode) & 0777); e != nil {
 		return e
+	}
+	// Set the timestamp before link/rename, including O_TMPFILE downloads.
+	if !v.ModTime.IsZero() {
+		if e = memberTime(dir, tmp, v.ModTime); e != nil {
+			return e
+		}
 	}
 	if e = tmp.Sync(); e != nil {
 		return e

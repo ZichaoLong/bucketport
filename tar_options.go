@@ -116,7 +116,7 @@ func (a tarArgs) resolve(pos []string, o *options) ([]string, error) {
 	if a.create == a.extract || a.archive == "" {
 		return nil, fail(tarUsage)
 	}
-	o.tar = tarPlan{Revision: 1, Codec: a.codec}
+	o.tar = tarPlan{Revision: 2, Codec: a.codec}
 	if a.extract {
 		if a.auto || a.archive == "-" || a.dir == "" || a.dir == "-" || len(pos) != 1 {
 			return nil, fail(tarUsage)

@@ -45,11 +45,16 @@ def main():
         def pending():
             return [j for j in run("pending") if prefix in j.get("target", "")]
 
+        mtime = 1_577_934_245_123_456_789
+        original = "2020-01-02T03:04:05.123456789Z"
+
         def check(folder):
             assert (folder / "空目录").is_dir()
             assert (folder / "empty").read_bytes() == b""
             assert (folder / "nested" / "two words").read_bytes() == b"small"
             assert (folder / "large").read_bytes() == payload
+            for name in ("large", "empty", "nested/two words"):
+                assert (folder / name).stat().st_mtime_ns == mtime, name
 
         source = root / "data"
         source.mkdir()
@@ -59,6 +64,8 @@ def main():
         (source / "empty").touch()
         payload = bytes(range(256)) * 5001 + b"end"
         (source / "large").write_bytes(payload)
+        for name in ("large", "empty", "nested/two words"):
+            os.utime(source / name, ns=(mtime, mtime))
         formats = [("tar", "-cf"), ("tar.zst", "--zstd"), ("tar.gz", "-czf"),
                    ("tar.xz", "-cJf"), ("tar.bz2", "-cjf")]
         targets = []
@@ -87,6 +94,10 @@ def main():
                 run("tar", "-xf", tar, "-C", dest, reject=True)
                 plain = remote + "/plain-" + suffix
                 run("tar", "-xf", tar, "-C", plain)
+                rows = run("ls", plain, "--time", "both")["entries"]
+                assert all(x["mtime"] == original and x["modified"] != original
+                           for x in rows if not x.get("directory"))
+                assert run("stat", plain + "/nested/two words")["mtime"] == original
                 local = "again." + suffix
                 pack = ("tar", "-caf", "local:./" + local, "-C", plain, ".")
                 run(*pack, "--dry-run")
@@ -94,6 +105,10 @@ def main():
                 raw = (root / local).read_bytes()
                 assert hashlib.sha256(raw).hexdigest() == download["sha256"]
                 assert subprocess.check_output(["tar", "-xOf", local, "large"], cwd=work) == payload
+                extracted = root / ("gnu-" + suffix)
+                extracted.mkdir()
+                subprocess.run(["tar", "-xf", local, "-C", str(extracted)], cwd=work, check=True)
+                check(extracted)
                 targets.append(local)
                 pack = ("tar", "-caf", remote + "/" + local, "-C", plain, ".")
                 run(*pack, "--dry-run")
@@ -103,10 +118,12 @@ def main():
                 flags = [flag, "-cf"] if flag == "--zstd" else [flag]
                 assert run("tar", *flags, "-", "-C", plain, ".", raw=True) == raw
                 unix = "unix." + suffix
-                subprocess.run(["tar", "-caf", unix, "-C", "data", "."], cwd=work, check=True)
+                subprocess.run(["tar", "--format=pax", "-caf", unix, "-C", "data", "."], cwd=work, check=True)
                 unpack = remote + "/unix-" + suffix
                 run("tar", "-xf", "local:" + unix, "-C", unpack)
                 assert run("cat", unpack + "/large", raw=True) == payload
+                assert run("stat", unpack + "/large")["mtime"] == original
+                assert run("stat", unpack + "/empty")["mtime"] == original
                 print(suffix, "six directions, GNU tar, stdout, dry-run, checksums and conflicts OK",
                       out["bytes"], "->", out["tar_bytes"], flush=True)
             run("tar", "-caf", remote + "/root.tgz", "local:data")

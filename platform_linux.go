@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 const linuxService = true
@@ -38,4 +39,14 @@ func anonymousMember(dir *os.Root, name string) (*os.File, func() error, func())
 	return f, func() error {
 		return unix.Linkat(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(int(f.Fd())), int(d.Fd()), name, unix.AT_SYMLINK_FOLLOW)
 	}, func() { d.Close() }
+}
+
+func memberTime(_ *os.Root, f *os.File, t time.Time) error {
+	ts := []unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Sec: t.Unix(), Nsec: int64(t.Nanosecond())}}
+	err := unix.UtimesNanoAt(int(f.Fd()), "", ts, unix.AT_EMPTY_PATH)
+	if err == unix.EINVAL || err == unix.ENOENT {
+		// AT_EMPTY_PATH for utimensat requires Linux 5.8.
+		return unix.UtimesNano("/proc/self/fd/"+strconv.Itoa(int(f.Fd())), ts)
+	}
+	return err
 }

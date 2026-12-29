@@ -104,6 +104,9 @@ func TestInheritedShardLocation(t *testing.T) {
 func TestSealedTarDirectory(t *testing.T) {
 	entry := Info{Key: "中文/a", Size: 123, ETag: strings.Repeat("a", 32)}
 	c := &Client{s: packIntercept{call: func(r Request) (Answer, error) {
+		if r.Op == "stat" && r.Path == "/home/alice/data/"+entry.Key {
+			return Answer{Info: &entry}, nil
+		}
 		if r.Op != "pack-list" {
 			t.Fatal("unexpected data access")
 		}
@@ -114,6 +117,11 @@ func TestSealedTarDirectory(t *testing.T) {
 	if e != nil || s.Files != 1 || s.Bytes != 123 {
 		t.Fatal(s, e)
 	}
+	entry.Mtime = "2004-01-02T03:04:05.123456789Z"
+	if _, err := x.localInventory(false, nil); !isCode(err, "conflict") {
+		t.Fatal("timestamp changed", err)
+	}
+	entry.Mtime = ""
 	entry.ETag = strings.Repeat("b", 32)
 	_, e = x.localInventory(false, func(Info, []byte) error { t.Fatal("changed entry passed to writer"); return nil })
 	if !isCode(e, "conflict") {

@@ -304,6 +304,9 @@ func (j packJob) mixedInventory(build bool, yield func(Info, []byte) error) (pac
 			if e != nil {
 				return e
 			}
+			if e = j.pinTarEntries(path.Join(j.Source, rel), pg.Entries); e != nil {
+				return e
+			}
 			for _, i := range pg.Entries {
 				if !ordinaryName(i.Key) {
 					return fail("目录含内部路径 %q", i.Key)
@@ -333,7 +336,7 @@ func (j packJob) mixedInventory(build bool, yield func(Info, []byte) error) (pac
 					return e
 				}
 				e = d.walk("", "", func(f dsFile) error {
-					x := Info{Key: path.Join(key, f.Path), Size: f.Bytes, Modified: f.Mtime, SHA: f.Hash, ETag: d.m.Root.Hash, Bundle: key}
+					x := Info{Key: path.Join(key, f.Path), Size: f.Bytes, Mtime: f.Mtime, SHA: f.Hash, ETag: d.m.Root.Hash, Bundle: key}
 					if f.Dir {
 						x.Key += "/"
 					}

@@ -25,6 +25,8 @@ type dsCacheCounters struct {
 	Useful        int64 `json:"prefetch_used_blocks"`
 	Unused        int64 `json:"prefetch_unused_evicted_bytes"`
 	Failures      int64 `json:"data_errors"`
+	HeadRequests  int64 `json:"head_requests"`
+	ListRequests  int64 `json:"list_requests"`
 	MetadataHits  int64 `json:"metadata_hits"`
 	MetadataCalls int64 `json:"metadata_requests"`
 	MetadataJoins int64 `json:"metadata_joined"`

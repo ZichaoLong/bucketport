@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/text/cases"
@@ -185,6 +186,7 @@ func (t *tarTask) extract(exists bool) error {
 type tarSmall struct {
 	key         string
 	data        []byte
+	mtime       string
 	dir, reused bool
 }
 
@@ -307,7 +309,14 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 		if t.dst.c != nil && h.Size > maxPackSize {
 			return fail("单个 OBS 成员超过 625 GiB %q", name)
 		}
+		mtime := ""
 		if !dir {
+			if !h.ModTime.IsZero() {
+				mtime = stamp(h.ModTime)
+				if canonicalTime(mtime) == "" {
+					return fail("无法表示归档修改时间 %q", name)
+				}
+			}
 			t.result.Files++
 			t.c.progress.tarFile()
 			t.result.Bytes += h.Size
@@ -322,7 +331,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 			return err
 		}
 		if t.dst.c == nil {
-			if err = t.extractLocal(name, dir, h.Size, tr); err != nil {
+			if err = t.extractLocal(name, dir, h.Size, h.ModTime, tr); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 			continue
@@ -336,7 +345,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 			if dir {
 				key += "/"
 			}
-			batch = append(batch, tarSmall{key: key, data: content, dir: dir})
+			batch = append(batch, tarSmall{key: key, data: content, mtime: mtime, dir: dir})
 			if len(batch) >= min(max(1, t.c.jobs)*2, 16) {
 				if err = flush(); err != nil {
 					return err
@@ -355,7 +364,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 			}
 			present = err == nil
 		}
-		if _, err = t.streamObject(key, h.Size, present, func(w io.Writer) error {
+		if _, err = t.streamObject(key, h.Size, mtime, present, func(w io.Writer) error {
 			n, e := io.Copy(w, tr)
 			if e == nil && n != h.Size {
 				return io.ErrUnexpectedEOF
@@ -426,8 +435,8 @@ func (v *tarSmall) put(c *Client, resume bool) error {
 	if resume {
 		i, e := c.stat(v.key)
 		if e == nil {
-			if i.Archive || !verified(i, sha, size) {
-				return fail("目标内容不符 %q", v.key)
+			if i.Archive || i.Mtime != v.mtime || !verified(i, sha, size) {
+				return fail("目标内容或修改时间不符 %q", v.key)
 			}
 			// Re-read the body as well: metadata alone can survive an external copy.
 			sum := sha256.New()
@@ -446,7 +455,7 @@ func (v *tarSmall) put(c *Client, resume bool) error {
 			return e
 		}
 	}
-	_, e := c.send(Request{Op: "put", Path: v.key, MD5: md5String(v.data), SHA: sha}, bytes.NewReader(v.data), size)
+	_, e := c.send(Request{Op: "put", Path: v.key, Mtime: v.mtime, MD5: md5String(v.data), SHA: sha}, bytes.NewReader(v.data), size)
 	if e != nil {
 		return e
 	}
@@ -454,13 +463,13 @@ func (v *tarSmall) put(c *Client, resume bool) error {
 	if e != nil {
 		return e
 	}
-	if !verified(i, sha, size) {
+	if i.Mtime != v.mtime || !verified(i, sha, size) {
 		return fail("解包后对象核验失败 %q", v.key)
 	}
 	return nil
 }
 
-func (t *tarTask) extractLocal(name string, dir bool, size int64, r io.Reader) error {
+func (t *tarTask) extractLocal(name string, dir bool, size int64, tm time.Time, r io.Reader) error {
 	if dir {
 		d, e := openUnderMode(t.dst.root, name, true)
 		if e != nil {
@@ -478,6 +487,12 @@ func (t *tarTask) extractLocal(name string, dir bool, size int64, r io.Reader) e
 		if err == nil {
 			if !st.Mode().IsRegular() || st.Size() != size {
 				return fail("目标类型或长度已变化")
+			}
+			if runtime.GOOS == "windows" {
+				tm = tm.Truncate(100 * time.Nanosecond)
+			}
+			if !tm.IsZero() && !st.ModTime().Equal(tm) {
+				return fail("目标修改时间已变化")
 			}
 			sum := sha256.New()
 			n, err := io.Copy(sum, r)
@@ -502,5 +517,5 @@ func (t *tarTask) extractLocal(name string, dir bool, size int64, r io.Reader) e
 			return err
 		}
 	}
-	return t.c.publishStreamMember(d, path.Base(name), restoreMember{Size: size, Mode: 0600}, r, false, false)
+	return t.c.publishStreamMember(d, path.Base(name), restoreMember{Size: size, Mode: 0600, ModTime: tm}, r, false, false)
 }

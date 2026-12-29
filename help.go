@@ -38,16 +38,16 @@ var commands = map[string]commandDoc{
 	"bundle repack":     {"bundle repack obs:ROOT obs:DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "preview-index samples layout order shard-mib dry-run", "bundle repack obs:training/v1 obs:training/v2 --order obs:orders/epoch1 --dry-run"},
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
-	"tar":               {"tar -caf 归档 目录", "tar -xf 归档 -C 新目录\n创建按后缀选择 .tar、.tar.zst (.tzst)、.tar.gz (.tgz)、.tar.xz (.txz)、.tar.bz2 (.tbz2/.tbz)。解包自动识别。\n-c 创建，-x 解包，-a 自动压缩，-f 指定归档，-C 指定目录。可用 -cf、--zstd -cf、-czf、-cJf、-cjf。\n至少一端为 OBS，省略前缀时默认 OBS。默认保留顶层目录，用 -C 目录 . 只打包内容。\n写入新路径，解包逐文件可见，失败可能留下部分文件。保持两端不变重跑，压缩流可能从头读取。解包预演读取整个归档。", "extract dry-run abort stdout jobs", "tar -caf local:./images.tar.gz obs:images"},
-	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
+	"tar":               {"tar -caf 归档 目录", "tar -xf 归档 -C 新目录\n创建按后缀选择 .tar、.tar.zst (.tzst)、.tar.gz (.tgz)、.tar.xz (.txz)、.tar.bz2 (.tbz2/.tbz)。解包自动识别。\n-c 创建，-x 解包，-a 自动压缩，-f 指定归档，-C 指定目录。可用 -cf、--zstd -cf、-czf、-cJf、-cjf。\n至少一端为 OBS，省略前缀时默认 OBS。默认保留顶层目录，用 -C 目录 . 只打包内容。\n保留普通文件修改时间。写入新路径，解包逐文件可见，失败可能留下部分文件。保持两端不变重跑，压缩流可能从头读取。解包预演读取整个归档。", "extract dry-run abort stdout jobs", "tar -caf local:./images.tar.gz obs:images"},
+	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。普通文件优先显示原始时间，逐文件查看属性会增加 HEAD 请求。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":               {"pwd", "显示 local 和 obs 工作目录。", "", "pwd"},
 	"cd":                {"cd [DIR]", "切换工作目录。两边互相独立，pwd 查看两边。无参数回到 OBS 家目录。", "", "cd /public"},
 	"du":                {"du [DIR]", "统计大小和数量。本地统计普通文件，OBS 统计对象，bundle 统计逻辑文件。", "max-depth", "du --max-depth 1 ."},
-	"ls":                {"ls [PATH]", "浏览本身份可见的目录。[bundle] 目录内只读。", "refresh limit cursor shards", "ls /public"},
+	"ls":                {"ls [PATH] [--time obs|original|both]", "浏览本身份可见的目录。[bundle] 目录内只读。\n  obs 显示对象最后修改时间。original 和 both 会逐个查询普通对象的原始时间。缺失显示 -。", "refresh limit cursor shards time", "ls /public --time obs"},
 	"checksum":          {"checksum OBS", "分块读取指定对象并计算 SHA-256，返回实际读取的身份。", "etag version-id", "checksum runs/output.bin --json"},
-	"stat":              {"stat PATH", "查看文件或目录的属性。", "", "stat runs/log.txt"},
+	"stat":              {"stat PATH", "查看文件或目录的属性，区分原始修改时间与 OBS 最后修改时间。", "", "stat runs/log.txt"},
 
 	"sync": {"sync SOURCE DESTINATION", "单向维护目录副本。OBS 之间整包同步保留 bundle，--expand 可展开。\n  默认按大小和修改时间判断是否更新，保留目标独有文件。目标 bundle 有独有项时会停止。\n  源目录末尾 / 表示只同步内容，省略 / 会带上目录名。分批导入不要加 --delete。", "size-only ignore-existing delete dry-run jobs record check-record checksum expand allow-relay exclude", "sync local:./project/ obs:project/ --dry-run"},
 
@@ -126,7 +126,7 @@ func init() {
 	}
 }
 
-const valueFlags = "older-than volumes exclude record check-record range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
+const valueFlags = "time older-than volumes exclude record check-record range sha256 preview-index lines max-depth host profile region root credential credentials-file file home admins members limit cursor shard-mib shard jobs per-command per-user total control-uid control-total path generation etag version-id layout order from files-from seed cache-mib prefetch-jobs socket"
 
 func docKey(a []string) string {
 	if len(a) == 0 {
@@ -142,7 +142,8 @@ func docKey(a []string) string {
 }
 
 var flagHints = map[string]string{
-	"yes": "无需确认，立即清理", "include-imports": "包含未收齐的分卷导入", "all": "检查全站任务", "older-than": "仅处理闲置指定天数的任务，例如 30d",
+	"time": "obs、original 或 both。查看原始时间会增加普通对象的 HEAD 请求",
+	"yes":  "无需确认，立即清理", "include-imports": "包含未收齐的分卷导入", "all": "检查全站任务", "older-than": "仅处理闲置指定天数的任务，例如 30d",
 	"allow-relay": "允许跨入口经本设备下载再上传，不落完整副本", "expand": "在 OBS 目标展开为普通目录", "volumes": "从 1 起的卷号，如 1-50,60,101-", "exclude": "排除相对路径或名称模式，可重复", "checksum": "回读两端等长文件并比较 SHA-256",
 	"url-stdin": "从标准输入读一行链接，终端不回显，推荐用于签名链接", "verify": "发布后从 OBS 完整回读并比对 SHA-256", "sha256": "提供预期 SHA-256，发布前比对",
 	"preview-index": "预演时导出候选布局区间到新文件",
@@ -301,6 +302,9 @@ func validateFlags(a []string, o options, topLevel bool) error {
 		if !slices.Contains(allowed, f) {
 			return fail("--%s does not apply to %s", f, key)
 		}
+	}
+	if mode, ok := o.v["time"]; ok && key == "ls" && mode != "obs" && mode != "original" && mode != "both" {
+		return fail("--time 需要 obs、original 或 both")
 	}
 	for f := range o.v {
 		if !slices.Contains(allowed, f) {

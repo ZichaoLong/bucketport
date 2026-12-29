@@ -176,7 +176,7 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 				return nil, fail("目标已有其他 tar 任务，请先查看 pending")
 			}
 			if saved.Plan != o.tar {
-				return nil, fail("tar 断点的格式或目录层级不同，请核对 pending")
+				return nil, fail("tar 断点的版本、格式或目录层级不同，请用原版本和原参数继续，或核对 pending")
 			}
 			t.state, t.resume = saved, true
 		} else if !errors.Is(e, os.ErrNotExist) {

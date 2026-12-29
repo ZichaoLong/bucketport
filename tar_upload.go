@@ -92,7 +92,7 @@ func (w *tarParts) flush() error {
 	w.buf = w.buf[:0]
 	return nil
 }
-func (t *tarTask) openParts(key string, size int64) (*tarParts, error) {
+func (t *tarTask) openParts(key string, size int64, mtime string) (*tarParts, error) {
 	s := &t.state
 	if size <= 0 || size > maxPackSize {
 		return nil, fail("单个 OBS 成品超过 625 GiB，请分批处理")
@@ -113,7 +113,7 @@ func (t *tarTask) openParts(key string, size int64) (*tarParts, error) {
 			return nil, e
 		}
 	}
-	req := Request{Op: "start", Path: key}
+	req := Request{Op: "start", Path: key, Mtime: mtime}
 	if s.Action == "tar-upload" {
 		req.PackID = s.ID
 	}
@@ -148,7 +148,7 @@ func (n *byteCounter) Write(b []byte) (int, error) { *n += byteCounter(len(b)); 
 
 // Verify a potentially completed object on replay, including the case of
 // an interrupted completion response. No overwrites or source deletion.
-func (t *tarTask) streamObject(key string, size int64, exists bool, produce func(io.Writer) error) (string, error) {
+func (t *tarTask) streamObject(key string, size int64, mtime string, exists bool, produce func(io.Writer) error) (string, error) {
 	h := sha256.New()
 	if t.variable() {
 		raw := produce
@@ -162,8 +162,8 @@ func (t *tarTask) streamObject(key string, size int64, exists bool, produce func
 		if e != nil {
 			return "", e
 		}
-		if !t.variable() && i.Size != size || i.Archive || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
-			return "", fail("目标身份或长度已变化 %q", key)
+		if i.Mtime != mtime || !t.variable() && i.Size != size || i.Archive || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
+			return "", fail("目标身份、时间或长度已变化 %q", key)
 		}
 		var written byteCounter
 		if e = produce(io.MultiWriter(h, &written)); e != nil {
@@ -198,7 +198,7 @@ func (t *tarTask) streamObject(key string, size int64, exists bool, produce func
 		t.result.Reused++
 		return sha, nil
 	}
-	w, e := t.openParts(key, size)
+	w, e := t.openParts(key, size, mtime)
 	if e != nil {
 		return "", e
 	}
@@ -223,7 +223,7 @@ func (t *tarTask) streamObject(key string, size int64, exists bool, produce func
 	if e != nil {
 		return "", e
 	}
-	if i.Size != size || !etagRE.MatchString(i.ETag) || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
+	if i.Mtime != mtime || i.Size != size || !etagRE.MatchString(i.ETag) || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
 		return "", fail("OBS 发布结果与本次上传不符")
 	}
 	return hex.EncodeToString(h.Sum(nil)), t.clearPart()
@@ -298,7 +298,7 @@ func (t *tarTask) localArchive(root *os.Root, out io.Writer) (packSummary, error
 			s.Files++
 			s.Bytes += n
 		}
-		tm := st.ModTime().UTC().Truncate(time.Second)
+		tm := st.ModTime().UTC()
 		head, e := makeTarHeader(k, n, tm)
 		if e != nil {
 			return e
@@ -380,7 +380,7 @@ func (t *tarTask) upload(exists bool) error {
 		}
 	}
 	p.phase("打包上传", byteUnit, s.TarBytes)
-	t.result.SHA, e = t.streamObject(t.dst.root, s.TarBytes, exists, func(out io.Writer) error {
+	t.result.SHA, e = t.streamObject(t.dst.root, s.TarBytes, "", exists, func(out io.Writer) error {
 		now, err := t.localArchive(root, io.MultiWriter(out, progressSink{p}))
 		if err != nil {
 			return err

@@ -33,8 +33,6 @@ type dsMount struct {
 	heads         metaCache[Info]
 	dirs          metaCache[Page]
 	bundles       metaCache[dsManifest]
-	rowsMu        sync.Mutex
-	rows          map[string]listAttribute
 	aheadSlots    chan struct{}
 	prefetchSlots chan struct{}
 	cache         *dsCache
@@ -233,7 +231,7 @@ func (n *mountNode) mode() uint32 {
 	}
 	return syscall.S_IFREG | 0444
 }
-func (n *mountNode) attr(a *fuse.Attr) {
+func (n *mountNode) attr(a *fuse.Attr, raw Info) {
 	a.Mode = n.mode()
 	a.Uid = n.uid
 	a.Gid = n.gid
@@ -242,16 +240,19 @@ func (n *mountNode) attr(a *fuse.Attr) {
 		a.Nlink = 2
 		return
 	}
-	a.Size = uint64(n.raw.Size)
+	a.Size = uint64(raw.Size)
+	value := raw.fileTime()
 	if n.manifest != nil {
 		a.Size = uint64(n.file.Bytes)
-		if t, e := time.Parse(time.RFC3339Nano, n.file.Mtime); e == nil {
-			a.SetTimes(nil, &t, nil)
-		}
+		value = n.file.Mtime
+	}
+	if t, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		a.SetTimes(nil, &t, nil)
 	}
 	a.Blocks = (a.Size + 511) / 512
 }
-func (n *mountNode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+func (n *mountNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	raw := n.raw
 	if n.dir && path.Dir(n.p) == "/home" {
 		id, ok := caller(ctx)
 		if !ok {
@@ -269,10 +270,21 @@ func (n *mountNode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.Attr
 		if !present || uid != n.uid {
 			return syscall.ENOENT
 		}
-	} else if _, ec := n.auth(ctx); ec != 0 {
+	} else if c, ec := n.auth(ctx); ec != 0 {
 		return ec
+	} else if !n.dir && n.manifest == nil {
+		if h, ok := fh.(*mountHandle); ok {
+			raw = h.raw
+		} else {
+			// The inode can outlive both kernel and userspace attribute TTLs.
+			fresh, err := n.m.object(c, n.p)
+			if err != nil {
+				return mountErr(err)
+			}
+			raw = fresh
+		}
 	}
-	n.attr(&out.Attr)
+	n.attr(&out.Attr, raw)
 	if n.manifest != nil && !n.group {
 		out.SetTimeout(5 * time.Minute)
 	}
@@ -298,7 +310,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		if prev := n.GetChild(name); prev != nil {
 			v := prev.Operations().(*mountNode)
-			v.attr(&out.Attr)
+			v.attr(&out.Attr, v.raw)
 			return prev, 0
 		}
 	}
@@ -337,7 +349,7 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		v.dir = true
 	default:
-		i, e := n.m.object(c, p, true)
+		i, e := n.m.object(c, p)
 		if e == nil {
 			v.raw = i
 			break
@@ -364,10 +376,10 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		v.dir = true
 	}
-	v.attr(&out.Attr)
+	v.attr(&out.Attr, v.raw)
 	if prev := n.GetChild(name); prev != nil {
 		old := prev.Operations().(*mountNode)
-		if old.uid == v.uid && old.gid == v.gid && old.group == v.group && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || v.raw.same(old.raw)))) {
+		if old.uid == v.uid && old.gid == v.gid && old.group == v.group && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || sameMountObject(v.raw, old.raw)))) {
 			return prev, 0
 		}
 	}
@@ -484,6 +496,8 @@ type mountHandle struct {
 	raw        Info
 }
 
+func sameMountObject(a, b Info) bool { return a.same(b) && a.Mtime == b.Mtime }
+
 func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
 		return nil, 0, syscall.EROFS
@@ -497,12 +511,12 @@ func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 		opts = fuse.FOPEN_KEEP_CACHE
 	}
 	i := n.raw
-	if n.manifest == nil && i.Key != "" {
-		fresh, err := n.m.object(c, n.p, false)
+	if n.manifest == nil {
+		fresh, err := n.m.object(c, n.p)
 		if err != nil {
 			return nil, 0, mountErr(err)
 		}
-		if i.Size != fresh.Size || i.ETag != fresh.ETag || i.Modified != fresh.Modified {
+		if !sameMountObject(i, fresh) {
 			return nil, 0, syscall.ESTALE
 		}
 		i = fresh
@@ -525,26 +539,26 @@ func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.Rea
 		}
 		return fuse.ReadResultData(out[:read]), 0
 	}
-	size := min(int64(len(out)), n.raw.Size-off)
+	size := min(int64(len(out)), h.raw.Size-off)
 	if size <= 0 {
 		return fuse.ReadResultData(nil), 0
 	}
 	scope := mountScope(c, n.p)
-	end := off + size
-	if n.m.cache.explicitRange(rangeIdentity(scope, n.p, h.raw), off, end, false) {
-		data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, off, end)
-		if e != nil {
-			return nil, mountErr(e)
+	read := func(lo, hi int64) (fuse.ReadResult, syscall.Errno) {
+		data, err := storedRange(c, n.m.cache, scope, n.p, h.raw, off, off+size, lo, hi)
+		if err != nil {
+			n.m.invalidateRead(c, n.p, h.raw)
+			return nil, mountErr(err)
 		}
 		return fuse.ReadResultData(data), 0
 	}
+	end := off + size
+	if n.m.cache.explicitRange(rangeIdentity(scope, n.p, h.raw), off, end, false) {
+		return read(off, end)
+	}
 	// One GET for small objects accessed from the beginning. Explicit ranges and sparse reads above retain their bounds.
 	if off == 0 && h.raw.Size <= 512<<10 && end >= min(h.raw.Size, 64<<10) {
-		data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, 0, h.raw.Size)
-		if e != nil {
-			return nil, mountErr(e)
-		}
-		return fuse.ReadResultData(data), 0
+		return read(0, h.raw.Size)
 	}
 	start, stop, ahead := h.stream.windows(off, end, h.raw.Size)
 	if ahead > stop {
@@ -567,16 +581,14 @@ func (h *mountHandle) Read(ctx context.Context, out []byte, off int64) (fuse.Rea
 			h.background.Add(1)
 			go func() {
 				defer func() { h.background.Add(-1); <-n.m.prefetchSlots; <-n.m.aheadSlots }()
-				_, _ = ranged(c, n.m.cache, scope, n.p, h.raw, at, until, at, until, true)
+				if _, err := ranged(c, n.m.cache, scope, n.p, h.raw, at, until, at, until, true); err != nil {
+					n.m.invalidateRead(c, n.p, h.raw)
+				}
 			}()
 			return true
 		})
 	}
-	data, e := storedRange(c, n.m.cache, scope, n.p, h.raw, off, end, start, stop)
-	if e != nil {
-		return nil, mountErr(e)
-	}
-	return fuse.ReadResultData(data), 0
+	return read(start, stop)
 }
 func (m *dsMount) listenHints(socket string) (net.Listener, error) {
 	if e := os.MkdirAll(filepath.Dir(socket), 0755); e != nil {
@@ -765,7 +777,7 @@ func (m *dsMount) hintSource(c *Client, full string, directory bool, direct *dsR
 		}
 		return src, err
 	}
-	id, err := m.object(c, full, false)
+	id, err := m.object(c, full)
 	if err != nil {
 		return src, err
 	}
@@ -971,7 +983,7 @@ func serveMount(args []string, o options, rec *mountRecord, remote *Client, repo
 		}
 	}
 	life := time.Second
-	server, e := fs.Mount(args[0], r, &fs.Options{MountOptions: fuse.MountOptions{AllowOther: rec == nil, Name: "bucketport", FsName: name, Options: []string{"ro", "nosuid", "nodev", "noexec", "default_permissions"}, DirectMount: rec == nil, MaxWrite: 128 << 10}, AttrTimeout: &life, EntryTimeout: &life, NullPermissions: true})
+	server, e := fs.Mount(args[0], r, &fs.Options{MountOptions: fuse.MountOptions{DisableReadDirPlus: true, AllowOther: rec == nil, Name: "bucketport", FsName: name, Options: []string{"ro", "nosuid", "nodev", "noexec", "default_permissions"}, DirectMount: rec == nil, MaxWrite: 128 << 10}, AttrTimeout: &life, EntryTimeout: &life, NullPermissions: true})
 	if e != nil {
 		return e
 	}

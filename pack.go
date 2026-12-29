@@ -187,7 +187,7 @@ func (c *Client) packWithPlan(source, target string, abort bool, expected string
 		}
 		if !finished || abort {
 			if (!abort || plan.Revision != 0) && run.Plan != plan {
-				return nil, fail("未完成任务的归档格式或目录层级不同，请核对 pending")
+				return nil, fail("未完成任务的归档版本、格式或目录层级不同，请用原版本和原参数继续，或核对 pending")
 			}
 			if run.Source != src {
 				return nil, fail("目标的打包任务使用源目录 %s", run.Source)

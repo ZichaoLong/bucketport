@@ -1,4 +1,4 @@
-# CLI v6 与控制协议 v4
+# CLI v7.1 与控制协议 v4
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。仅当标准输入、输出、错误均为终端时，裸命令或只选入口会进入 shell。其他场景无命令时显示帮助。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -16,9 +16,9 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | 命令 | 成功输出 |
 | --- | --- |
 | `version`、`pwd` | 版本字符串 / 含 local 和 obs 的对象 |
-| `ls [PATH]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。bundle 目录含 bundle 路径。仍有下一页时含 `next` 字符串 |
+| `ls [PATH] [--time MODE]` | `entries` 数组。每项有 `name`、`size`，目录标记为 `directory: true`。bundle 目录含 bundle 路径。仍有下一页时含 `next` 字符串 |
 | `du [PATH] [--max-depth 0或1]` | `path` 为虚拟或本地绝对路径，`bytes`、`objects` 为总字节数和数量（本地按普通文件）。`--max-depth 1` 时有一级分组则附上 `directories`，其中每行同样返回 `path`、`bytes`、`objects`。按字节数降序、路径升序排列 |
-| `stat PATH` | `size`、`etag`、`modified`，可有 `version`、`sha256` |
+| `stat PATH` | 普通对象含 `size`、`etag`、`modified`，可有 `mtime`、`version`、`sha256`。本地普通文件和 bundle 成员可有 `mtime` |
 | `checksum [--etag ETAG] [--version-id ID] PATH` | `path`、`bytes`、`sha256`、实际 GET 的 `etag` 与可用的 `version`。有版本时按版本寻址，每个数据块都带 If-Match。身份不符即失败。显式版本须是不可变 ID；未版本化时只可用 ETag 判断同一内容标识 |
 | `cp [-r]`、`mv` 普通文件或目录 | 操作摘要。`--overwrite` 授权替换已有文件。脚本冲突时不询问 |
 | `cp --exec obs:FILE -- PROGRAM [ARG...]` 或 `cp --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
@@ -55,6 +55,8 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `uninstall --dry-run`、`purge --dry-run` | 可能处理的本机路径数组，按指定安装范围返回 |
 | 其他无专用回执的配置、安装、服务变更、传输中止 | `{"ok":true}` |
 
+`ls --time` 接受 `obs`、`original` 和 `both`。JSON 沿用 `modified`（OBS Last-Modified）和 `mtime`（原始修改时间）两个 UTC RFC 3339 字段。终端列选择不会过滤 JSON 中已有的字段。未知字段值省略，终端相应列显示 `-`。默认和 `obs` 无需单独查询每个普通文件，`original` 和 `both` 对当前页至多并发 8 个元数据请求。目录上的 bundle 检查仍会执行。并发改写造成可见身份冲突会报错，刷新后重试。继续分页时带上同样的模式和 `--cursor`。
+
 退出 `0` 表示成功，`3` 表示站点虚拟权限拒绝，其他操作错误返回 `1`。`--json` 时，命令结果写标准输出，失败对象写标准错误，例如 `{"error":{"code":"denied","message":"public space is read-only"}}`。ssh 与 systemd 的外部诊断也可能出现在标准错误。程序应以退出码决定成败，并允许诊断文本出现在 JSON 错误之前。`--help` 输出供人阅读的用法。`shell` 内逐条加 `--json` 可获得逐行结果。
 
 写入空间不足时按 `error.code` 区分 `checkpoint_space`（断点）、`index_space`（临时索引）、`destination_space`（本地目标）和 `record_space`（显式同步记录）。`error.space.reason` 标识容量、inode、配额或无法细分的空间不足。预检时可附带所需量与可用量。仅在有依据时设置 `error.space.state`，范围限于出错的写入。目录命令仍可能在标准输出给出部分结果。[字段和处置建议](USER.md#空间不足时怎么办)
@@ -66,6 +68,8 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 ```
 
 ## tar 回执
+
+v7.1 通过 tar 的 mtime 与 PAX 小数秒保留普通成员的修改时间。普通 OBS 文件按有效 `mtime`、`modified` 的顺序取值，解包写入本地文件属性或 OBS 自定义元数据。归档断点的 `revision` 为 2，旧任务与新编码不可拼接。
 
 v7 的 `tar` 命令将归档放在 `-f` 后。创建用 `-caf 归档 目录`，只打包目录内容用 `-caf 归档 -C 目录 .`。解包用 `-xf 归档 -C 新目录`。支持的短选项、显式格式、管道和重试见[文件操作](USER.md#打包与解包)。
 

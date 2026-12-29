@@ -398,33 +398,9 @@ func emit(v any, machine bool) error {
 			_, err := fmt.Fprintln(os.Stdout, r.URL)
 			return err
 		case Page:
-			width := columns(os.Stdout)
-			for _, i := range r.Entries {
-				suffix := ""
-				if i.Dir {
-					suffix = "/"
-				}
-				name := i.Key
-				if badChars(name) {
-					name = strconv.Quote(name)
-				}
-				if i.Bundle != "" && i.Dir {
-					suffix += "  [bundle]"
-				}
-				size := readableSize(i.Size)
-				if i.Dir && i.Bundle == "" {
-					size = ""
-				}
-				if width < 36 {
-					fmt.Printf("%s%s  %s\n", name, suffix, size)
-				} else {
-					fmt.Printf("%12s  %s%s\n", size, name, suffix)
-				}
-			}
-			if r.Next != "" {
-				fmt.Println("--cursor", r.Next)
-			}
-			return nil
+			return printPage(os.Stdout, r, "")
+		case Info:
+			return printStat(os.Stdout, r)
 		}
 	}
 	if v == nil {
@@ -638,7 +614,7 @@ func (c *Client) shell() error {
 			if e == nil {
 				var v any
 				v, e = c.cmd(a, o)
-				e = commandOutput(v, e, o.b["json"])
+				e = commandOutput(v, e, o)
 			}
 		}
 		if e != nil {
@@ -884,9 +860,13 @@ func run(a []string) (err error) {
 	delete(o.v, "host")
 	delete(o.v, "profile")
 	v, e := c.cmd(args, o)
-	return commandOutput(v, e, o.b["json"])
+	return commandOutput(v, e, o)
 }
-func commandOutput(v any, e error, jsonMode bool) error {
+func commandOutput(v any, e error, o options) error {
+	jsonMode := o.b["json"]
+	if pg, ok := v.(Page); ok && e == nil && !jsonMode && o.v["time"] != "" {
+		return printPage(os.Stdout, pg, o.v["time"])
+	}
 	_, partial := v.(syncResult)
 	_, cleanup := v.(cleanupSummary)
 	if e == nil || partial || cleanup {

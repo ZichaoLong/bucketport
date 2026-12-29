@@ -38,6 +38,9 @@ func (x *tarExport) scanLocal(build bool, yield func(Info, []byte) error) (packS
 	s := packSummary{TarBytes: 1024}
 	n := 0
 	check := func(p *Page) error {
+		if e := j.pinTarPage(p); e != nil {
+			return e
+		}
 		body, e := json.Marshal(p)
 		if e != nil {
 			return e
@@ -245,7 +248,7 @@ func (x *tarExport) stream(start int64, write func([]byte) error) error {
 	}
 	if j.tarSource == nil && len(j.tarBundles) == 0 {
 		j.progress.phase("复查源目录", "项", 0)
-		latest, e := j.directorySnapshot(j.Source, func(Info) error { j.progress.advance(1); return nil })
+		latest, e := j.scanSnapshot(j.Source, j.pinTarPage, func(Info) error { j.progress.advance(1); return nil })
 		if e != nil {
 			return e
 		}
@@ -299,7 +302,7 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 				return nil, fail("未找到对应的本地 tar 断点")
 			}
 			if r.plan == nil || *r.plan != o.tar {
-				return nil, fail("tar 断点的格式或目录层级不同，请核对 pending")
+				return nil, fail("tar 断点的版本、格式或目录层级不同，请核对 pending")
 			}
 			return "已放弃本地 tar 断点", c.discardPending(r)
 		}

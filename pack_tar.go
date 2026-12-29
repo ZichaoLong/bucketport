@@ -11,7 +11,6 @@ import (
 	"io"
 	"path"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -57,12 +56,12 @@ func packHeader(i Info) ([]byte, error) {
 		return nil, fail("invalid OBS member %q", i.Key)
 	}
 	var tm time.Time
-	if i.Modified != "" {
-		t, err := time.Parse(time.RFC3339, i.Modified)
+	if i.Mtime != "" || i.Modified != "" {
+		t, err := time.Parse(time.RFC3339Nano, i.fileTime())
 		if err != nil {
 			return nil, fail("invalid OBS modification time for %q", i.Key)
 		}
-		tm = t.UTC()
+		tm = t
 	}
 	return makeTarHeader(i.Key, i.Size, tm)
 }
@@ -110,35 +109,34 @@ func (j packJob) capturePage(cursor string) (Page, error) {
 		}
 		pg.Entries = append(pg.Entries, entry)
 	}
-	// LIST omits version IDs. Pin every observed identity with HEAD before sealing the page.
-	errs := make([]error, len(pg.Entries))
-	for start := 0; start < len(pg.Entries); {
-		end := min(start+max(j.jobs, 1), len(pg.Entries))
-		var group sync.WaitGroup
-		for n := start; n < end; n++ {
-			group.Go(func() {
-				i := &pg.Entries[n]
-				info, e := j.stat(j.Source + "/" + i.Key)
-				if e == nil && (info.ETag != i.ETag || info.Size != i.Size) {
-					e = fault("conflict", "object changed since LIST")
-				}
-				if e != nil {
-					errs[n] = packSourceError(j.Source+"/"+i.Key, e)
-					return
-				}
-				i.Version = info.Version
-				i.Modified = info.Modified
-			})
-		}
-		group.Wait()
-		for _, e := range errs[start:end] {
-			if e != nil {
-				return Page{}, e
-			}
-		}
-		start = end
+	if err := j.pinTarPage(&pg); err != nil {
+		return Page{}, err
 	}
 	return pg, nil
+}
+
+// Pin version and timestamps together, before hashing or publishing a page.
+// Never follow paths from a malformed listing outside the source tree.
+func (j packJob) pinTarPage(pg *Page) error {
+	return j.pinTarEntries(j.Source, pg.Entries)
+}
+func (j packJob) pinTarEntries(root string, entries []Info) error {
+	return parallelParts(j.Client, len(entries), func(c *Client, n int) error {
+		i := &entries[n]
+		if i.Dir {
+			return nil
+		}
+		if !packName(i.Key) || hiddenDatasetPath(i.Key) || within(strings.TrimSuffix(root+"/"+i.Key, "/"), path.Join(j.h.Home, packSpace)) {
+			return fail("unsupported OBS member %q", i.Key)
+		}
+		key := root + "/" + i.Key
+		info, err := c.headListed(key, *i)
+		if err != nil {
+			return packSourceError(key, err)
+		}
+		i.Version, i.Modified, i.Mtime = info.Version, info.Modified, info.Mtime
+		return nil
+	})
 }
 
 // Keep OBS source keys unchanged when prefixing tar member names.
@@ -468,7 +466,7 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 		if j.tarRelative != "" && !strings.HasPrefix(f.Path, j.tarRelative+"/") {
 			return nil
 		}
-		i := Info{Key: datasetRelative(j.tarRelative, f.Path), Size: f.Bytes, ETag: d.m.Root.Hash, Dir: f.Dir, SHA: f.Hash, Modified: f.Mtime}
+		i := Info{Key: datasetRelative(j.tarRelative, f.Path), Size: f.Bytes, ETag: d.m.Root.Hash, Dir: f.Dir, SHA: f.Hash, Mtime: f.Mtime}
 		if f.Dir {
 			i.Key += "/"
 		} else {

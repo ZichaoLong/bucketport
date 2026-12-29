@@ -1,0 +1,138 @@
+"""Opt-in Linux FUSE check. Use a disposable prefix inside the selected personal OBS space."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import time
+import uuid
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--full-home", action="store_true", help="use bubblewrap for a reader with an isolated full HOME")
+    args = parser.parse_args()
+    prefix = "obs:mount-time-" + uuid.uuid4().hex
+    print("Private test prefix", prefix, flush=True)
+    cli = [str(args.binary.resolve()), "--profile", args.profile]
+    stamp = 1_577_934_245_123_456_789
+    count = 32
+
+    def request(command, *args):
+        p = sp.run([*command, *args, "--json"], capture_output=True, timeout=180)
+        if p.returncode:
+            raise RuntimeError((args, p.returncode, p.stderr[:400]))
+        return json.loads(p.stdout)
+
+    def verify(client, current, work, src):
+        mp = work / ("new" if current else "old")
+        mp.mkdir()
+        def run(*a):
+            return request(client, *a)
+
+        def measure(label, operation):
+            before = run("prefetch", prefix)["cache"]
+            start = time.monotonic()
+            operation()
+            ms = (time.monotonic() - start) * 1000
+            after = run("prefetch", prefix)["cache"]
+            keys = ("metadata_requests", "metadata_hits", "data_gets")
+            if current:
+                keys += ("head_requests", "list_requests")
+            diff = {k: after[k] - before[k] for k in keys}
+            print(label, round(ms, 2), "ms", diff, flush=True)
+            return diff
+
+        for mode in (["", "obs", "original"] if current else [""]):
+            start = time.monotonic()
+            page = run("ls", prefix, *(["--time", mode] if mode else []))
+            assert len(page["entries"]) == count
+            print("CLI ls", mode, round(1000 * (time.monotonic() - start), 2), "ms", flush=True)
+        run("mount", prefix, str(mp), "--cache-mib", "16")
+        try:
+            def names():
+                assert len(os.listdir(mp)) == count
+
+            def details():
+                sp.check_output(["ls", "-ln", mp], timeout=120)
+
+            diff = measure("readdir", names)
+            assert not current or diff["head_requests"] <= 1 and diff["list_requests"] <= 1 and not diff["data_gets"], diff
+            cold = measure("ls -ln cold", details)
+            warm = measure("ls -ln warm", details)
+            if not current:
+                return
+            assert cold["head_requests"] >= count and not cold["data_gets"] and not warm["data_gets"]
+            f = mp / "000"
+
+            def read():
+                assert f.stat().st_mtime_ns == stamp
+                assert f.read_bytes() == b"original"
+
+            measure("stat and read", read)
+            repeat = measure("repeat stat and read", read)
+            assert not repeat["data_gets"] and not repeat["head_requests"], repeat
+            if args.full_home:
+                home = work / "full"
+                home.mkdir()
+                sp.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                        "--size", "1048576", "--tmpfs", home, "--setenv", "HOME", home, "--chdir", home,
+                        "--", "sh", "-ec", """
+                    test "$(stat -f -c %T "$HOME")" = tmpfs
+                    fallocate -l 1048576 "$HOME/fill"
+                    test "$(stat -f -c %a "$HOME")" = 0
+                    test "$(cat "$1")" = original
+                    python3 -B -c 'import os, sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$1" "$2"
+                """, "read-test", mp / "001", str(stamp)], check=True, timeout=30)
+                print("stat and read from a full HOME OK", flush=True)
+            for cmd in (["cp", "-p"], ["cp", "-a"], ["rsync", "-a"]):
+                dest = work / ("copy-" + "".join(cmd))
+                sp.run([*cmd, f, dest], check=True)
+                assert dest.stat().st_mtime_ns == stamp, cmd
+            ar = work / "external.tar"
+            sp.run(["tar", "--format=pax", "-cf", ar, "-C", mp, "000"], check=True)
+            sp.run(["tar", "-xf", ar, "-C", work], check=True)
+            assert (work / "000").stat().st_mtime_ns == stamp
+            next_stamp = stamp + 10_000_000_000
+            os.utime(src / "000", ns=(next_stamp, next_stamp))
+            run("cp", "local:" + str(src / "000"), prefix + "/000", "--overwrite")
+            time.sleep(3.2)
+            assert f.stat().st_mtime_ns == next_stamp
+            assert f.read_bytes() == b"original"
+            print("cp -p/-a, rsync -a, GNU PAX, metadata-only overwrite OK", flush=True)
+        finally:
+            for n in range(6):
+                try:
+                    run("unmount", str(mp))
+                    break
+                except RuntimeError:
+                    if n == 5:
+                        raise
+                    time.sleep(.5)
+
+    with tempfile.TemporaryDirectory(prefix="bp-mount-time-") as tmp:
+        work = Path(tmp)
+        src = work / "data"
+        src.mkdir()
+        for i in range(count):
+            f = src / f"{i:03d}"
+            f.write_bytes(b"original")
+            os.utime(f, ns=(stamp, stamp))
+        assert not request(cli, "ls", prefix)["entries"]
+        try:
+            request(cli, "cp", "-r", "local:" + str(src), prefix)
+            if args.baseline:
+                verify([str(args.baseline.resolve()), "--profile", args.profile], False, work, src)
+            verify(cli, True, work, src)
+        finally:
+            request(cli, "rm", "-r", prefix)
+            assert not request(cli, "ls", prefix)["entries"]
+            print("Private prefix removed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,7 @@ import (
 	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
+	"time"
 	"unsafe"
 )
 
@@ -148,4 +149,13 @@ func diskFailure(err error) string {
 		return "no_space"
 	}
 	return ""
+}
+
+func memberTime(_ *os.Root, f *os.File, t time.Time) error {
+	if t.Year() < 1601 {
+		return fail("Windows 不支持该归档修改时间")
+	}
+	ticks := (t.Unix()+11644473600)*10_000_000 + int64(t.Nanosecond()/100)
+	ft := windows.Filetime{LowDateTime: uint32(ticks), HighDateTime: uint32(ticks >> 32)}
+	return windows.SetFileTime(windows.Handle(f.Fd()), nil, nil, &ft)
 }

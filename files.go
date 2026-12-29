@@ -72,45 +72,49 @@ func (c *Client) ordinaryPage(p string, o options) (Page, error) {
 	}
 	pg.Entries = slices.Clone(pg.Entries)
 	pg.Entries = slices.DeleteFunc(pg.Entries, func(i Info) bool { return hiddenDatasetPath(i.Key) || i.Key == packSpace })
-	// A bounded set of concurrent metadata reads, with no shard downloads.
-	tasks := make(chan *Info, len(pg.Entries))
-	for i := range pg.Entries {
-		v := &pg.Entries[i]
-		if v.Dir {
-			tasks <- v
+	// Never put HEAD values back into the shell's shared LIST pages.
+	wantOriginal := o.v["time"] == "original" || o.v["time"] == "both"
+	worker := *c
+	worker.jobs = 8
+	if err := parallelParts(&worker, len(pg.Entries), func(w *Client, n int) error {
+		v := &pg.Entries[n]
+		if !v.Dir && !wantOriginal {
+			return nil
 		}
-	}
-	close(tasks)
-	var wg sync.WaitGroup
-	var first error
-	var once sync.Once
-	for range min(8, len(tasks)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for v := range tasks {
-				full := path.Join(p, v.Key)
-				m, e := latestPublication(c, full)
-				if isCode(e, "not_found") {
-					continue
-				}
-				if e != nil {
-					once.Do(func() { first = e })
-					continue
-				}
-				v.Bundle = full
-				v.Size = m.Bytes
+		if err := w.cancelled(); err != nil {
+			return err
+		}
+		if !safeName(v.Key) {
+			return fail("无效目录项 %q", v.Key)
+		}
+		full := path.Join(p, v.Key)
+		if !v.Dir {
+			info, err := w.headListed(full, *v)
+			if err != nil {
+				return err
 			}
-		}()
-	}
-	wg.Wait()
-	if first != nil {
-		return Page{}, first
+			v.Mtime = info.Mtime
+			return nil
+		}
+		m, err := latestPublication(w, full)
+		if isCode(err, "not_found") {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		v.Bundle = full
+		v.Size = m.Bytes
+		return nil
+	}); err != nil {
+		return Page{}, err
 	}
 	if len(pg.Entries) == 0 && pg.Next == "" && o.v["cursor"] == "" && !pg.MarkerObject && !c.h.space(p) {
 		if i, err := c.stat(p); err == nil {
 			i.Key = path.Base(p)
 			pg.Entries = []Info{i}
+		} else if !isCode(err, "not_found") {
+			return Page{}, err
 		}
 	}
 	return pg, nil

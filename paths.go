@@ -175,7 +175,11 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 			return nil, e
 		}
 		if !st.IsDir() {
-			return Page{Entries: []Info{{Key: st.Name(), Size: st.Size()}}}, nil
+			i := Info{Key: st.Name(), Size: st.Size()}
+			if o.v["time"] != "" {
+				i.Mtime = stamp(st.ModTime())
+			}
+			return Page{Entries: []Info{i}}, nil
 		}
 		entries, e := os.ReadDir(p)
 		if e != nil {
@@ -193,11 +197,18 @@ func (c *Client) localCommand(a []string, o options) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			page.Entries = append(page.Entries, Info{Key: v.Name(), Dir: i.IsDir(), Size: i.Size()})
+			row := Info{Key: v.Name(), Dir: i.IsDir(), Size: i.Size()}
+			if o.v["time"] != "" && i.Mode().IsRegular() {
+				row.Mtime = stamp(i.ModTime())
+			}
+			page.Entries = append(page.Entries, row)
 		}
 		return page, nil
 	case "stat":
 		r := map[string]any{"local": p, "size": st.Size(), "directory": st.IsDir(), "mode": st.Mode().String()}
+		if st.Mode().IsRegular() {
+			r["mtime"] = stamp(st.ModTime())
+		}
 		if status, err := c.matchMount("", p); err == nil {
 			if v := status.virtual(p); v != "" {
 				r["obs"] = "obs:" + v

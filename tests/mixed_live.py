@@ -1,6 +1,7 @@
 """Small, disposable mixed-directory smoke test against an opt-in OBS profile."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -23,16 +24,24 @@ with tempfile.TemporaryDirectory() as work:
     (a/"empty").mkdir()
     (a/"sub"/"bar").write_bytes(b"second")
     (a/"foo").write_bytes(b"first")
+    mt = 1_577_934_245_123_456_789
+    for child in ("foo", "sub/bar"):
+        os.utime(a/child, ns=(mt,mt))
     src = prefix+"/tree"
     try:
         run("cp","local:"+str(a/"foo"),src+"/plain")
         made = run("bundle","create","local:"+str(a),src+"/folder")
         assert run("du",src)["bytes"]==16
+        member = run("stat",src+"/folder/sub/bar")
+        assert member["mtime"]=="2020-01-02T03:04:05.123456789Z" and "modified" not in member
+        assert run("ls",src+"/folder/sub","--time","both")["entries"][0]["mtime"]==member["mtime"]
         tar = root/"test.tar"
         run("tar","-caf","local:"+str(tar),"-C",src,".")
         with tarfile.open(tar) as ar:
             assert ar.extractfile("folder/sub/bar").read()==b"second"
             assert ar.extractfile("plain").read()==b"first"
+            for name in ("plain", "folder/sub/bar"):
+                assert ar.getmember(name).pax_headers["mtime"] == "1577934245.123456789"
             assert not any(".bucketport" in k for k in ar.getnames())
         run("tar","-caf",prefix+"/backup.tar","-C",src,".")
         run("cp",prefix+"/backup.tar","local:"+str(root/"from.tar"))
