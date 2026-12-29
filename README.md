@@ -110,12 +110,10 @@ bucketport unmount ~/east
 | 操作系统 | Intel / AMD 64 位 | ARM64 |
 | --- | --- | --- |
 | Linux（客户端和服务端） | [Linux AMD64][linux-amd64] | [Linux ARM64][linux-arm64] |
-| macOS（客户端） | [Intel Mac][darwin-amd64] | 不提供官方支持 |
+| macOS（客户端） | [Intel Mac][darwin-amd64] | — |
 | Windows（客户端） | [Windows x64][windows-amd64] | [Windows ARM64][windows-arm64] |
 
 [查看 GitHub Release][release]
-
-从 v7.2 起，macOS 仅支持 Intel Mac。Apple 芯片 Mac 不再提供官方构建、测试或兼容性保证。
 
 当前发布包提供 SHA-256 校验。macOS 包尚未做 Apple Developer ID 公证，Windows 包尚未做 Authenticode 签名。
 

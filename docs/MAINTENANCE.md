@@ -8,11 +8,9 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 
 日常步骤优先展示，补充操作用三级标题生成可展开内容。会影响数据安全和共享权限的提醒紧跟相应操作。新增后台能力时检查是否需要使用者改变操作，低频排障留在对应帮助和专题手册。通用手册不依赖站点目录或部署名称。
 
-## v7.2 只读挂载和平台范围
+## v7.2 只读挂载
 
 Linux 挂载默认 `--time obs`。客户端或系统进程通过 `client_mount_linux.go` 和 `dataset_mount_linux.go` 选择时间。`mount_metadata_linux.go` 在短期缓存的有序目录页中二分查找，只有同一授权范围内的有效文件行可提供属性。打开时仍须用 HEAD 取得身份。对照 `--time original`、旧版、目录分页、权限变化、陈旧属性与缓存失效。见[验收](ACCEPTANCE.md)。
-
-发行矩阵和 CI 同步覆盖 Linux AMD64/ARM64、Windows AMD64/ARM64、macOS Intel。macOS ARM64 自 v7.2 起退出官方支持、构建和原生验收范围。保留历史发行包。
 
 ## v7.1 文件时间
 
@@ -78,10 +76,10 @@ Linux 挂载默认 `--time obs`。客户端或系统进程通过 `client_mount_l
 [通用对照工具](https://github.com/ZichaoLong/bucketport/tree/main/benchmarks)可生成独立样本并核对每个恢复文件。性能验收分开记录程序返回和落盘耗时。先做小规模验证，再测目录、增量、单文件、训练与故障。发布包不包含任何站点的凭据、路径和原始记录。
 
 1. 在 Linux 源码目录运行 `PYTHONPATH=python python3 tests/test_python.py`、 `go test -race -count=1 ./...`、`go vet ./...`、`go mod verify`。可用 `go test -cover -count=1 ./...` 查看当前平台的语句覆盖率。v0.3.1 本次 Linux AMD64 验证运行了 24 个顶层测试，覆盖率为 38.7%。另用隔离安装验证了升级、卸载保留配置、重装、清除和外部 CSV 保留。
-2. 构建后在 Unix 运行 `python3 tests/terminal.py /path/to/bucketport` 检查真实终端输入、Tab、退出和管道 JSON。原生 CI 在上述五个平台运行源码测试和 vet。发布工作流还会下载对应平台的发行包，核对清单和版本，再用包内二进制验证终端及个人安装。[原生工作流](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml)
+2. 构建后在 Unix 运行 `python3 tests/terminal.py /path/to/bucketport` 检查真实终端输入、Tab、退出和管道 JSON。[原生 CI](https://github.com/ZichaoLong/bucketport/actions/workflows/clients.yml) 运行源码测试和 vet。发布时还会下载对应平台的发行包，核对清单和版本，再用包内二进制验证终端及个人安装。
 3. 需要真实 OBS 回归时，在有授权的测试前缀运行 `python3 tests/bundle_live.py ./bin/bucketport PROFILE`、`PYTHONPATH=python python3 tests/layout_live.py ./bin/bucketport PROFILE`、`tests/managed_live.py`、`tests/publication_live.py` 或 `tests/live_transfer.py`。这些测试会写入和清理对象。核对数据直传、断点、权限和配额的用例及历次实测平台，见[验收记录](ACCEPTANCE.md)。
-4. 发布新版本时同步程序版本、README 下载示例和固定版本链接，记录协议或 bundle 格式的变化。在对应提交上用 Linux、Go 1.26 或更新工具链及 GNU tar、gzip、zip 运行 `./scripts/release.sh`。产物位于 `dist/v<版本>/`。在产物目录运行 `sha256sum -c SHA256SUMS`，核对五个包名、包内版本和文档。
-5. 把这次构建的五个包、可选 Python wheel 和同一份 `SHA256SUMS` 附在对应标签的 GitHub Release。打包脚本生成本地文件，发布事件随后触发原生包验收。维护已有站点时，使用已校验的包并保留原包，原位安装、重启和验证步骤见[管理员指南](ADMIN.md#原位升级)。
+4. 发布新版本时同步程序版本、README 下载示例和固定版本链接，记录协议或 bundle 格式的变化。在对应提交上用 Linux、Go 1.26 或更新工具链及 GNU tar、gzip、zip 运行 `./scripts/release.sh`。产物位于 `dist/v<版本>/`。在产物目录运行 `sha256sum -c SHA256SUMS`，核对包名、包内版本和文档。
+5. 把本次构建的安装包、可选 Python wheel 和同一份 `SHA256SUMS` 附在对应标签的 GitHub Release。打包脚本生成本地文件，发布事件随后触发原生包验收。维护已有站点时，使用已校验的包并保留原包，原位安装、重启和验证步骤见[管理员指南](ADMIN.md#原位升级)。
 
 本次用 Go 1.27.4 在独立目录从 `v0.3.1` 标签重建，六个包的 SHA-256 与 GitHub 发布清单逐一相同。README 和 `docs/*.md` 随包分发，复核历史产物时应取当时标签上的文档。[v0.3.1 发行包验收](https://github.com/ZichaoLong/bucketport/actions/runs/48567364404)
 
