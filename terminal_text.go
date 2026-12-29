@@ -136,17 +136,17 @@ func renderWelcome(w io.Writer, width int) error {
 
 // Keep both directions together even in a split terminal.
 func tarHint(width, labelWidth int) string {
-	label := padCells("tar [-x] 源 目标", labelWidth)
-	for _, text := range []string{"打包，-x 解包。支持本地 ↔ OBS 和 OBS 内操作", "打包，-x 解包。双向及 OBS 内"} {
+	label := padCells("tar -caf 归档 目录", labelWidth)
+	for _, text := range []string{"打包，-xf 解包。支持本地 ↔ OBS 和 OBS 内操作", "打包，-xf 解包。双向及 OBS 内"} {
 		line := "  " + label + "  " + text
 		if uniseg.StringWidth(line) <= width {
 			return line
 		}
 	}
-	for _, line := range []string{"  tar [-x] 源 目标  打包，-x 解包。双向及 OBS 内", "  tar 打包，-x 解包，双向及 OBS 内"} {
+	for _, line := range []string{"  tar -caf 归档 目录  打包，-xf 解包。双向及 OBS 内", "  tar -caf 打包，-xf 解包，双向及 OBS 内"} {
 		if uniseg.StringWidth(line) <= width {
 			return line
 		}
 	}
-	return "  tar 打包，-x 解包"
+	return "  tar -caf 打包 -xf 解包"
 }

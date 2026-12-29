@@ -18,7 +18,7 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		render func(*bytes.Buffer) error
 		words  []string
 	}{
-		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "复制、移动、删除", "生成浏览器临时下载链接", "打包，-x 解包"}},
+		{"welcome", func(b *bytes.Buffer) error { return welcome(b) }, []string{"浏览本地或 OBS 文件", "上传\n", "下载\n", "单向同步", "从 HTTPS", "复制、移动、删除", "生成浏览器临时下载链接", "打包，-xf 解包"}},
 		{"groups", func(b *bytes.Buffer) error { return printCommandGroups(b, true) }, []string{"pwd ls", "cp mv", "mkdir rmdir", "bundle prefetch", "status"}},
 	} {
 		var out bytes.Buffer
@@ -47,10 +47,10 @@ func TestTerminalColumnsAndFlags(t *testing.T) {
 		t.Fatal("grapheme split")
 	}
 	c := &Client{}
-	if !slices.Equal(completions(c, []string{"tar", "obs:path"}, ""), []string{"local:", "obs:"}) {
+	if !slices.Equal(completions(c, []string{"tar", "-caf", "obs:path.tar"}, ""), []string{"local:", "obs:"}) {
 		t.Fatal("missing destination choices")
 	}
-	if len(completions(c, []string{"tar", "obs:path"}, "--std")) > 0 {
+	if len(completions(c, []string{"tar", "-caf", "obs:path.tar"}, "--std")) > 0 {
 		t.Fatal("stdout in shell")
 	}
 	if len(completions(c, []string{"bundle", "append"}, "--over")) > 0 {

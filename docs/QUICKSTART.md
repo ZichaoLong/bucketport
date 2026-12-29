@@ -24,6 +24,17 @@ cp -r obs:project local:./restored
 
 先写来源，再写目标。上传下载目录需加 `-r` 参数。目标目录已存在时会保留源目录名。
 
+### 边传输边压缩和解压
+
+```text
+tar -caf obs:project.tar.zst local:./project
+tar -xf obs:project.tar.zst -C local:./unpacked
+```
+
+第一条命令压缩上传，第二条下载并解到新目录 `unpacked/project/`。两次都传压缩后的数据，本地无需另存压缩包。只打包里面的内容用 `tar -caf obs:contents.tar.gz -C local:./project .`。
+
+`-caf` 支持 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 和 `.tar.bz2`。`-xf` 自动识别。目标要用新路径。解包中断可能留下部分文件，保持两端不变后重跑原命令。解包预演也会读完整个归档。详见 `help tar`。
+
 ### 目录同步与文件管理
 
 只复制里面的内容，可用 `cp -r local:./project/. obs:project/`。
@@ -32,7 +43,7 @@ cp -r obs:project local:./restored
 
 ## 在个人电脑上使用
 
-从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v6.3.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
+从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v7.0.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
 
 安装后，在电脑终端把 `my-server` 换成平时登录服务器的 SSH 别名。
 

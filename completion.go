@@ -282,7 +282,9 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 	var choices string
 	execMode := slices.Contains(before, "--exec")
 	stdinMode := slices.Contains(before, "--stdin")
-	extract := slices.Contains(before, "-x") || slices.Contains(before, "--extract")
+	if cmd == "tar" && (value == "" || value == "file" || value == "directory") {
+		return completeTar(c, before, prefix+word)
+	}
 	if execMode && !flags {
 		return nil, false
 	}
@@ -344,16 +346,6 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		for _, flag := range strings.Fields(commands[docKey(pos)].flags) {
 			if len(pos) > 1 && strings.HasPrefix(pos[1], "local:") && obsOnlyFlag(cmd, flag) {
 				continue
-			}
-			if cmd == "tar" {
-				stdout, dry, abort := slices.Contains(before, "--stdout"), slices.Contains(before, "--dry-run"), slices.Contains(before, "--abort")
-				if flag == "stdout" && (c != nil || len(pos) > 2 || extract || dry || abort || slices.Contains(before, "--json") || strings.HasPrefix(sub, "local:")) ||
-					flag == "abort" && (dry || stdout) || flag == "dry-run" && (abort || stdout) || flag == "extract" && (extract || stdout) {
-					continue
-				}
-				if flag == "extract" {
-					choices += " -x"
-				}
 			}
 			if cmd == "sync" && ((flag == "ignore-existing" && slices.Contains(before, "--size-only")) || (flag == "size-only" && slices.Contains(before, "--ignore-existing"))) {
 				continue
@@ -445,24 +437,12 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 			items, local = pathMatches(c, targetPath, word, false)
 		}
 	case pathAt(pos) != noPath:
-		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "mkdir" || cmd == "tar" && (len(pos) == 1 && !extract || len(pos) == 2 && extract) || recursive && cmd == "cp"
+		onlyDirs := cmd == "sync" || cmd == "cd" || cmd == "du" || cmd == "rmdir" || cmd == "mkdir" || recursive && cmd == "cp"
 		role := pathAt(pos)
 		if role == managePath {
 			// Offer explicit locations first. Never default to local names.
 			role = browsePath
 			if word == "" {
-				role = sourcePath
-			}
-		}
-		if cmd == "tar" {
-			if slices.Contains(before, "--stdout") {
-				if len(pos) > 1 {
-					return nil, false
-				}
-				role = remotePath
-			} else if len(pos) == 2 && strings.HasPrefix(pos[1], "local:") {
-				role = targetPath
-			} else if word == "" || len(pos) == 2 {
 				role = sourcePath
 			}
 		}
@@ -562,4 +542,81 @@ func pathMatches(c *Client, role pathRole, word string, dirs bool) ([]string, bo
 		choices = append(choices, m)
 	}
 	return choices, local
+}
+
+// Reuse the short-option parser so -cJf, -f and --file take the same
+// position in interactive and external shells.
+func completeTar(c *Client, before []string, word string) ([]string, bool) {
+	const cursor = "\x00"
+	prefix := ""
+	for _, p := range []string{"--file=", "--directory="} {
+		if strings.HasPrefix(word, p) {
+			prefix = p
+			word = word[len(p):]
+			break
+		}
+	}
+	var a tarArgs
+	o, pos, e := parseFlags(append(slices.Clone(before), prefix+cursor), &a)
+	if e != nil {
+		return nil, false
+	}
+	choices := []string{}
+	local := false
+	switch {
+	case a.archive == cursor || a.dir == cursor:
+		role := sourcePath
+		if a.dir == cursor && (strings.HasPrefix(a.archive, "local:") || a.archive == "-") || a.archive == cursor && strings.HasPrefix(a.dir, "local:") {
+			role = targetPath
+		}
+		choices, local = pathMatches(c, role, word, a.dir == cursor)
+	case strings.HasPrefix(word, "-") || (!a.create && !a.extract):
+		choices = []string{"--help", "--jobs"}
+		if a.archive != "-" {
+			choices = append(choices, "--json")
+			if !o.b["abort"] {
+				choices = append(choices, "--dry-run")
+			}
+			if !o.b["dry-run"] {
+				choices = append(choices, "--abort")
+			}
+		}
+		if !a.create && !a.extract {
+			choices = append(choices, "-cf", "-xf", "--create", "--extract")
+			if a.codec == "" && !a.auto {
+				choices = append(choices, "-caf", "-czf", "-cJf", "-cjf", "-xzf", "-xJf", "-xjf")
+			}
+		}
+		if a.archive == "" {
+			choices = append(choices, "--file", "-f")
+		}
+		if a.dir == "" {
+			choices = append(choices, "--directory", "-C")
+		}
+		if a.codec == "" && !a.auto {
+			choices = append(choices, "--zstd", "--gzip", "--bzip2", "--xz")
+			if !a.extract {
+				choices = append(choices, "--auto-compress")
+			}
+		}
+	case a.archive == "":
+		choices = []string{"-f", "--file"}
+	case a.extract && a.dir == "":
+		choices = []string{"-C", "--directory"}
+	case a.create && len(pos) == 2:
+		if a.dir != "" {
+			choices = []string{"."}
+		} else {
+			role := sourcePath
+			if strings.HasPrefix(a.archive, "local:") || a.archive == "-" {
+				role = targetPath
+			}
+			choices, local = pathMatches(c, role, word, true)
+		}
+	}
+	items := sortedMatches(choices, word)
+	for i := range items {
+		items[i] = prefix + items[i]
+	}
+	return items, local
 }

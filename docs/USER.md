@@ -224,53 +224,58 @@ bucketport --host obs-site link /public/datasets/example.tar
 
 ## 打包与解包
 
-在 shell 里用 `tar` 把目录内的内容打成一个未压缩的 tar。加 `-x` 或 `--extract`，把 `.tar` 或 `.tar.zst` 解成普通文件。两种操作都写入新路径。`local:` 指运行 Bucketport 的电脑，省略前缀按 OBS 处理。
+在 Bucketport 交互终端中，`-caf` 按归档名选择格式，`-xf` 按内容解包。系统终端中在命令前加 `bucketport`。`local:` 指运行命令的电脑，省略前缀按 OBS 处理。至少一端是 OBS，两个 OBS 路径需在同一入口，目标必须是新路径且不能与源相互包含。
 
-| 方向 | 目录打包 | 归档解到新目录 |
+| 方向 | 把一个目录打包 | 把一个归档解到新目录 |
 | --- | --- | --- |
-| 本地到 OBS | `tar local:./images obs:images.tar` | `tar -x local:./images.tar.zst obs:restored` |
-| OBS 到本地 | `tar obs:images local:./images.tar` | `tar -x obs:images.tar local:./restored` |
-| OBS 到 OBS | `tar obs:images obs:exports/images.tar` | `tar -x obs:images.tar obs:restored` |
+| 本地到 OBS | `tar -caf obs:images.tar.zst local:./images` | `tar -xf local:./images.tar.gz -C obs:restored` |
+| OBS 到本地 | `tar -caf local:./images.tar.xz obs:images` | `tar -xf obs:images.tar.zst -C local:./restored` |
+| OBS 到 OBS | `tar -caf obs:exports/images.tar.bz2 obs:images` | `tar -xf obs:exports/images.tar.bz2 -C obs:restored` |
 
-至少一端为 OBS。OBS 内的操作也经过发起端。两个路径不能相互包含。以上命令末尾可加 `--dry-run` 查看普通文件数、内容总量和归档大小。打包预演只扫清单，解包预演会读完整个归档并检查路径，**从 OBS 预演解包会产生下载流量**。
+**目录层级**　第一行打包后再用第二行解包，会得到 `restored/images/…`。只取目录里的内容，用 `tar -caf obs:images.tar.zst -C local:./images .`。源是 `.` 时也只取内容。空目录会保留。普通目录里的 bundle、整份 bundle 或其子目录都按可见的文件树打包。
 
-**本地打包上传**　按相对路径打包，保留空目录。不需要先在磁盘生成完整 tar。中断后在同一电脑、同一入口重跑，会重新读取本地内容并核对已传分段。单包上限 625 GiB。
+**从 v6 迁移**　原来的 `tar 源 目标` 改为 `tar -caf 目标 -C 源 .` 可保持原有层级，原来的 `tar -x 归档 目标` 改为 `tar -xf 归档 -C 目标`。`--stdout` 改用 `-cf -`。旧语法会报错。Bucketport 支持下表中的 tar 选项，纯本地、多个输入或按成员筛选请使用系统 tar。
 
-**解包**　适合要逐个读写的普通文件。希望以只读 bundle 保存大量小文件时，使用 `bundle create`。解包不在本地暂存整份归档，检查重名会占用临时索引空间。解到本地需能容纳展开后的文件。解到 OBS 时小文件可通过 `--jobs` 并发写入，大文件按分段上传。
+### 选择压缩格式
 
-- 仅接受普通文件和目录。拒绝越界、重复路径、文件与目录冲突、链接、设备和稀疏成员。按目标端的安全权限新建，不还原归档中的用户、权限或时间。先对不熟悉的归档预演。
-- **文件逐个可见**。退出成功前不要将目标当作完整副本。保持两端不变，在同一电脑和入口重跑原命令，会从头读归档，复核并复用已完成文件。`pending` 可以查看断点。放弃时用 `pending discard ID` 或原命令加 `--abort`，已写出的文件保留。
-- 单次最多 1,000 万项、展开的 tar 流最多 8 TiB，单个 OBS 成品至多 625 GiB。仅接受完整的 tar 结束标记及其后至多 16 MiB 的零填充。Zstandard 窗口上限 256 MiB。更大的集合建议分批处理。
+| 格式 | `-caf` 识别的末尾后缀 | 显式打包 | 解包时要求指定格式 |
+| --- | --- | --- | --- |
+| 未压缩 tar | `.tar` | `-cf` | `-xf` 自动识别所有支持的格式 |
+| Zstandard | `.zst`、`.tzst` | `--zstd -cf` | `--zstd -xf` |
+| gzip | `.gz`、`.tgz` | `-czf` | `-xzf` |
+| xz | `.xz`、`.txz` | `-cJf` | `-xJf` |
+| bzip2 | `.bz2`、`.tbz2`、`.tbz` | `-cjf` | `-xjf` |
+
+推荐写完整后缀，如 `.tar.zst`。`-a` 只在创建时使用，未知后缀会报错。显式创建时不要混用 `-a` 或指定冲突的后缀。`-xf` 按文件头识别压缩格式，未压缩数据冒用压缩后缀会被拒绝。也可用 `--create`、`--extract`、`--auto-compress`、`--file`、`--directory`、`--gzip`、`--xz`、`--bzip2`。`-f` 后紧跟归档，`-C` 后紧跟目录。内置编解码，无需另装压缩程序。
+
+通常先试 Zstandard。需要兼顾较旧的解包工具时可选 gzip。xz 和 bzip2 也能流式处理，可能明显增加 CPU 时间，xz 还需要较多内存。图片、视频、压缩包或高熵数据可能越压越大，可选 `.tar`。`--jobs` 调整读写并发，不会并行压缩单个流。
+
+### 流量和空间
+
+- **压缩上传、解压下载**　从本地目录直接创建 OBS 压缩包，上传压缩后的字节。从已有 OBS 压缩包直接解到本地，下载压缩后的字节。两种操作均无需在本地先存完整归档。解到本地需要能容纳展开的文件和临时路径索引。
+- **下载目录时再打包**　从 OBS 目录到本地压缩包会下载原文件，节省的是本地成品空间。反过来，本地压缩包解到 OBS 会上传展开后的文件。OBS 到 OBS 的打包或解包有下载、上传两段流量，源和成品同时占 OBS 空间。
+- **选择执行端**　在笔记本运行 `bucketport --host obs-site tar …` 时，笔记本负责压缩和 HTTPS 数据传输。要节省笔记本的下载流量，可先在靠近 OBS 的服务器上执行 `bucketport --profile system tar -caf exports/example.tar.zst /public/datasets/example`，再在笔记本运行 `bucketport --host obs-site tar -xf exports/example.tar.zst -C local:./restored`。也可用 `link exports/example.tar.zst` 分享给浏览器用户。
+- **预演与核算**　在原命令后加 `--dry-run`。打包预演只扫描清单，给出文件数、内容总量和未压缩 tar 大小。压缩后大小须等实际写完才知道。解包预演会读完整个归档并检查路径，**从 OBS 预演解包会产生下载流量**。成功时可用 `--json` 查看归档 SHA-256、压缩比例及本次上传、下载和复用量，见[接口](INTERFACE.md#tar-回执)。
 
 ### 从 OBS 目录导出
 
-普通目录、bundle 及其子目录都可以打包。选择要保存的位置。
-
-**直接下载**　在 `bucketport shell` 运行 `tar obs:images local:./images.tar`。只需 OBS 读取权限，客户端要能容纳成品。成功后返回字节数和 SHA-256。目标已存在会停止。重复原命令可以从已核验的本地前缀继续，源目录变化时保留断点。确认放弃时用 `pending discard ID` 或原命令加 `--abort`。本地 tar 不受 OBS 分段上限约束。
-
-**边下边压缩**　在 Bash 运行下面的管道。标准输出只含 tar，进度在标准错误中。管道中断后需重新导出，失败时不要把部分压缩文件当作成品。
+直接写本地新文件只需 OBS 读取权限。本地成品使用目标盘上的临时文件，核验后发布。也可在 Bash 里将 OBS 目录输出给管道，标准输出只含归档，进度写到标准错误。未压缩用 `-cf -`，要压缩则显式指定格式。管道不能用 `-a`、`--dry-run`、`--abort` 或 `--json`，中断后需重新导出，失败时不要把部分输出当作成品。
 
 ```bash
 set -o pipefail
-bucketport tar obs:images --stdout | zstd -T4 -o images.tar.zst
+bucketport tar --zstd -cf - obs:images | zstd -dc | tar -tf -
 ```
 
-**在 OBS 生成可分享的 tar**　在服务器的 `bucketport shell` 中，下面两条命令将公共数据集放进自己的 OBS 目录，然后为只有浏览器的机器生成下载链接。
+### 重试、取消与限制
 
-```text
-tar /public/datasets/example exports/example.tar
-link exports/example.tar
-```
+保持源和目标不变，使用同一版本、相同参数重跑。`pending` 可查看任务。在原命令加 `--abort` 放弃，或用 `pending discard ID` 处置对应断点。放弃不会撤销已发布文件。
 
-目标与源目录属于同一个站点或个人别名。选一个在源目录外、自己有写权限的文件名。成品是单个未压缩的 POSIX tar，成员从源目录的下一层开始，保留原始相对路径、文件内容、OBS 修改时间和空目录标记。下载后可用 `tar -tf example.tar` 浏览，用 `tar -xf example.tar` 解包。源目录中的对象保留。分享结束后用 `rm exports/example.tar` 回收这份副本。
-
-打包进程使用内存和 OBS 空间，另保存一份小型本地任务记录。服务器本地执行时，源数据和成品分别经过服务器到 OBS 的下载和上传链路。在笔记本运行 `bucketport --host obs-site tar ...` 时，这两段流量都走笔记本到 OBS 的 HTTPS。希望由服务器承担流量时，可 SSH 登录后执行，或运行 `ssh obs-site bucketport --profile system tar /public/datasets/example exports/example.tar`。个人配置同样支持 `bucketport --profile east tar data exports/data.tar`。
-
-新建 tar 会并发读取、按目录清单顺序输出。`--jobs` 可限制读取并发，最多 16 个在途区间，每个至多 8 MiB。导出 bundle 时另有分片缓存。写到 OBS 时使用一块上传缓冲，分段通常为 8 MiB，上限 64 MiB。内存紧张时可用 `--jobs 2`。本地和管道输出无需 OBS 暂存。以下跨机续传和任务回执仅适用于将 OBS 目录打包到 OBS。
-
-终端显示文件数、字节和速度。重复原命令可在能访问同一空间的另一台机器继续，已核验的分段直接复用。任务完成后，重新执行会检查目标并拒绝覆盖同名文件。要放弃任务并回收已上传的分段，在原命令加 `--abort`。取消与最终发布同时发生时，以 OBS 已完成的操作为准，回执会显示成品或取消状态。打包记录在本人 OBS 家目录的 `.bucketport-packs/`，完成或取消后只保留小型任务与结果回执。
-
-清单按页固定各文件的版本号或 ETag。一次扫描由多次 OBS 请求组成，需要同一时间点的数据集时，请在源目录停止写入后开始。未版本化的待读文件发生内容变化会显示具体文件名；可以取消，再按新清单打包。写入 OBS 的单包上限 625 GiB，更大的目录可按子目录分别打包。源是 bundle 时，输入其根目录或子目录，导出的是可见文件。打包普通父目录时，其中的 bundle 也按可见文件展开。
+- **本地上传与导出**　同一台电脑、同一入口重试。本地打包上传会重读源，对已上传分段重算校验值。本地导出会核验已有文件前缀。未压缩 tar 可跳过已确认范围。压缩流须从头读取并重压，复用匹配的分段或本地前缀，不能保证节省重读流量。
+- **OBS 目录打包到 OBS**　清单逐页固定版本或 ETag，需要一致快照时应先停写。支持能访问同一空间的另一台电脑继续。未压缩时已核验的分段可跳过正文。完成或取消后，个人目录 `.bucketport-packs/` 只保留小型任务与结果回执。取消和最终发布同时发生时，以 OBS 已完成的操作为准。目标已存在会拒绝覆盖。
+- **解包**　文件逐个可见，退出成功前不要将目标当作完整副本。损坏的尾部、磁盘不足或中断都可能留下部分文件。在同一电脑和入口重跑，会从头读归档并复核已完成文件，可能重读 OBS 目标。解到 OBS 时小文件可用 `--jobs` 并发写入，大文件按分段上传。只读整包另见 [bundle](BUNDLE.md)。
+- **安全**　仅接受普通文件和目录。拒绝越界、重复路径、文件与目录冲突、链接、设备和稀疏成员。按目标端的安全权限新建，不还原归档中的用户、权限或时间。先对不熟悉的归档预演。
+- **容量**　向 OBS 打包时，原 tar 流和成品各最多 625 GiB，最多 10,000 段。上传缓冲通常 8 MiB，至多 64 MiB。OBS 目录读取最多 16 个在途区间，每个至多 8 MiB，另有编解码、清单和 bundle 缓存。内存紧张时可用 `--jobs 2`。本地和管道输出不受 OBS 分段上限约束。
+- **解码**　单次最多 1,000 万项、展开的 tar 流最多 8 TiB，单个 OBS 成品至多 625 GiB。仅接受完整的 tar 结束标记及其后至多 16 MiB 的零填充。Zstandard 窗口上限 256 MiB，xz 字典上限 128 MiB，使用标准 LZMA2 流，附加预处理过滤器可能不支持。更大的集合请分批处理。
 
 ## 脚本和大文件
 

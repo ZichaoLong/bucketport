@@ -66,17 +66,17 @@ with tempfile.TemporaryDirectory() as work:
         run("bundle", "abort", add[2], target)
         assert run("bundle", "info", target)["generation"] == updated["generation"]
         out = root/"saved.tar"
-        receipt = run("tar", target, "local:"+str(out))
+        receipt = run("tar", "-caf", "local:"+str(out), "-C", target, ".")
         raw = out.read_bytes()
         assert hashlib.sha256(raw).hexdigest() == receipt["sha256"]
         assert view(raw) == {"empty":None,"子目录":None,"子目录/x":b"hello","子目录/y":b"later","zero":b""}
-        assert sp.check_output([*cmd, "tar", target, "--stdout"]) == raw
-        run("tar", target, "local:"+str(out), reject=True)
+        assert sp.check_output([*cmd, "tar", "-cf", "-", "-C", target, "."]) == raw
+        run("tar", "-caf", "local:"+str(out), "-C", target, ".", reject=True)
         assert out.read_bytes() == raw
-        assert view(sp.check_output([*cmd, "tar", target+"/子目录", "--stdout"])) == {"x":b"hello","y":b"later"}
+        assert view(sp.check_output([*cmd, "tar", "-cf", "-", "-C", target+"/子目录", "."])) == {"x":b"hello","y":b"later"}
         assert run("mv", clone, prefix+"/moved")["data_version"] == updated["data_version"]
         run("rm","-r",prefix+"/moved")
-        run("tar", plain, "--stdout", reject=True)
+        run("tar", "-cf", "-", plain, reject=True)
         run("bundle", "create", plain, plain+"/inside", reject=True)
         print("OBS directory, append, conflict, dependency, shard list, reindex, repack and tar passed")
     finally:

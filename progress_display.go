@@ -113,6 +113,16 @@ func (p *progress) frame(now time.Time) progressFrame {
 	case p.flow != "":
 		p.describeTransfer(&f)
 	}
+	if m := p.tarMeter; m != nil {
+		for _, v := range []struct {
+			label string
+			n     int64
+		}{{"上传", m.up.Load()}, {"下载", m.down.Load()}, {"复用", m.reused.Load()}} {
+			if v.n > 0 {
+				f.detail += " " + v.label + shortBytes(v.n)
+			}
+		}
+	}
 	f.setRate(now)
 	return f
 }

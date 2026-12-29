@@ -29,14 +29,20 @@ with tempfile.TemporaryDirectory() as work:
         made = run("bundle","create","local:"+str(a),src+"/folder")
         assert run("du",src)["bytes"]==16
         tar = root/"test.tar"
-        run("tar",src,"local:"+str(tar))
+        run("tar","-caf","local:"+str(tar),"-C",src,".")
         with tarfile.open(tar) as ar:
             assert ar.extractfile("folder/sub/bar").read()==b"second"
             assert ar.extractfile("plain").read()==b"first"
             assert not any(".bucketport" in k for k in ar.getnames())
-        run("tar",src,prefix+"/backup.tar")
+        run("tar","-caf",prefix+"/backup.tar","-C",src,".")
         run("cp",prefix+"/backup.tar","local:"+str(root/"from.tar"))
         assert (root/"from.tar").read_bytes()==tar.read_bytes()
+        compressed = root/"tree.tar.gz"
+        run("tar","-caf","local:"+str(compressed),src)
+        with tarfile.open(compressed, "r:gz") as ar:
+            assert ar.getmember("tree").isdir()
+            assert ar.extractfile("tree/folder/sub/bar").read()==b"second"
+            assert ar.extractfile("tree/plain").read()==b"first"
         print("mixed tar passed",flush=True)
         run("cp","-r",src,prefix+"/copy")
         run("sync",src+"/",prefix+"/sync")

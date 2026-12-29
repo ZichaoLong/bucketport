@@ -284,6 +284,7 @@ func (s *siteCatalog) closePack(c *Client, j siteJob) error {
 	if e != nil || !present || slot.Upload != j.Upload || slot.Generation != j.Plan || slot.Target != j.Target {
 		return e
 	}
+	job.packRun = slot
 	current, e := b.cloud.head(j.Key)
 	if e == nil && current.PackID == j.Plan {
 		_, e = job.published(current)

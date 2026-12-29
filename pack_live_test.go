@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,6 +52,9 @@ func TestLiveOBSPack(t *testing.T) {
 	}
 	newJob := func(t *testing.T, name string) (string, string, string) {
 		src, dst := path.Join(root, name, "src"), path.Join(root, name, "out.tar")
+		if name == "compressed" {
+			dst += ".zst"
+		}
 		base := path.Join(c.h.Home, packSpace, digestID(dst))
 		t.Cleanup(func() {
 			if page, err := c.list(path.Join(base, "runs"), "", 1, true); err != nil {
@@ -156,6 +161,138 @@ func TestLiveOBSPack(t *testing.T) {
 		if len(expected) != 0 {
 			t.Fatal("missing members")
 		}
+	})
+	t.Run("compressed interruption and lost publication", func(t *testing.T) {
+		src, dst, _ := newJob(t, "compressed")
+		data := make([]byte, block+1<<20)
+		rand.New(rand.NewSource(42)).Read(data)
+		send(t, src+"/data", data, false)
+		run := func(cli *Client, args ...string) (any, error) {
+			o, a, e := parse(append([]string{"tar", "--json"}, args...))
+			if e != nil {
+				return nil, e
+			}
+			return cli.cmd(a, o)
+		}
+		args := []string{"-caf", "obs:" + dst, "obs:" + src}
+		hook := newClient(t)
+		original := hook.s
+		hook.s = packIntercept{original, func(r Request) (Answer, error) {
+			if r.Op == "part" && r.Path == dst && r.Number == 2 {
+				return Answer{}, fail("simulated part failure")
+			}
+			return original.Call(r)
+		}}
+		if _, e := run(hook, args...); e == nil || !strings.Contains(e.Error(), "simulated part failure") {
+			t.Fatal(e)
+		}
+		if _, e := c.stat(dst); !isCode(e, "not_found") {
+			t.Fatal("premature publication", e)
+		}
+		if _, e := run(c, "-caf", "obs:"+dst, "-C", "obs:"+src, "."); e == nil {
+			t.Fatal("mixed root policies")
+		}
+		retry := newClient(t)
+		base := retry.s
+		finished := false
+		retry.s = packIntercept{base, func(r Request) (Answer, error) {
+			if r.Op == "part" && r.Path == dst && r.Number == 1 {
+				return Answer{}, fail("resent first part")
+			}
+			if finished && r.Op == "stat" && r.Path == dst {
+				return Answer{}, fail("lost stat response")
+			}
+			a, e := base.Call(r)
+			if e == nil && r.Op == "pack-finish" && r.Path == dst {
+				finished = true
+				return Answer{}, fail("lost finish response")
+			}
+			return a, e
+		}}
+		if _, e := run(retry, args...); e == nil || !finished {
+			t.Fatal(e)
+		}
+		v, e := run(newClient(t), args...)
+		if e != nil {
+			t.Fatal(e)
+		}
+		result := v.(packReceipt)
+		dest := filepath.Join(t.TempDir(), "restored")
+		got, e := run(c, "-xf", "obs:"+dst, "-C", "local:"+dest)
+		if e != nil || got.(tarReport).SHA != result.SHA || result.TarBytes <= block || result.Compression != "zstd" {
+			t.Fatal(e, result)
+		}
+		content, e := os.ReadFile(filepath.Join(dest, "src", "data"))
+		if e != nil || !bytes.Equal(content, data) {
+			t.Fatal(e)
+		}
+		// Interrupt a download after its first range. The prefix must be
+		// reusable after closing a partially fed encoder.
+		download := filepath.Join(t.TempDir(), "out.tar.zst")
+		export := []string{"-caf", "local:" + download, "obs:" + src, "--jobs", "1"}
+		gets := 0
+		hook.s = packIntercept{original, func(r Request) (Answer, error) {
+			if r.Op == "get" && r.Path == src+"/data" {
+				gets++
+				if gets > 1 {
+					return Answer{}, fail("export interrupted")
+				}
+			}
+			return original.Call(r)
+		}}
+		if _, e = run(hook, export...); e == nil || !strings.Contains(e.Error(), "export interrupted") || present(download) {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() {
+			if !present(download) {
+				_, _ = run(c, append(export, "--abort")...)
+			}
+		})
+		if _, e = run(c, "-caf", "local:"+download, "-C", "obs:"+src, ".", "--abort"); e == nil {
+			t.Fatal("cancelled a different export")
+		}
+		v, e = run(newClient(t), export...)
+		if e != nil {
+			t.Fatal(e)
+		}
+		saved := v.(tarExportReceipt)
+		if saved.ReusedBytes == 0 || saved.SHA != result.SHA || saved.Size != result.TarBytes {
+			t.Fatal(saved, result)
+		}
+		t.Logf("download replay: reread=%d reused=%d", saved.Downloaded, saved.ReusedBytes)
+		// Also exercise a local tar upload, which uses a separate checkpoint.
+		local := filepath.Join(t.TempDir(), "input")
+		if e = os.Mkdir(local, 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(local, "bytes"), data, 0600); e != nil {
+			t.Fatal(e)
+		}
+		key := path.Join(root, "local.tar.zst")
+		next := []string{"-caf", "obs:" + key, "local:" + local}
+		hook.s = packIntercept{original, func(r Request) (Answer, error) {
+			if r.Op == "part" && r.Path == key && r.Number == 2 {
+				return Answer{}, fail("local part stopped")
+			}
+			return original.Call(r)
+		}}
+		if _, e = run(hook, next...); e == nil || !strings.Contains(e.Error(), "local part stopped") {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() {
+			if _, e := c.stat(key); isCode(e, "not_found") {
+				_, _ = run(c, append(next, "--abort")...)
+			}
+		})
+		v, e = run(c, next...)
+		if e != nil {
+			t.Fatal(e)
+		}
+		uploaded := v.(tarReport)
+		if uploaded.ReusedBytes != block || uploaded.Uploaded+block != uploaded.TarBytes {
+			t.Fatal(uploaded)
+		}
+		t.Logf("compressed resume: raw=%d compressed=%d reused=%d uploaded=%d", uploaded.Bytes, uploaded.TarBytes, uploaded.ReusedBytes, uploaded.Uploaded)
 	})
 	t.Run("source changes and cancellation", func(t *testing.T) {
 		src, dst, base := newJob(t, "changed")

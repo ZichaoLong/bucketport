@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as work:
         run("mv",root+"/clone",root+"/moved")
         assert run("cat",root+"/moved/info a.txt")==text
         assert run("bundle","index",root+"/moved").splitlines()[1:] == before.splitlines()[1:]
-        run("tar",bundle,root+"/a.tar")
+        run("tar","-caf",root+"/a.tar","-C",bundle,".")
         downloaded=Path(work,"a.tar")
         run("cp","obs:"+root+"/a.tar","local:"+str(downloaded))
         with tarfile.open(downloaded) as t:

@@ -33,6 +33,7 @@ func (c *Client) cancelled() error {
 }
 
 type Client struct {
+	tarMeter         *tarMeter
 	taskGroup        string
 	commandContext   context.Context
 	virtual          *dsRead
@@ -201,6 +202,7 @@ func (c *Client) sendOnce(r Request, body io.Reader, n int64) (string, error) {
 		}
 		return "", e
 	}
+	c.tarMeter.record(r.Path, n, true)
 	return strings.Trim(res.Header.Get("ETag"), "\""), nil
 }
 
@@ -703,6 +705,9 @@ func (c *Client) readIdentifiedRange(p string, i Info, from, to int64, w io.Writ
 	}
 	download, finish := c.activity.track(res.Body)
 	n, e := io.CopyN(w, download, to-from+1)
+	if e == nil {
+		c.tarMeter.record(p, n, false)
+	}
 	if c.fetchVerified != nil && e == nil {
 		c.fetchVerified.Add(n)
 	}
@@ -723,7 +728,9 @@ func publishFile(dir *os.Root, part, local string, overwrite bool) error {
 }
 
 type downloadState struct {
-	Group         string `json:",omitempty"`
+	Plan          *tarPlan `json:",omitempty"`
+	Encoded       bool     `json:",omitempty"`
+	Group         string   `json:",omitempty"`
 	Pending       locator
 	Birth         int64  `json:",omitempty"`
 	ObjectID      string `json:",omitempty"`
@@ -791,15 +798,18 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	part := ".bucketport-" + filepath.Base(journal) + ".part"
 	side := part + ".resume"
 	expected := downloadState{Group: c.taskGroup, Pending: locator{Source: p, Tag: i.ETag, Version: i.Version, Modified: i.Modified}, ObjectID: digestID(filepath.Base(journal), fmt.Sprint(i.Size), i.SHA), Partial: filepath.Join(dir.Name(), part), Target: canonicalTarget}
+	variable := export != nil && export.job.Plan.compressed()
 	if export != nil {
-		expected.ObjectID = digestID(expected.ObjectID, "tar-v1", export.summary.Digest)
+		plan := export.job.Plan
+		expected.Plan = &plan
+		expected.ObjectID = digestID(expected.ObjectID, "tar-v2", export.summary.Digest, plan.Prefix, plan.Codec, fmt.Sprint(plan.Revision))
 	}
 	// A crash can occur after publishing the verified payload and before removing
 	// its receipt. Only finalize a file with the recorded identity and full digest.
 	if _, err := dir.Lstat(name); err == nil {
 		cp, er := readDownloadAt(dir, side)
-		if er == nil && cp.ObjectID == expected.ObjectID && cp.Target == canonicalTarget && cp.Partial == expected.Partial && cp.Size == i.Size && validDigest(cp.PrefixSHA, 32) && partialIdentity(dir, name, cp) == nil {
-			ok, er := localMatchesAt(dir, name, Info{Size: i.Size, SHA: cp.PrefixSHA})
+		if er == nil && cp.ObjectID == expected.ObjectID && cp.Target == canonicalTarget && cp.Partial == expected.Partial && ((!variable && cp.Size == i.Size) || (variable && cp.Encoded && cp.Size > 0)) && validDigest(cp.PrefixSHA, 32) && partialIdentity(dir, name, cp) == nil {
+			ok, er := localMatchesAt(dir, name, Info{Size: cp.Size, SHA: cp.PrefixSHA})
 			if er != nil {
 				return result, er
 			}
@@ -811,7 +821,8 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 				} else if !errors.Is(er, os.ErrNotExist) {
 					return result, er
 				}
-				result.Size, result.SHA = i.Size, cp.PrefixSHA
+				result.Size, result.SHA = cp.Size, cp.PrefixSHA
+				c.tarMeter.reuse(cp.Size)
 				return result, finishDownload(dir, side, journal)
 			}
 		}
@@ -847,7 +858,7 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 	if cp.Device != id.Device || cp.Inode != id.Inode || cp.Birth != 0 && cp.Birth != downloadBirth(f, st) {
 		return result, fail("partial download was replaced")
 	}
-	if cp.Size < 0 || st.Size() < cp.Size || cp.Size > i.Size || st.Size() > i.Size || st.Size()-cp.Size > downloadSync && (export == nil || st.Size()-cp.Size > downloadSync+block) {
+	if cp.Size < 0 || st.Size() < cp.Size || !variable && st.Size() > i.Size || st.Size()-cp.Size > downloadSync && (export == nil || st.Size()-cp.Size > downloadSync+block) {
 		return result, fail("invalid partial download")
 	}
 	sha := sha256.New()
@@ -890,6 +901,8 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 		}
 	}
 	c.activity.credited(cp.Size)
+	c.tarMeter.reuse(cp.Size)
+	cp.Encoded = false
 	start := cp.Size
 	last := start
 	syncPrefix := func() error {
@@ -917,13 +930,20 @@ func (c *Client) downloadAt(p string, dir *os.Root, name string, i Info, overwri
 			return spaceState(spaceError(destinationSpace, dir.Name(), err), "not_published", "本文件未发布，重跑原命令可核对已有下载进度。")
 		}
 		cp.Size += int64(len(*b))
-		if cp.Size == i.Size || cp.Size-last >= downloadSync || (c.jobs <= 1 && export == nil) {
+		if !variable && cp.Size == i.Size || cp.Size-last >= downloadSync || (c.jobs <= 1 && export == nil) {
 			return syncPrefix()
 		}
 		return nil
 	}
 	if export == nil {
 		e = pump(c, int((i.Size-start+block-1)/block), nil, read, commit)
+	} else if variable {
+		e = export.replay(f, start, st.Size(), func(b []byte) error { return commit(0, &b) })
+		if e == nil {
+			i.Size = cp.Size
+			cp.Encoded = true
+			e = syncPrefix()
+		}
 	} else {
 		if e = export.checkSpace(dir.Name(), st.Size()); e != nil {
 			return result, e

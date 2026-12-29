@@ -408,7 +408,7 @@ func (c *Client) bundleFile(d *dsRead, rel, p string, a []string, o options) (an
 		return checksumReceipt{Path: p, Bytes: f.Bytes, SHA: f.Hash}, nil
 	case "link":
 		if f.Dir {
-			return nil, fail("bundle 目录不能生成链接。先执行 tar %s obs:export.tar，再执行 link obs:export.tar", quoteWord("obs:"+p))
+			return nil, fail("bundle 目录不能生成链接。先执行 tar -caf obs:export.tar %s，再执行 link obs:export.tar", quoteWord("obs:"+p))
 		}
 		return nil, fail("该文件属于 bundle，无法直接生成 OBS 下载链接。可先复制为普通 OBS 文件。\n  cp %s %s\n  link %s", quoteWord("obs:"+p), quoteWord("obs:"+path.Join(c.h.Home, path.Base(p))), quoteWord("obs:"+path.Join(c.h.Home, path.Base(p))))
 

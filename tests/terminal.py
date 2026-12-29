@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory() as work:
                 for page in (welcome, until(master, b"obs:/home/alice> ")):
                     assert b"pending" not in page and b"Ctrl+D" in page and b"help bundle" in page
                     positions = [page.index(k) for k in (b"cp   mv   rm   mkdir", b"sync local:",
-                                                         b"fetch ", b"link obs:", b"tar [-x]")]
+                                                         b"fetch ", b"link obs:", b"tar -caf")]
                     assert positions == sorted(positions), page
                     hints = [s for s in page.splitlines() if s.lstrip().startswith(b"tar ")]
                     assert len(hints) == 1 and "本地 ↔ OBS 和 OBS 内操作".encode() in hints[0], page

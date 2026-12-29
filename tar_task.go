@@ -12,6 +12,7 @@ import (
 // A job owns at most one open multipart upload. Completed members live at
 // their final paths and are rechecked on replay. No unbounded receipt list.
 type tarState struct {
+	Plan                                 tarPlan
 	Group                                string `json:",omitempty"`
 	ID, Action, Source, Target, Identity string
 	Upload, Key, Root                    string
@@ -41,10 +42,11 @@ func (s tarState) valid() bool {
 }
 
 type tarReport struct {
+	tarStats
 	Target   string `json:"target"`
 	Files    int64  `json:"files"`
 	Bytes    int64  `json:"bytes"`
-	TarBytes int64  `json:"tar_bytes"`
+	TarBytes int64  `json:"tar_bytes,omitempty"`
 	SHA      string `json:"sha256,omitempty"`
 	Dry      bool   `json:"dry_run"`
 	Reused   int64  `json:"reused_files,omitempty"`
@@ -55,7 +57,12 @@ func (r tarReport) print() {
 	if r.Dry {
 		label = "预演"
 	}
-	fmt.Printf("%s  %s  %d 个文件  内容 %s  归档 %s\n", label, safeLabel(r.Target), r.Files, readableSize(r.Bytes), readableSize(r.TarBytes))
+	size := "压缩后未知"
+	if r.TarBytes > 0 {
+		size = readableSize(r.TarBytes)
+	}
+	fmt.Printf("%s  %s  %d 个文件  内容 %s  归档 %s  %s\n", label, safeLabel(r.Target), r.Files, readableSize(r.Bytes), size, r.Compression)
+	r.printStats()
 	if r.Reused > 0 {
 		fmt.Printf("已核对并复用 %d 个文件\n", r.Reused)
 	}
@@ -113,14 +120,11 @@ func (t *tarTask) begin(identity string) error {
 
 func (c *Client) tarCommand(args []string, o options) (any, error) {
 	if len(args) != 3 {
-		return nil, fail("用法 tar 目录 文件.tar 或 tar -x 文件.tar 新目录")
+		return nil, fail(tarUsage)
 	}
 	extract, localIn, localOut := o.b["extract"], o.b["tar-source-local"], o.b["local-tar"]
 	if localIn && localOut {
 		return nil, fail("至少一端需要是 OBS，纯本地请用系统 tar")
-	}
-	if !extract && !o.b["abort"] && (strings.HasSuffix(args[2], "/") || endsCompressed(args[2])) {
-		return nil, fail("请指定未压缩的 tar 文件名，例如 obs:images.tar")
 	}
 	end := func(raw string, local bool) (syncEnd, error) {
 		prefix := "obs:"
@@ -151,8 +155,8 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 	}
 	t := tarTask{
 		c: c, src: src, dst: dst,
-		state:  tarState{Group: c.taskGroup, ID: hexID(), Source: src.label(), Target: dst.label(), Action: action},
-		result: tarReport{Dry: o.b["dry-run"], Target: dst.label()},
+		state:  tarState{Plan: o.tar, Group: c.taskGroup, ID: hexID(), Source: src.label(), Target: dst.label(), Action: action},
+		result: tarReport{tarStats: tarStats{Compression: o.tar.Codec}, Dry: o.b["dry-run"], Target: dst.label()},
 	}
 	if !t.result.Dry {
 		release, e := c.useCheckpoints()
@@ -170,6 +174,9 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 		if e = readJSON(t.journal, &saved); e == nil {
 			if !saved.valid() || saved.Action != action || saved.Source != src.label() || saved.Target != dst.label() {
 				return nil, fail("目标已有其他 tar 任务，请先查看 pending")
+			}
+			if saved.Plan != o.tar {
+				return nil, fail("tar 断点的格式或目录层级不同，请核对 pending")
 			}
 			t.state, t.resume = saved, true
 		} else if !errors.Is(e, os.ErrNotExist) {
@@ -223,7 +230,7 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 				return nil, e
 			}
 		}
-		x := tarExport{job: packJob{Client: &reader, packRun: packRun{Source: src.root}}}
+		x := tarExport{job: packJob{Client: &reader, packRun: packRun{Source: src.root, Plan: o.tar}}}
 		c.progress.transfer("扫描目录", true)
 		s, e := x.localInventory(true, nil)
 		if e != nil {
@@ -254,11 +261,21 @@ func (c *Client) tarCommand(args []string, o options) (any, error) {
 			return nil, err
 		}
 	}
+	if !extract && t.result.Dry {
+		t.result.StreamBytes = t.result.TarBytes
+		if o.tar.compressed() {
+			t.result.TarBytes = 0
+		}
+	}
+	t.result.finish(c.tarMeter, t.result.TarBytes)
 	return t.result, nil
 }
 func endsCompressed(s string) bool {
+	if f := archiveSuffix(s); f != "" && f != "tar" {
+		return true
+	}
 	low := strings.ToLower(s)
-	for _, suffix := range []string{".zst", ".zstd", ".gz", ".tgz", ".xz", ".bz2"} {
+	for _, suffix := range []string{".zstd", ".lz", ".lz4", ".lzma", ".zip", ".7z", ".br", ".lzo", ".z"} {
 		if strings.HasSuffix(low, suffix) {
 			return true
 		}

@@ -17,7 +17,9 @@ import (
 // the MD5 of each candidate part before adopting it. Never trust a byte count
 // alone. Only finish after the producer and the final inventory check pass.
 type tarParts struct {
-	task           *tarTask
+	c              *Client
+	upload         string
+	variable       bool
 	key            string
 	total, written int64
 	buf            []byte
@@ -25,9 +27,31 @@ type tarParts struct {
 	parts          []Piece
 }
 
+// A compressed length is unknown until Close. Choose stable part boundaries
+// from the raw tar size, with room for incompressible input. Enforce both
+// the actual size and the OBS part count before sending any excess bytes.
+func newTarParts(c *Client, key, upload string, raw int64, variable bool) *tarParts {
+	total, step := raw, min(raw, partSize(raw))
+	if variable {
+		total = maxPackSize
+		step = partSize(min(maxPackSize, 2*raw+block))
+	}
+	return &tarParts{c: c, key: key, upload: upload, variable: variable, total: total, buf: make([]byte, 0, step), have: map[int]Piece{}}
+}
+
+func (w *tarParts) complete() error {
+	if w.written == 0 || !w.variable && w.written != w.total {
+		return io.ErrUnexpectedEOF
+	}
+	if len(w.buf) > 0 {
+		return w.flush()
+	}
+	return nil
+}
+
 func (w *tarParts) Write(b []byte) (int, error) {
 	if int64(len(b)) > w.total-w.written {
-		return 0, fail("tar 数据超过计划长度")
+		return 0, fail("归档超过计划长度或 625 GiB 上限")
 	}
 	n := 0
 	for len(b) > 0 {
@@ -46,11 +70,14 @@ func (w *tarParts) Write(b []byte) (int, error) {
 }
 func (w *tarParts) flush() error {
 	n := len(w.parts) + 1
+	if n > 10000 {
+		return fail("归档超过 OBS 的 10000 段上限，请分批")
+	}
 	size := int64(len(w.buf))
 	md := md5String(w.buf)
 	p := w.have[n]
 	if p.Size != size || !strings.EqualFold(p.ETag, md5Hex(md)) {
-		etag, e := w.task.c.send(Request{Op: "part", Path: w.key, Number: n, ID: w.task.state.Upload, MD5: md}, bytes.NewReader(w.buf), size)
+		etag, e := w.c.send(Request{Op: "part", Path: w.key, Number: n, ID: w.upload, MD5: md}, bytes.NewReader(w.buf), size)
 		if e != nil {
 			return e
 		}
@@ -58,8 +85,8 @@ func (w *tarParts) flush() error {
 			return fail("分段 %d 的 MD5 与 OBS 回执不同", n)
 		}
 		p = Piece{Number: n, ETag: etag, Size: size}
-	} else if w.task.state.Action == "tar-upload" {
-		w.task.c.progress.tarReused(size)
+	} else {
+		w.c.tarMeter.reuse(size)
 	}
 	w.parts = append(w.parts, p)
 	w.buf = w.buf[:0]
@@ -73,7 +100,7 @@ func (t *tarTask) openParts(key string, size int64) (*tarParts, error) {
 	if s.Upload != "" && s.Key != key {
 		return nil, fail("重试顺序与未完成分段不匹配。请核对源和 pending")
 	}
-	w := &tarParts{task: t, key: key, total: size, buf: make([]byte, 0, min(size, partSize(size))), have: map[int]Piece{}}
+	w := newTarParts(t.c, key, s.Upload, size, t.variable())
 	if s.Upload != "" {
 		a, e := t.c.s.Call(Request{Op: "parts", Path: key, ID: s.Upload})
 		if e == nil {
@@ -98,6 +125,7 @@ func (t *tarTask) openParts(key string, size int64) (*tarParts, error) {
 		return nil, fail("缺少有效的分段上传标识")
 	}
 	s.Key, s.Upload = key, a.ID
+	w.upload = a.ID
 	if err = t.save(); err != nil {
 		_, abortErr := t.c.s.Call(Request{Op: "abort", Path: key, ID: a.ID})
 		if abortErr != nil {
@@ -112,10 +140,20 @@ func (t *tarTask) clearPart() error {
 	return t.save()
 }
 
+func (t *tarTask) variable() bool { return t.state.Action == "tar-upload" && t.state.Plan.compressed() }
+
+type byteCounter int64
+
+func (n *byteCounter) Write(b []byte) (int, error) { *n += byteCounter(len(b)); return len(b), nil }
+
 // Verify a potentially completed object on replay, including the case of
 // an interrupted completion response. No overwrites or source deletion.
 func (t *tarTask) streamObject(key string, size int64, exists bool, produce func(io.Writer) error) (string, error) {
 	h := sha256.New()
+	if t.variable() {
+		raw := produce
+		produce = func(w io.Writer) error { return t.state.Plan.encode(w, raw) }
+	}
 	if exists {
 		if !t.resume {
 			return "", fault("exists", "目标已存在")
@@ -124,12 +162,20 @@ func (t *tarTask) streamObject(key string, size int64, exists bool, produce func
 		if e != nil {
 			return "", e
 		}
-		if i.Size != size || i.Archive || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
+		if !t.variable() && i.Size != size || i.Archive || t.state.Action == "tar-upload" && i.PackID != t.state.ID {
 			return "", fail("目标身份或长度已变化 %q", key)
 		}
-		if e = produce(h); e != nil {
+		var written byteCounter
+		if e = produce(io.MultiWriter(h, &written)); e != nil {
 			return "", e
 		}
+		if int64(written) != i.Size {
+			return "", fail("目标长度已变化 %q", key)
+		}
+		if t.variable() {
+			t.result.TarBytes = i.Size
+		}
+		t.c.tarMeter.reuse(i.Size)
 		sha := hex.EncodeToString(h.Sum(nil))
 		if i.SHA != "" && i.SHA != sha {
 			return "", fail("已写出的对象内容不同 %q", key)
@@ -159,8 +205,12 @@ func (t *tarTask) streamObject(key string, size int64, exists bool, produce func
 	if e = produce(io.MultiWriter(w, h)); e != nil {
 		return "", e
 	}
-	if w.written != size || len(w.buf) != 0 {
-		return "", io.ErrUnexpectedEOF
+	if e = w.complete(); e != nil {
+		return "", e
+	}
+	if t.variable() {
+		size = w.written
+		t.result.TarBytes = size
 	}
 	if t.state.Action == "tar-upload" {
 		t.c.progress.phase("合并 tar 分段", "", 0)
@@ -199,11 +249,24 @@ func (t *tarTask) localArchive(root *os.Root, out io.Writer) (packSummary, error
 	enc := json.NewEncoder(h)
 	buf := make([]byte, 256<<10)
 	var zeros [1024]byte
+	prefix := t.state.Plan.Prefix
+	if prefix != "" {
+		header, e := makeTarHeader(prefix, 0, time.Time{})
+		if e != nil {
+			return s, e
+		}
+		s.TarBytes += int64(len(header))
+		if out != nil {
+			if _, e = out.Write(header); e != nil {
+				return s, e
+			}
+		}
+	}
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
 		}
-		if !validTarName(name) {
+		if !validTarName(prefix + name) {
 			return fail("不能打包此路径 %q", name)
 		}
 		st, e := root.Lstat(name)
@@ -213,7 +276,7 @@ func (t *tarTask) localArchive(root *os.Root, out io.Writer) (packSummary, error
 		if !st.IsDir() && !st.Mode().IsRegular() {
 			return fail("仅支持普通文件和目录 %q", name)
 		}
-		k, n := name, st.Size()
+		k, n := prefix+name, st.Size()
 		var mark fileMark
 		var f *os.File
 		if st.IsDir() {
@@ -257,7 +320,7 @@ func (t *tarTask) localArchive(root *os.Root, out io.Writer) (packSummary, error
 			return e
 		}
 		if f != nil {
-			count, e := io.CopyBuffer(out, io.LimitReader(f, n), buf)
+			count, e := io.CopyBuffer(out, commandReader{io.LimitReader(f, n), t.c}, buf)
 			if e != nil {
 				return e
 			}
@@ -302,6 +365,7 @@ func (t *tarTask) upload(exists bool) error {
 	if e != nil {
 		return e
 	}
+	t.result.StreamBytes = s.TarBytes
 	t.result.Bytes, t.result.Files, t.result.TarBytes = s.Bytes, s.Files, s.TarBytes
 	if t.result.Dry {
 		return nil

@@ -24,6 +24,9 @@ for module in github.com/hanwen/go-fuse/v2 github.com/klauspost/compress go.etcd
     install -m 0644 "$source_dir/LICENSE" "$scratch/licenses/${module//\//-}.txt"
 done
 
+install -m 0644 "$(go list -m -f '{{.Dir}}' github.com/ulikunitz/xz)/LICENSE" "$scratch/licenses/xz.txt"
+install -m 0644 "$(go list -m -f '{{.Dir}}' github.com/dsnet/compress)/LICENSE.md" "$scratch/licenses/dsnet-compress.md"
+
 BP_RELEASE_ASSETS="$scratch/extra" go test -count=1 -run '^TestExportAssets$' .
 wheel="bucketport-${release#v}-py3-none-any.whl"
 cp "$scratch/extra/wheels/$wheel" "$output/"

@@ -16,6 +16,7 @@ import (
 )
 
 type progress struct {
+	tarMeter                *tarMeter
 	mu                      sync.Mutex
 	since                   time.Time
 	stop, stopped           chan struct{}

@@ -38,7 +38,7 @@ var commands = map[string]commandDoc{
 	"bundle repack":     {"bundle repack obs:ROOT obs:DEST", "按样本顺序或布局重新写出完整数据，先用 --dry-run 估算。", "preview-index samples layout order shard-mib dry-run", "bundle repack obs:training/v1 obs:training/v2 --order obs:orders/epoch1 --dry-run"},
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
-	"tar":               {"tar [-x] 源 目标", "目录打包为 .tar。加 -x 将 .tar 或 .tar.zst 解到新目录。\n至少一端为 OBS，省略前缀时默认 OBS。打包只包含目录内的内容。\n写入新路径，解包逐文件可见，失败可能留下部分文件。\n保持源和目标不变，重跑原命令可核对并复用已完成内容。解包预演会读完整个归档。", "extract dry-run abort stdout jobs", "tar obs:images local:./images.tar"},
+	"tar":               {"tar -caf 归档 目录", "tar -xf 归档 -C 新目录\n创建按后缀选择 .tar、.tar.zst (.tzst)、.tar.gz (.tgz)、.tar.xz (.txz)、.tar.bz2 (.tbz2/.tbz)。解包自动识别。\n-c 创建，-x 解包，-a 自动压缩，-f 指定归档，-C 指定目录。可用 -cf、--zstd -cf、-czf、-cJf、-cjf。\n至少一端为 OBS，省略前缀时默认 OBS。默认保留顶层目录，用 -C 目录 . 只打包内容。\n写入新路径，解包逐文件可见，失败可能留下部分文件。保持两端不变重跑，压缩流可能从头读取。解包预演读取整个归档。", "extract dry-run abort stdout jobs", "tar -caf local:./images.tar.gz obs:images"},
 	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
@@ -206,14 +206,14 @@ func printHelp(w io.Writer, a []string, inShell bool) error {
 		d.description += "\n  " + prefix + "rm obs:old.txt\n  " + prefix + "rm -r obs:old --dry-run"
 	}
 	if key == "tar" {
-		for _, cmd := range []string{"tar local:./images obs:images.tar", "tar obs:images obs:exports/images.tar", "tar -x obs:images.tar local:./restored", "tar -x local:./images.tar obs:restored", "tar -x obs:images.tar obs:restored --dry-run"} {
+		d.flags = "dry-run abort jobs"
+		for _, cmd := range []string{"tar -caf obs:images.tar.zst local:./images", "tar -caf obs:exports/images.tar -C obs:images .", "tar -xf obs:images.tar.zst -C local:./restored", "tar -xf local:./images.tar.xz -C obs:restored", "tar -xf obs:images.tar.bz2 -C obs:restored --dry-run"} {
 			d.description += "\n  " + prefix + cmd
 		}
 		if inside {
-			d.flags = "extract dry-run abort jobs"
 			d.description += "\n  管道输出请在系统终端运行 bucketport help tar"
 		} else {
-			d.description += "\n  bucketport tar obs:images --stdout | zstd -T4 -o images.tar.zst\n  管道请启用 pipefail 并检查退出状态，中断后需重新导出。"
+			d.description += "\n  bucketport tar --zstd -cf - obs:images > images.tar.zst\n  管道请启用 pipefail 并检查退出状态，中断后需重新导出。"
 		}
 	}
 	if key == "bundle create" {

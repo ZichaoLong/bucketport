@@ -35,6 +35,7 @@ const usage = `Bucketport ` + version + `   ·   OBS 文件管理
 `
 
 type options struct {
+	tar      tarPlan
 	excludes []string
 	v        map[string]string
 	b        map[string]bool
@@ -42,6 +43,10 @@ type options struct {
 }
 
 func parse(args []string) (options, []string, error) {
+	return parseFlags(args, nil)
+}
+
+func parseFlags(args []string, partial *tarArgs) (options, []string, error) {
 	o := options{v: map[string]string{}, b: map[string]bool{}}
 	for _, arg := range args {
 		if !utf8.ValidString(arg) {
@@ -49,8 +54,9 @@ func parse(args []string) (options, []string, error) {
 		}
 	}
 	var pos []string
+	var ta tarArgs
 	values := " " + valueFlags + " "
-	bools := " yes include-imports all expand checksum allow-relay size-only ignore-existing delete stdout extract exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
+	bools := " yes include-imports all expand checksum allow-relay size-only ignore-existing delete exec stdin trust-eof verify url-stdin json system user dry-run recursive overwrite remove-source refresh help version list shards checkpoints-only abort wait samples checksum-data "
 	for i := 0; i < len(args); i++ {
 		s := args[i]
 		if s == "--" {
@@ -60,8 +66,12 @@ func parse(args []string) (options, []string, error) {
 			pos = append(pos, args[i+1:]...)
 			break
 		}
-		if s == "-x" && len(pos) > 0 && pos[0] == "tar" {
-			s = "--extract"
+		if len(pos) > 0 && pos[0] == "tar" {
+			if used, e := ta.option(args, &i); e != nil {
+				return o, nil, e
+			} else if used {
+				continue
+			}
 		}
 		if s == "-r" {
 			s = "--recursive"
@@ -98,6 +108,14 @@ func parse(args []string) (options, []string, error) {
 		default:
 			return o, nil, fail("unknown option %s", s)
 		}
+	}
+	if partial != nil {
+		*partial = ta
+		return o, pos, nil
+	}
+	if len(pos) > 0 && pos[0] == "tar" && !o.b["help"] && !o.b["version"] {
+		a, e := ta.resolve(pos, &o)
+		return o, a, e
 	}
 	return o, pos, nil
 }
@@ -369,7 +387,11 @@ func emit(v any, machine bool) error {
 				fmt.Fprintln(os.Stdout, "已取消打包并回收未完成的分段。")
 				return nil
 			}
-			_, err := fmt.Fprintf(os.Stdout, "OBS 打包文件 %s（%d 个文件，tar 共 %d 字节）。用 link 命令可领取下载链接。\n", r.Path, r.Files, r.TarBytes)
+			_, err := fmt.Fprintf(os.Stdout, "OBS 打包文件 %s  %d 个文件  内容 %s  归档 %s  %s\n", safeLabel(r.Path), r.Files, readableSize(r.Bytes), readableSize(r.TarBytes), r.Compression)
+			r.printStats()
+			if r.SHA != "" {
+				fmt.Println("归档 SHA-256", r.SHA)
+			}
 			return err
 		case downloadLink:
 			fmt.Fprintf(os.Stderr, "请在 %d 分钟内开始下载（截至 %s）。持有链接的人均可读取此文件。\n", (r.ExpiresIn+59)/60, r.ExpiresAt.Local().Format(time.RFC3339))
@@ -456,10 +478,10 @@ func (c *Client) execute(args []string, o options) (any, error) {
 	case "du":
 		return c.du(a, o)
 	case "pack", "tar":
-		if err := need(a, 2, "tar OBS_DIR OBS.tar [--abort]"); err != nil {
+		if err := need(a, 2, tarUsage); err != nil {
 			return nil, err
 		}
-		return c.pack(a[0], a[1], o.b["abort"])
+		return c.packWithPlan(a[0], a[1], o.b["abort"], "", o.tar)
 	case "link":
 		if e := need(a, 1, "link REMOTE"); e != nil {
 			return nil, e
@@ -681,7 +703,11 @@ func run(a []string) (err error) {
 		var remote *Client
 		// External shells opt in to remote lookups with an explicit obs: prefix.
 		if strings.HasPrefix(a[1], "@obs:") || slices.Contains(a[2:], "pending") {
-			if o, pos, e := parse(a[2:]); e == nil && (pathAt(pos) != noPath || len(pos) > 0 && (pos[0] == "fetch" || pos[0] == "mount" || pos[0] == "pending")) {
+			o, pos, e := parse(a[2:])
+			if e != nil && slices.Contains(a[2:], "tar") {
+				o, pos, e = parseFlags(append(slices.Clone(a[2:]), a[1][1:]), &tarArgs{})
+			}
+			if e == nil && (pathAt(pos) != noPath || len(pos) > 0 && (pos[0] == "tar" || pos[0] == "fetch" || pos[0] == "mount" || pos[0] == "pending")) {
 				remote, _ = openClient(entry{Profile: o.v["profile"], Host: o.v["host"]})
 				if remote != nil {
 					defer remote.s.Close()

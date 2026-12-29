@@ -276,7 +276,7 @@ func (j packJob) mixedInventory(build bool, yield func(Info, []byte) error) (pac
 		if err := enc.Encode(i); err != nil {
 			return err
 		}
-		head, e := packHeader(i)
+		head, e := j.memberHeader(i)
 		if e != nil {
 			return e
 		}

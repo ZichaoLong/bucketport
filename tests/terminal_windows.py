@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as work:
         for end in ("exit\r", "quit\r", "\x04"):
             proc.write(f'"{binary}" --profile lab shell\r')
             welcome = vt.sub("", until(proc, "obs:/home/alice>"))
-            for hint in ("local", "obs", "[bundle]", "fetch", "tar [-x]", "Ctrl+D"):
+            for hint in ("local", "obs", "[bundle]", "fetch", "tar -caf", "Ctrl+D"):
                 assert hint in welcome, hint
             proc.write("help shell\r")
             assert "Ctrl+W" in vt.sub("", until(proc, "obs:/home/alice>"))

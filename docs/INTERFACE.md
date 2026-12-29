@@ -29,9 +29,9 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
 | `cleanup [--dry-run] [--include-imports] [--yes]` | `preview`、`interrupted`、`busy`、`imports`、`removed`、`queued`、`reclaiming`、`retained`、`failed`。管理员还可见 `retained_uids`。`--json` 默认预览。执行后 `imports` 是保留的导入数，错误需检查退出码并重新列出任务 |
 | `fetch --abort obs:FILE` | `path`、`aborted: true`。只处理当前空间和目标的断点 |
-| `tar local:目录 obs:文件.tar`、`tar -x 归档 新目录`、任意 `tar --dry-run` | `target`、`files`（普通文件数）、`bytes`（内容总量）、`tar_bytes`（归档实际或预计字节数）、`dry_run`。实际传输和解包预演返回 `sha256`，针对原始归档字节。可有 `reused_files`。新断点类型为 `tar-upload`、`tar-extract`。`--abort` 成功返回说明字符串，保留已发布的文件 |
-| `tar OBS_DIR local:文件.tar [--abort]` | 成功返回 path、bytes、sha256 和 route，断点类型为 tar-local。`--stdout` 替代文件名时只输出 tar，不能加 `--json` |
-| `tar OBS_DIR OBS.tar [--abort]` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。成功取消返回 `aborted: true`。同一源和目标可重试。进度仅在交互终端的 stderr 显示 |
+| `tar -caf obs:文件.tar.zst local:目录`、`tar -xf 归档 -C 新目录`、任意文件目标的 `tar --dry-run` | `target`、`files`、`bytes`（内容总量）、`dry_run`，可有 `reused_files`。断点为 `tar-upload`、`tar-extract`。`--abort` 返回说明字符串，保留已发布的文件 |
+| `tar -caf local:文件.tar.gz OBS_DIR` | `path`、`bytes`（归档大小）、`source_bytes`、`files` 和 `route: obs-to-local-tar`，断点为 `tar-local`。`--abort` 返回说明字符串。`-cf -` 或显式压缩后输出到 `-` 时只有归档流，不能加 `--json` |
+| `tar -caf OBS.tar.xz OBS_DIR` | 发布回执含 `path`、`files`、`source_bytes`、`tar_bytes`、`etag`。`--abort` 成功取消返回 `aborted: true`。取消前若已完成发布则返回成品回执 |
 | `link OBS` | `url` 为浏览器可直接 GET 的 HTTPS 地址，`expires_at` 为签名中的 UTC 截止时间（RFC 3339），`expires_in_seconds` 为签发时的有效秒数，通常为 1800。默认标准输出只有 URL，到期提示写标准错误。`--json` 返回上述字段 |
 | `mkdir PATH`、`rmdir PATH` | 成功返回带 `local:` 或 `obs:` 的完整路径字符串。本地只创建一层，`rmdir` 仅删除空目录 |
 | `rm [-r] PATH` | `removed` 为实际删除的项数。本地含选中的根目录、子目录、文件和链接。OBS 按删除的对象计数 |
@@ -64,6 +64,14 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 ```json
 {"entries":[{"name":"v1.tar","size":1048576,"etag":"0123456789abcdef0123456789abcdef"}]}
 ```
+
+## tar 回执
+
+v7 的 `tar` 命令将归档放在 `-f` 后。创建用 `-caf 归档 目录`，只打包目录内容用 `-caf 归档 -C 目录 .`。解包用 `-xf 归档 -C 新目录`。支持的短选项、显式格式、管道和重试见[文件操作](USER.md#打包与解包)。
+
+- `compression` 为 `tar`、`zstd`、`gzip`、`xz` 或 `bzip2`。`files` 只计普通文件。`tar_stream_bytes` 为含头和填充的未压缩 tar 流大小。`tar_bytes` 为存储的归档字节数，本地导出用 `bytes`。`compression_ratio` 为归档大小除以 tar 流大小，可大于 1。
+- 创建预演不产生 `sha256`，压缩时还省略 `tar_bytes` 和 `compression_ratio`。`sha256` 针对归档原始字节，解包预演也会计算。OBS 目录直接打成未压缩的 OBS tar 只返回 `etag`，可用 `checksum` 另行回读。进度显示在终端 stderr。检查退出码后再使用结果。
+- `uploaded_bytes`、`downloaded_bytes` 是本次成功传输的 OBS 正文字节，可能包含复核读取，不计任务私有页、失败请求或协议开销。`reused_bytes` 为复用的分段、已确认的本地前缀或已核验成员字节。压缩重放和解包仍可从头读源，不能用复用量直接推算网络节省或云端账单。
 
 ## 单向目录同步
 

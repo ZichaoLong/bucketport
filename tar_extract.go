@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/klauspost/compress/zstd"
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -201,23 +200,19 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 	t.c.progress.phase(label, byteUnit, size)
 	sum := sha256.New()
 	var consumed int64
-	raw := io.TeeReader(input, sum)
-	src := bufio.NewReaderSize(raw, int(min(block, max(size, 4))))
-	magic, e := src.Peek(4)
+	raw := io.TeeReader(observedReader{input, func(n int64) { consumed += n; t.c.progress.advance(n) }}, sum)
+	src := bufio.NewReaderSize(raw, int(min(block, max(size, 6))))
+	body, codec, e := archiveReader(src, t.src.root, t.state.Plan.Codec)
 	if e != nil {
 		return e
 	}
-	var body io.Reader = observedReader{src, func(n int64) { consumed += n; t.c.progress.advance(n) }}
-	if bytes.Equal(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}) {
-		z, e := zstd.NewReader(body, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(256<<20))
-		if e != nil {
-			return e
-		}
+	switch z := body.(type) {
+	case io.Closer:
 		defer z.Close()
-		body = z
-	} else if endsCompressed(t.src.root) {
-		return fail("只支持未压缩 tar 或标准 .tar.zst，请检查文件内容和后缀")
+	case interface{ Close() }:
+		defer z.Close()
 	}
+	t.result.Compression = codec
 	scratch, e := t.c.datasetTemp("bucketport-tar-")
 	if e != nil {
 		return e
@@ -237,8 +232,8 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 	defer idx.close()
 
 	// Go's tar.Reader also accepts bare EOF. Require the two end blocks and
-	// consume the zstd trailer to detect truncation, corrupt frames and suffixes.
-	limited := &io.LimitedReader{R: body, N: maxTarExpanded + 1}
+	// consume the decoder trailer to detect truncation, corrupt frames and suffixes.
+	limited := &io.LimitedReader{R: &tarDecoded{reader: body}, N: maxTarExpanded + 1}
 	tr := tar.NewReader(limited)
 	var pad int64
 	started := false
@@ -277,6 +272,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 		for _, item := range batch {
 			if item.reused && !item.dir {
 				t.result.Reused++
+				t.c.tarMeter.reuse(int64(len(item.data)))
 			}
 		}
 		batch = nil
@@ -375,6 +371,7 @@ func (t *tarTask) unpack(input io.Reader, size int64, sha, identity string, exis
 	if limited.N == 0 || consumed != size {
 		return fail("归档长度不符或展开超过 8 TiB")
 	}
+	t.result.StreamBytes = maxTarExpanded + 1 - limited.N
 	t.c.progress.phase("核验归档", "", 0)
 	t.result.SHA = hex.EncodeToString(sum.Sum(nil))
 	if sha != "" && sha != t.result.SHA {
@@ -498,6 +495,7 @@ func (t *tarTask) extractLocal(name string, dir bool, size int64, r io.Reader) e
 				return fail("核验时目标已消失")
 			}
 			t.result.Reused++
+			t.c.tarMeter.reuse(size)
 			return nil
 		}
 		if !os.IsNotExist(err) {

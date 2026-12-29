@@ -186,7 +186,7 @@ func checkLiveTaskRecovery(t *testing.T, s *siteCatalog, writer, second, other *
 		}
 		return plain.Call(r)
 	}}
-	o, p, e := parse([]string{"tar", "obs:" + src, "obs:" + dst, "--json"})
+	o, p, e := parse([]string{"tar", "-cf", "obs:" + dst, "-C", "obs:" + src, ".", "--json"})
 	check(e)
 	_, err = writer.cmd(p, o)
 	writer.s = plain

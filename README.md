@@ -48,15 +48,24 @@ exit
 
 ```text
 du --max-depth 1 /public/datasets/example
-tar /public/datasets/example exports/example.tar
-link exports/example.tar
+tar -caf exports/example.tar.zst /public/datasets/example
+link exports/example.tar.zst
 ```
 
 `du` 查看当前目录的总大小和对象数，加 `--max-depth 1` 可按大小列出一级子目录。笔记本上的脚本可用 `bucketport --host obs-site du /public/datasets --json` 获取精确字节数。普通目录由站点在每页 OBS 列表上加总，SSH 只返回小计、所选分组和续页标识。[目录容量](docs/USER.md#查看-obs-目录大小)
 
-用 `tar local:./images obs:images.tar` 边打包边上传。用 `tar -x obs:images.tar local:./restored` 解到本地新目录，或把目标改为 `obs:restored`。解包也支持 `.tar.zst`。先加 `--dry-run` 可核对文件数和大小。
+### 边传输边压缩和解压
 
-直接下载用 `tar obs:images local:./images.tar`。在系统终端可用 `bucketport tar obs:images --stdout` 接压缩管道。写入 OBS 的目标文件须在源目录外。在笔记本运行 `bucketport --host obs-site tar ...` 时，由笔记本提供内存并通过 HTTPS 从 OBS 读、向 OBS 写。中断后重复同一条 `tar` 续传，放弃时在原命令末尾加 `--abort`。下载期限从执行 `link` 时开始。[打包、续传与清理](docs/USER.md#打包与解包)
+在 Bucketport 交互终端里，下面两条命令把目录压缩上传，再下载解到新目录。两次都只传压缩归档，无需先在本地存一份归档。
+
+```text
+tar -caf obs:images.tar.zst local:./images
+tar -xf obs:images.tar.zst -C local:./restored
+```
+
+`-caf` 按后缀选择 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 或 `.tar.bz2`。`-xf` 按内容识别。默认保留 `images/`，只打包里面的内容用 `tar -caf obs:images.tar.zst -C local:./images .`。v7 调整了参数顺序，旧脚本需要修改。
+
+处理器和带宽由运行命令的机器提供。`tar -caf local:./images.tar.zst obs:images` 要先从 OBS 读原文件。想省笔记本的下载流量，可在服务器上打包到 OBS，再下载压缩包。重跑原命令可恢复，压缩流可能从头读取。[用法、流量和限制](docs/USER.md#打包与解包)
 
 ## 直接上传程序输出
 
@@ -107,7 +116,7 @@ bucketport unmount ~/east
 **Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v6.3.0-darwin-arm64
+package=bucketport-v7.0.0-darwin-arm64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -117,7 +126,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v6.3.0-windows-amd64'
+$package = 'bucketport-v7.0.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -246,11 +255,11 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v6.3.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/bucketport-v6.3.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v6.3.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v7.0.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-darwin-amd64.tar.gz
+[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-darwin-arm64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/bucketport-v7.0.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v7.0.0/SHA256SUMS

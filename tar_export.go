@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +25,9 @@ type tarExport struct {
 // Keep only a SHA-256 per LIST page. Check it before writing any byte
 // from that page, so even an interrupted export cannot splice inventories.
 func (x *tarExport) localInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
+	return x.job.withRoot(build, yield, x.scanLocal)
+}
+func (x *tarExport) scanLocal(build bool, yield func(Info, []byte) error) (packSummary, error) {
 	j := x.job
 	if len(j.tarBundles) > 0 {
 		return j.mixedInventory(build, yield)
@@ -47,7 +52,7 @@ func (x *tarExport) localInventory(build bool, yield func(Info, []byte) error) (
 		return nil
 	}
 	digest, e := j.scanSnapshot(j.Source, check, func(i Info) error {
-		header, err := packHeader(i)
+		header, err := j.memberHeader(i)
 		if err != nil {
 			return err
 		}
@@ -178,7 +183,14 @@ func (j packJob) orderedTar(inventory func(bool, func(Info, []byte) error) (pack
 		batch = nil
 		return err
 	}
-	var planned int64
+	root, err := j.rootHeader()
+	if err != nil {
+		return packSummary{}, err
+	}
+	if err = emit(root); err != nil {
+		return packSummary{}, err
+	}
+	planned := int64(len(root))
 	s, e := inventory(false, func(i Info, h []byte) error {
 		for off := int64(0); ; {
 			n := min(block, i.Size-off)
@@ -246,7 +258,7 @@ func (x *tarExport) stream(start int64, write func([]byte) error) error {
 func (c *Client) exportTar(src, target string, o options) (any, error) {
 	stdout := o.b["stdout"]
 	if stdout && (o.b["abort"] || o.b["json"] || c.shellScanner != nil || c.shellEditor != nil || term.IsTerminal(int(os.Stdout.Fd()))) {
-		return nil, fail("请在系统终端用 tar obs:目录 --stdout 接管道或重定向，不可配合 --json 或 --abort")
+		return nil, fail("请在系统终端用 tar -cf - obs:目录 接管道或重定向，不可配合 --json 或 --abort")
 	}
 	if src == "/" || src == "/home" || within(src, path.Join(c.h.Home, packSpace)) {
 		return nil, fail("请选择普通目录或 bundle")
@@ -286,6 +298,9 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 			if r.ID == "" || r.Kind != "tar-local" {
 				return nil, fail("未找到对应的本地 tar 断点")
 			}
+			if r.plan == nil || *r.plan != o.tar {
+				return nil, fail("tar 断点的格式或目录层级不同，请核对 pending")
+			}
 			return "已放弃本地 tar 断点", c.discardPending(r)
 		}
 		dir, e = os.OpenRoot(parent)
@@ -306,7 +321,7 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 			return nil, e
 		}
 	}
-	j := packJob{Client: &reader, packRun: packRun{Source: src}}
+	j := packJob{Client: &reader, packRun: packRun{Source: src, Plan: o.tar}}
 	x := tarExport{job: j}
 	c.progress.transfer("扫描目录", true)
 	s, e := x.localInventory(true, nil)
@@ -316,7 +331,7 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 	c.progress.scannedAll()
 	x.summary = s
 	if stdout {
-		return streamedOutput{}, x.stream(0, func(p []byte) error { _, e := os.Stdout.Write(p); return e })
+		return streamedOutput{}, x.encode(os.Stdout)
 	}
 	r, e := c.downloadAt(id, dir, name, Info{Size: s.TarBytes}, false, &x)
 	if e != nil {
@@ -324,7 +339,14 @@ func (c *Client) exportTar(src, target string, o options) (any, error) {
 	}
 	r.Path = target
 	r.Route = "obs-to-local-tar"
-	return r, nil
+	stats := tarStats{Compression: o.tar.Codec, StreamBytes: s.TarBytes}
+	stats.finish(c.tarMeter, r.Size)
+	return tarExportReceipt{receipt: r, tarStats: stats, Files: s.Files, SourceBytes: s.Bytes}, nil
+}
+func (x *tarExport) encode(out io.Writer) error {
+	return x.job.Plan.encode(out, func(w io.Writer) error {
+		return x.stream(0, func(p []byte) error { _, e := w.Write(p); return e })
+	})
 }
 func (x *tarExport) checkSpace(dir string, have int64) error {
 	space, _, err := availableBytes(dir)
@@ -332,4 +354,48 @@ func (x *tarExport) checkSpace(dir string, have int64) error {
 		return err
 	}
 	return checkSpace(destinationSpace, uint64(x.summary.TarBytes-have), space, 0, nil)
+}
+
+// Re-encode from byte zero. No codec-specific seek state is stored. The
+// on-disk prefix (including any unsynced tail) must match before appending.
+type tarReplay struct {
+	file                 *os.File
+	at, synced, existing int64
+	appendData           func([]byte) error
+}
+
+func (w *tarReplay) Write(data []byte) (int, error) {
+	n := len(data)
+	if k := min(int64(n), w.existing-w.at); k > 0 {
+		b := make([]byte, k)
+		if _, e := w.file.ReadAt(b, w.at); e != nil {
+			return 0, e
+		}
+		if !bytes.Equal(b, data[:k]) {
+			return 0, fail("重新压缩的内容与本地断点不同，保留原文件")
+		}
+	}
+	skip := max(int64(0), min(w.synced-w.at, int64(n)))
+	if skip < int64(n) {
+		if e := w.appendData(data[skip:]); e != nil {
+			return 0, e
+		}
+	}
+	w.at += int64(n)
+	return n, nil
+}
+
+func (x *tarExport) replay(f *os.File, synced, existing int64, commit func([]byte) error) error {
+	dst := tarReplay{file: f, synced: synced, existing: existing, appendData: commit}
+	buf := bufio.NewWriterSize(&dst, 256<<10)
+	if e := x.encode(buf); e != nil {
+		return e
+	}
+	if e := buf.Flush(); e != nil {
+		return e
+	}
+	if dst.at < existing {
+		return fail("压缩归档短于本地断点，未发布")
+	}
+	return nil
 }

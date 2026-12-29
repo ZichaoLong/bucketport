@@ -195,19 +195,19 @@ func TestTarLocalPacking(t *testing.T) {
 
 func TestTarFlags(t *testing.T) {
 	c := &Client{}
-	for _, flag := range []string{"-x", "--extract"} {
-		opts, pos, e := parse([]string{"tar", flag, "local:test.tar", "obs:dest"})
+	for _, flag := range []string{"-xf", "-xzf", "-xJf", "-xjf"} {
+		opts, pos, e := parse([]string{"tar", flag, "local:test.tar", "-C", "obs:dest"})
 		if e != nil || !opts.b["extract"] || !slices.Equal(pos, []string{"tar", "local:test.tar", "obs:dest"}) {
 			t.Fatal(opts, pos, e)
 		}
 		if _, _, e = c.route(pos, opts); e != nil || !opts.b["tar-source-local"] || opts.b["local-tar"] {
 			t.Fatal(e, opts)
 		}
-		if v := completions(c, []string{"tar", flag, "local:test.tar"}, ""); !slices.Equal(v, []string{"obs:"}) {
+		if v := completions(c, []string{"tar", flag, "local:test.tar", "-C"}, ""); !slices.Equal(v, []string{"obs:"}) {
 			t.Fatal(v)
 		}
 	}
-	if !slices.Contains(completions(c, []string{"tar"}, "-"), "-x") {
+	if !slices.Contains(completions(c, []string{"tar"}, "-"), "-xf") {
 		t.Fatal("missing -x")
 	}
 }
@@ -215,9 +215,9 @@ func TestTarFlags(t *testing.T) {
 func TestTarReuseParts(t *testing.T) {
 	p := &progress{}
 	p.phase("打包上传", byteUnit, 9)
-	task := &tarTask{c: &Client{progress: p}, state: tarState{Action: "tar-upload"}}
+	c := &Client{progress: p, tarMeter: &tarMeter{}}
 	// There is no backend in this test. Only exact parts may short circuit PUT.
-	w := &tarParts{task: task, total: 9, buf: make([]byte, 0, 4), have: map[int]Piece{}}
+	w := &tarParts{c: c, total: 9, buf: make([]byte, 0, 4), have: map[int]Piece{}}
 	for n, chunk := range []string{"abcd", "efgh", "i"} {
 		w.have[n+1] = Piece{Number: n + 1, Size: int64(len(chunk)), ETag: md5Hex(md5String([]byte(chunk)))}
 	}
@@ -226,7 +226,7 @@ func TestTarReuseParts(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if len(w.parts) != 3 || w.written != 9 || p.step.reused != 9 {
+	if len(w.parts) != 3 || w.written != 9 || c.tarMeter.reused.Load() != 9 {
 		t.Fatal(w.parts, p.step)
 	}
 	if _, e := w.Write([]byte("j")); e == nil {

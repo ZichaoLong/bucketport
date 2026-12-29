@@ -141,7 +141,38 @@ func (j packJob) capturePage(cursor string) (Page, error) {
 	return pg, nil
 }
 
+// Keep OBS source keys unchanged when prefixing tar member names.
+// The synthetic root has no source object and is emitted before any ranges.
+func (j packJob) memberHeader(i Info) ([]byte, error) {
+	i.Key = j.Plan.Prefix + i.Key
+	return packHeader(i)
+}
+func (j packJob) rootHeader() ([]byte, error) {
+	if j.Plan.Prefix == "" {
+		return nil, nil
+	}
+	return makeTarHeader(j.Plan.Prefix, 0, time.Time{})
+}
+
+type tarInventory func(bool, func(Info, []byte) error) (packSummary, error)
+
+func (j packJob) withRoot(build bool, yield func(Info, []byte) error, scan tarInventory) (packSummary, error) {
+	root, e := j.rootHeader()
+	if e != nil {
+		return packSummary{}, e
+	}
+	s, e := scan(build, yield)
+	s.TarBytes += int64(len(root))
+	if e == nil && (s.TarBytes < 1024 || j.Target != "" && s.TarBytes > maxPackSize) {
+		e = fail("tar 超过打包上限，请分批")
+	}
+	return s, e
+}
+
 func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
+	return j.withRoot(build, yield, j.scanInventory)
+}
+func (j packJob) scanInventory(build bool, yield func(Info, []byte) error) (packSummary, error) {
 	if len(j.tarBundles) > 0 {
 		return j.mixedInventory(build, yield)
 	}
@@ -198,7 +229,7 @@ func (j packJob) walkInventory(build bool, yield func(Info, []byte) error) (pack
 			if err = order.add(i.Key); err != nil {
 				return s, err
 			}
-			header, err := packHeader(i)
+			header, err := j.memberHeader(i)
 			if err != nil {
 				return s, err
 			}
@@ -287,7 +318,9 @@ func (w *packParts) flush() error {
 	if !w.reuse {
 		data := w.buffer[:w.used]
 		md := md5String(data)
-		if piece.Size != w.used || !strings.EqualFold(piece.ETag, md5Hex(md)) {
+		if piece.Size == w.used && strings.EqualFold(piece.ETag, md5Hex(md)) {
+			w.job.tarMeter.reuse(w.used)
+		} else {
 			et, err := w.job.send(Request{Op: "part", Path: w.job.Target, ID: w.job.Upload, Number: n, MD5: md}, bytes.NewReader(data), w.used)
 			if err != nil {
 				return err
@@ -318,6 +351,7 @@ func (w *packParts) feed(n int64, act *activity, fill func([]byte, int64) error)
 	for off := int64(0); off < n; {
 		count := min(n-off, w.length()-w.used, block)
 		if w.reuse {
+			w.job.tarMeter.reuse(count)
 			act.credited(count)
 		} else {
 			if err := fill(w.buffer[w.used:w.used+count], off); err != nil {
@@ -354,6 +388,13 @@ func (j packJob) writeParts(s packSummary, have []Piece) ([]Piece, error) {
 	if len(have) == 0 || len(j.tarBundles) > 0 {
 		got, err = j.orderedTar(j.walkInventory, 0, w.literal)
 	} else {
+		root, e := j.rootHeader()
+		if e != nil {
+			return nil, e
+		}
+		if e = w.literal(root); e != nil {
+			return nil, e
+		}
 		got, err = j.walkInventory(false, func(i Info, header []byte) error {
 			remote := j.Source + "/" + i.Key
 			reader := *j.Client
@@ -437,7 +478,7 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 				j.progress.discover(i.Size)
 			}
 		}
-		header, e := packHeader(i)
+		header, e := j.memberHeader(i)
 		if e != nil {
 			return e
 		}
@@ -451,4 +492,50 @@ func (j packJob) bundleInventory(build bool, yield func(Info, []byte) error) (pa
 		return nil
 	})
 	return s, err
+}
+
+// Seal the final compressed size and digest independently from the raw
+// inventory, before requesting completion. A lost finish response can then
+// be reconciled by a different client without re-reading the source.
+type encodedArchive struct {
+	Size int64  `json:"bytes"`
+	SHA  string `json:"sha256"`
+}
+
+func (j packJob) writeCompressed(s packSummary, have []Piece) ([]Piece, error) {
+	w := newTarParts(j.Client, j.Target, j.Upload, s.TarBytes, true)
+	for _, p := range have {
+		w.have[p.Number] = p
+	}
+	sum := sha256.New()
+	err := j.Plan.encode(io.MultiWriter(w, sum), func(out io.Writer) error {
+		got, e := j.orderedTar(j.walkInventory, 0, func(b []byte) error { _, e := out.Write(b); return e })
+		if e != nil {
+			return e
+		}
+		if got != s {
+			return fail("打包清单变化，未合并")
+		}
+		_, e = out.Write(make([]byte, 1024))
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err = w.complete(); err != nil {
+		return nil, err
+	}
+	seal := encodedArchive{Size: w.written, SHA: hex.EncodeToString(sum.Sum(nil))}
+	k := path.Join(j.work(), "encoded")
+	var previous encodedArchive
+	if found, e := j.packRecord(k, &previous); e != nil {
+		return nil, e
+	} else if found {
+		if previous != seal {
+			return nil, fail("压缩结果与已有记录不符，未合并")
+		}
+	} else if e = j.saveWork(k, seal); e != nil {
+		return nil, e
+	}
+	return w.parts, nil
 }

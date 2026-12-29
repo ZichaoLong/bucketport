@@ -13,6 +13,8 @@ bundle verify obs:images --checksum-data
 
 也可以用 `local:./images.tar`、`local:./images.tar.zst` 或 `obs:images.tar.zst`。创建期间请保持输入不变。支持普通文件、空文件和目录，拒绝链接和特殊文件。按路径自然排序是默认行为，分片目标为 128 MiB，可用 `--shard-mib` 调整。大文件可跨片。可选的 `--layout` 见[文件布局](LAYOUT.md)。默认不创建训练样本。
 
+创建 bundle 的归档输入限于 tar 和 tar.zst。导出文件树的 [tar 命令](USER.md#打包与解包) 还支持 gzip、xz、bzip2，默认保留顶层目录。
+
 目录输入直接读取文件，排序使用临时索引。tar 输入在个人 OBS 暂存约一份解包大小，完成后清理。预演会扫描输入，估算索引、暂存和新数据量。普通 `verify` 检查目录索引、逻辑版本、采样页、文件计数和分片身份。`--checksum-data` 另从 OBS 完整回读每个不同分片，核对 SHA-256，产生相应的下载流量。
 
 ## 复制、移动和同步
@@ -24,7 +26,7 @@ bundle verify obs:images --checksum-data
 | 在同一站点换目录或改名 | `mv obs:images obs:project/photos` |
 | 在 OBS 展开为普通文件 | `cp -r obs:images obs:files --expand` |
 | 恢复全部或部分文件到本地 | `cp -r obs:images/scene local:./scene` |
-| 给其他工具使用的标准 tar | `tar obs:images local:./images.tar` |
+| 给其他工具使用的标准 tar | `tar -caf local:./images.tar obs:images` |
 
 示例中的新名称应当不存在。已有普通目录按命令的目录规则处理。普通父目录可混放文件和 bundle。整包在 OBS 之间默认保留格式，取子目录或成员、写到本地或装入 tar 时按原路径展开。普通目录不能覆盖 bundle，也不能向包内写入。要把本地文件树重新制成包，用 `bundle create`。
 
@@ -105,7 +107,7 @@ link obs:preview.jpg
 
 `cp -r` 可以指定整个 bundle 或任意子目录。已有目标目录下保留源名，源末尾加 `/.` 可只复制内容。按需下载只读取相关范围，整份恢复按分片安排读取。预演统计字节、磁盘块、可用空间和可查询的 inode、配额。已有同长度文件可能需要额外替换空间，实际恢复还会核对内容。请预留余量。中断后重复命令，已验证相同的文件可复用。普通文件会恢复所记录的普通权限位，属主、ACL、扩展属性等系统信息不在备份范围内。
 
-单个成员没有独立的 OBS 链接。先复制为普通对象即可分享。分享整份内容可用 `tar obs:images obs:images.tar` 和 `link obs:images.tar`。
+单个成员没有独立的 OBS 链接。先复制为普通对象即可分享。分享整份内容可用 `tar -caf obs:images.tar obs:images` 和 `link obs:images.tar`。
 
 ## 更新、重试与清理
 

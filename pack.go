@@ -18,11 +18,12 @@ const maxPackPart int64 = 64 << 20
 const maxPackSize = maxPackPart * 10000
 
 type packRun struct {
-	Group      string `json:",omitempty"`
-	Source     string `json:"source"`
-	Target     string `json:"target"`
-	Generation string `json:"generation"`
-	Upload     string `json:"upload"`
+	Plan       tarPlan `json:"archive_plan"`
+	Group      string  `json:",omitempty"`
+	Source     string  `json:"source"`
+	Target     string  `json:"target"`
+	Generation string  `json:"generation"`
+	Upload     string  `json:"upload"`
 }
 type packSummary struct {
 	Pages    int    `json:"pages"`
@@ -32,6 +33,8 @@ type packSummary struct {
 	Digest   string `json:"inventory_sha256"`
 }
 type packReceipt struct {
+	tarStats
+	SHA      string `json:"sha256,omitempty"`
 	Path     string `json:"path"`
 	Files    int64  `json:"files"`
 	Bytes    int64  `json:"source_bytes"`
@@ -99,7 +102,16 @@ func within(p, root string) bool { return p == root || strings.HasPrefix(p, root
 func (c *Client) pack(source, target string, abort bool) (any, error) {
 	return c.trackedPack(source, target, abort, "")
 }
-func (c *Client) trackedPack(source, target string, abort bool, expected string) (result any, failure error) {
+func (c *Client) trackedPack(source, target string, abort bool, expected string) (any, error) {
+	return c.packWithPlan(source, target, abort, expected, tarPlan{})
+}
+func (c *Client) packWithPlan(source, target string, abort bool, expected string, plan tarPlan) (result any, failure error) {
+	defer func() {
+		if v, ok := result.(packReceipt); ok && !v.Aborted {
+			v.finish(c.tarMeter, v.TarBytes)
+			result = v
+		}
+	}()
 	if !c.h.Pack {
 		return nil, fault("upgrade_required", "请升级提供此入口的 Bucketport 服务以使用 pack")
 	}
@@ -174,6 +186,9 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 			return nil, err
 		}
 		if !finished || abort {
+			if (!abort || plan.Revision != 0) && run.Plan != plan {
+				return nil, fail("未完成任务的归档格式或目录层级不同，请核对 pending")
+			}
 			if run.Source != src {
 				return nil, fail("目标的打包任务使用源目录 %s", run.Source)
 			}
@@ -229,7 +244,7 @@ func (c *Client) trackedPack(source, target string, abort bool, expected string)
 	if !validID(a.ID) {
 		return nil, fail("missing pack upload ID")
 	}
-	run := packRun{Source: src, Target: dst, Generation: gen, Upload: a.ID, Group: c.taskGroup}
+	run := packRun{Plan: plan, Source: src, Target: dst, Generation: gen, Upload: a.ID, Group: c.taskGroup}
 	slot := path.Join(runs, fmt.Sprintf("%016d", next))
 	if err = c.putPackRecord(slot, run); err != nil {
 		// Abort only the losing initiation. An uncertain write might own the slot.
@@ -348,10 +363,22 @@ func (j packJob) published(i Info) (packReceipt, error) {
 			return done, j.cleanWork()
 		}
 	}
-	if !ok || i.PackID != j.Generation || i.Size != s.TarBytes {
+	size := s.TarBytes
+	var encoded encodedArchive
+	if ok && j.Plan.compressed() {
+		ok, err = j.packRecord(path.Join(j.work(), "encoded"), &encoded)
+		if err != nil {
+			return packReceipt{}, err
+		}
+		if !validDigest(encoded.SHA, 32) || encoded.Size < 1 || encoded.Size > maxPackSize {
+			ok = false
+		}
+		size = encoded.Size
+	}
+	if !ok || i.PackID != j.Generation || i.Size != size {
 		return packReceipt{}, fail("published tar identity or size differs")
 	}
-	return j.closeWith(packReceipt{Path: j.Target, Files: s.Files, Bytes: s.Bytes, TarBytes: s.TarBytes, ETag: i.ETag})
+	return j.closeWith(packReceipt{tarStats: tarStats{Compression: j.Plan.Codec, StreamBytes: s.TarBytes}, SHA: encoded.SHA, Path: j.Target, Files: s.Files, Bytes: s.Bytes, TarBytes: size, ETag: i.ETag})
 }
 func (j packJob) cancel() (packReceipt, error) {
 	_, err := j.s.Call(Request{Op: "abort", Path: j.Target, ID: j.Upload})
@@ -414,14 +441,19 @@ func (j packJob) transfer() (packReceipt, error) {
 		return packReceipt{}, err
 	}
 	j.progress.transfer("生成 tar", true)
-	pieces, err := j.writeParts(s, have.Pieces)
+	var pieces []Piece
+	if j.Plan.compressed() {
+		pieces, err = j.writeCompressed(s, have.Pieces)
+	} else {
+		pieces, err = j.writeParts(s, have.Pieces)
+	}
 	if err != nil {
 		return packReceipt{}, err
 	}
 	j.progress.phase("合并 tar 分段", "", 0)
 	_, finishErr := j.s.Call(Request{Op: "pack-finish", Path: j.Target, ID: j.Upload, Pieces: pieces})
 	i, err = j.stat(j.Target)
-	if err == nil && i.PackID == j.Generation && i.Size == s.TarBytes {
+	if err == nil && i.PackID == j.Generation {
 		return j.published(i)
 	}
 	if finishErr != nil {

@@ -53,6 +53,10 @@ Bucketport 的公共接口是可执行文件及其 CLI JSON。共享站点在 Li
 - **同时写入普通对象。** 无版本对象的 `mv` 和 `rm` 在最后一次身份复查与删除之间有时间窗口。既有真实 OBS 验收观察到该桶的 DELETE 忽略了不匹配的 `If-Match`。同一物理键有其他写入方时，应使用独立对象名或协调写入窗口。真实多版本桶和全量落盘恢复仍待验收。[并发写入与删除](ADMIN.md#并发写入与删除) · [实测范围](ACCEPTANCE.md#适用范围)
 - **发行许可。** v0.3.1 包附有 Go、OBS SDK 及运行时依赖的许可和声明。仓库尚未声明 Bucketport 自身的再分发许可，许可证选择由项目所有者决定。
 
+## v7 流式归档
+
+`tar_options.go` 解析选项并记录格式、根目录和编码修订。`tar_codec.go` 管理编码关闭、文件头与解码限制，`tar_stats.go` 统计实际正文和复用量。`tar_upload.go` 和 `pack_tar.go` 分别处理本地与 OBS 输入。压缩成品在编码器成功关闭并确认尾段后才能合并。`tar_export.go` 和 `transfer.go` 复核本地前缀，完整编码标记与最终大小必须同时成立。`tar_extract.go` 在读完结束标记后继续核验压缩尾部。修改顺序、头或编码参数时更新 `tarPlan.Revision`，不得混用旧断点。对照 [v7 验收](ACCEPTANCE.md#v700-流式归档)。
+
 ## v6 维护要点
 
 `task.go` 管理操作和取消，`cleanup.go` 合并任务，`site_jobs_linux.go` 处理身份和发布，`site_gc_linux.go` 回收。更改私有布局时同步检查引用枚举与回收逻辑。`scratch_sort.go` 和 `bundle_scratch.go` 只处理构建期数据。使用 `BP_SCALE=1000000 go test -count=1 -v -run '^TestScratchScale$' .` 检查排序临时文件，并比较布局摘要。设置 `BP_LIVE_CATALOG_PROFILE` 仅限已获授权的隔离测试前缀，启用真实 OBS 登记恢复和迟到写入测试。

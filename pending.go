@@ -17,6 +17,7 @@ type movePlan struct {
 	Files      []string
 }
 type pendingItem struct {
+	plan     *tarPlan
 	worker   string
 	group    string
 	remote   string
@@ -151,6 +152,7 @@ func (c *Client) inspectPending(p string) (r pendingItem, err error) {
 		}
 		if strings.HasPrefix(loc.Source, "tar:") {
 			r.Kind = "tar-local"
+			r.plan = s.Plan
 			if side, err := os.OpenRoot(filepath.Dir(s.Target)); err == nil {
 				cp, err := readDownloadAt(side, ".bucketport-"+filepath.Base(p)+".part.resume")
 				side.Close()

@@ -123,6 +123,13 @@ func (c *Client) dispatch(args []string, o options) (any, error) {
 	}
 	if label := progressLabel(args, o); label != "" {
 		c.progress = startProgress(!o.b["json"])
+		if args[0] == "tar" {
+			c.tarMeter = &tarMeter{}
+			c.progress.mu.Lock()
+			c.progress.tarMeter = c.tarMeter
+			c.progress.mu.Unlock()
+			defer func() { c.tarMeter = nil }()
+		}
 		c.progress.phase(label, "", 0)
 		defer func() { c.progress.close(); c.progress = nil; c.activity = nil }()
 	}
@@ -203,11 +210,8 @@ func (c *Client) dispatch(args []string, o options) (any, error) {
 		}
 	}
 	if op == "pack" {
-		if len(args) == 3 && !o.b["extract"] && !o.b["abort"] && endsCompressed(args[2]) {
-			return nil, fail("只生成未压缩的 tar，请使用 .tar 后缀")
-		}
 		if o.b["stdout"] && (o.b["extract"] || o.b["tar-source-local"] || o.b["dry-run"]) || o.b["dry-run"] && o.b["abort"] {
-			return nil, fail("--stdout 仅用于导出 OBS 目录。预演不能与 --stdout 或 --abort 合用")
+			return nil, fail("管道仅用于导出 OBS 目录。预演不能与管道或 --abort 合用")
 		}
 		if o.b["tar-source-local"] || o.b["extract"] || o.b["dry-run"] {
 			return c.tarCommand(args, o)
@@ -215,7 +219,7 @@ func (c *Client) dispatch(args []string, o options) (any, error) {
 	}
 	if op == "pack" && (o.b["local-tar"] || o.b["stdout"]) {
 		if o.b["stdout"] && len(args) != 2 || !o.b["stdout"] && len(args) != 3 {
-			return nil, fail("用法 tar obs:目录 local:文件.tar 或 tar obs:目录 --stdout")
+			return nil, fail("用法 tar -caf local:文件.tar obs:目录 或 tar -cf - obs:目录")
 		}
 		src, err := c.path(args[1])
 		if err != nil {
