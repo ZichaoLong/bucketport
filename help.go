@@ -39,7 +39,7 @@ var commands = map[string]commandDoc{
 	"prefetch":          {"prefetch ROOT [PATH...]", "预取相对路径，目录以 / 结尾，只预热目录项。省略路径看缓存统计。", "path files-from range wait", "prefetch /public/training/v1 scene/frame.jpg"},
 	"bundle verify":     {"bundle verify ROOT", "核对索引、采样页、文件统计和全部分片身份。", "checksum-data", "bundle verify training/v1"},
 	"tar":               {"tar -caf 归档 目录", "tar -xf 归档 -C 新目录\n创建按后缀选择 .tar、.tar.zst (.tzst)、.tar.gz (.tgz)、.tar.xz (.txz)、.tar.bz2 (.tbz2/.tbz)。解包自动识别。\n-c 创建，-x 解包，-a 自动压缩，-f 指定归档，-C 指定目录。可用 -cf、--zstd -cf、-czf、-cJf、-cjf。\n至少一端为 OBS，省略前缀时默认 OBS。默认保留顶层目录，用 -C 目录 . 只打包内容。\n保留普通文件修改时间。写入新路径，解包逐文件可见，失败可能留下部分文件。保持两端不变重跑，压缩流可能从头读取。解包预演读取整个归档。", "extract dry-run abort stdout jobs", "tar -caf local:./images.tar.gz obs:images"},
-	"mount":             {"mount [obs:目录 本地空目录]", "Linux 只读挂载。无参数列出个人挂载。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east\n  bucketport unmount ~/obs\n  使用免交互 SSH。目录内容由客户机直连 OBS 读取，写入请用 cp。普通文件优先显示原始时间，逐文件查看属性会增加 HEAD 请求。", "cache-mib prefetch-jobs socket", "--host my-site mount obs:/ ~/obs"},
+	"mount":             {"mount [obs:目录 本地空目录 [--time obs|original]]", "Linux 只读挂载。无参数列出个人挂载及时间模式。obs:/ 查看站点，obs:. 仅挂自己的目录。\n  bucketport --profile east mount obs:. ~/east --time original\n  bucketport unmount ~/obs\n  默认显示 OBS 最后修改时间。original 优先原始修改时间，缺失时使用 OBS 时间。bundle 文件始终使用索引时间。\n  使用免交互 SSH。程序可按路径读取，浏览、同步和备份推荐直接用 Bucketport 命令。", "cache-mib prefetch-jobs socket time", "--host my-site mount obs:/ ~/obs"},
 	"unmount":           {"unmount DIRECTORY", "卸载本用户创建的 Bucketport 挂载。", "", "unmount ~/obs"},
 	"shell":             {"shell", "进入交互终端，复用同一控制连接。", "", "--host my-site shell"},
 	"pwd":               {"pwd", "显示 local 和 obs 工作目录。", "", "pwd"},
@@ -99,6 +99,9 @@ func obsOnlyFlag(key, flag string) bool {
 	return key == "ls" && slices.Contains([]string{"refresh", "cursor", "shards"}, flag) || key == "cat" && flag == "jobs"
 }
 func optionHint(key, flag string) string {
+	if key == "mount" && flag == "time" {
+		return "obs（默认）或 original。original 需逐文件查询 HEAD，大目录遍历可能明显变慢"
+	}
 	h := flagHints[flag]
 	if obsOnlyFlag(key, flag) {
 		return h + "（仅 OBS）"
@@ -305,6 +308,14 @@ func validateFlags(a []string, o options, topLevel bool) error {
 	}
 	if mode, ok := o.v["time"]; ok && key == "ls" && mode != "obs" && mode != "original" && mode != "both" {
 		return fail("--time 需要 obs、original 或 both")
+	}
+	if mode, ok := o.v["time"]; ok && key == "mount" {
+		if mode != "obs" && mode != "original" {
+			return fail("mount --time 需要 obs 或 original")
+		}
+		if len(a) == 1 {
+			return fail("只能在创建挂载时指定 --time")
+		}
 	}
 	for f := range o.v {
 		if !slices.Contains(allowed, f) {

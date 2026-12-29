@@ -1,6 +1,6 @@
 # Bucketport
 
-Bucketport 是华为云 OBS 的终端文件管理器。客户端支持 Linux、macOS 和 Windows，共享站点运行在 Linux。用 `cp` 上传和下载，`mv` 移动，`sync` 单向更新普通目录。文件经 HTTPS 在运行命令的机器与 OBS 之间传输。
+Bucketport 是华为云 OBS 的终端文件管理器。客户端支持 Linux、Intel Mac 和 Windows，共享站点运行在 Linux。用 `cp` 上传和下载，`mv` 移动，`sync` 单向更新普通目录。文件经 HTTPS 在运行命令的机器与 OBS 之间传输。
 
 日常文件直接上传。大量小文件可合成一个 **bundle**，按原目录浏览、恢复和训练。Linux 只读挂载提供文件路径。见[存储方式选择](docs/PRODUCT.md)和[训练读取](docs/TRAINING.md)。
 
@@ -65,7 +65,7 @@ tar -caf obs:images.tar.zst local:./images
 tar -xf obs:images.tar.zst -C local:./restored
 ```
 
-`-caf` 按后缀选择 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 或 `.tar.bz2`。`-xf` 按内容识别。v7.1 保留普通文件修改时间。默认保留 `images/`，只打包里面的内容用 `tar -caf obs:images.tar.zst -C local:./images .`。v7 调整了参数顺序，旧脚本需要修改。
+`-caf` 按后缀选择 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 或 `.tar.bz2`。`-xf` 按内容识别。打包和解包保留普通文件修改时间。默认保留 `images/`，只打包里面的内容用 `tar -caf obs:images.tar.zst -C local:./images .`。v7 调整了参数顺序，旧脚本需要修改。
 
 处理器和带宽由运行命令的机器提供。`tar -caf local:./images.tar.zst obs:images` 要先从 OBS 读原文件。想省笔记本的下载流量，可在服务器上打包到 OBS，再下载压缩包。重跑原命令可恢复，压缩流可能从头读取。[用法、流量和限制](docs/USER.md#打包与解包)
 
@@ -93,6 +93,8 @@ bucketport unmount ~/obs
 bucketport unmount ~/east
 ```
 
+程序需要文件路径时可用只读挂载。**从 v7.2 起，挂载默认使用 OBS 最后修改时间**。需要原始时间时，在创建挂载的命令后加 `--time original`。这会逐个查询普通对象的元数据，大目录的 `ls -l` 和递归扫描可能明显变慢。bundle 文件始终使用索引时间。浏览、同步和备份推荐直接使用 Bucketport 命令。
+
 选用已配置的入口即可。挂载需要 FUSE3 和空目录，使用站点时需要可免交互登录的 SSH 别名。站点验证登录身份，文件正文由客户机直连 OBS 读取。[挂载与权限](docs/USER.md#挂载到自己的目录)
 
 ## 大量小文件与训练
@@ -108,17 +110,19 @@ bucketport unmount ~/east
 | 操作系统 | Intel / AMD 64 位 | ARM64 |
 | --- | --- | --- |
 | Linux（客户端和服务端） | [Linux AMD64][linux-amd64] | [Linux ARM64][linux-arm64] |
-| macOS（客户端） | [Intel Mac][darwin-amd64] | [Apple 芯片 Mac][darwin-arm64] |
+| macOS（客户端） | [Intel Mac][darwin-amd64] | 不提供官方支持 |
 | Windows（客户端） | [Windows x64][windows-amd64] | [Windows ARM64][windows-arm64] |
 
 [查看 GitHub Release][release]
 
+从 v7.2 起，macOS 仅支持 Intel Mac。Apple 芯片 Mac 不再提供官方构建、测试或兼容性保证。
+
 当前发布包提供 SHA-256 校验。macOS 包尚未做 Apple Developer ID 公证，Windows 包尚未做 Authenticode 签名。
 
-**Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Apple 芯片 Mac 为例，其他平台替换第一行的包名。
+**Linux / macOS**　在下载目录核对安装包的 SHA-256。Linux 使用 `sha256sum 文件名`，macOS 使用 `shasum -a 256 文件名`。确认与清单中该文件名的值相同，再解压和安装。下面以 Linux AMD64 为例，其他平台替换第一行的包名。
 
 ```sh
-package=bucketport-v7.1.0-darwin-arm64
+package=bucketport-v7.2.0-linux-amd64
 tar -xzf "$package.tar.gz" && cd "$package"
 ./bucketport install --user
 export PATH="$HOME/.local/bin:$PATH"
@@ -128,7 +132,7 @@ bucketport --version
 **Windows PowerShell**　在下载目录执行。以下为 x64 包，ARM 设备将 `amd64` 换为 `arm64`。
 
 ```powershell
-$package = 'bucketport-v7.1.0-windows-amd64'
+$package = 'bucketport-v7.2.0-windows-amd64'
 (Get-FileHash "$package.zip" -Algorithm SHA256).Hash
 # 核对 SHA256SUMS 中的同名记录，再继续
 Expand-Archive "$package.zip" -DestinationPath .
@@ -257,11 +261,10 @@ bucketport --profile southwest ls /home/work
 
 使用 Go 1.26 或更新版本构建源码，可运行 `go test -race -count=1 ./...`、`go vet ./...` 和 `./scripts/release.sh`。离线包与校验清单生成在 `dist/` 下的版本目录。
 
-[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v7.1.0
-[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-linux-amd64.tar.gz
-[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-linux-arm64.tar.gz
-[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-darwin-amd64.tar.gz
-[darwin-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-darwin-arm64.tar.gz
-[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-windows-amd64.zip
-[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/bucketport-v7.1.0-windows-arm64.zip
-[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v7.1.0/SHA256SUMS
+[release]: https://github.com/ZichaoLong/bucketport/releases/tag/v7.2.0
+[linux-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/bucketport-v7.2.0-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/bucketport-v7.2.0-linux-arm64.tar.gz
+[darwin-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/bucketport-v7.2.0-darwin-amd64.tar.gz
+[windows-amd64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/bucketport-v7.2.0-windows-amd64.zip
+[windows-arm64]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/bucketport-v7.2.0-windows-arm64.zip
+[checksums]: https://github.com/ZichaoLong/bucketport/releases/download/v7.2.0/SHA256SUMS

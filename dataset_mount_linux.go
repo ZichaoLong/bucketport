@@ -27,6 +27,7 @@ type dsMount struct {
 	personal      *mountRecord
 	session       *Client
 	mountpoint    string
+	timeMode      string
 	homeMu        sync.Mutex
 	homeOwners    map[string]uint32
 	homesUntil    time.Time
@@ -190,6 +191,7 @@ type mountNode struct {
 	manifest *dsManifest
 	file     dsFile
 	raw      Info
+	listed   bool
 }
 
 func (n *mountNode) auth(ctx context.Context) (*Client, syscall.Errno) {
@@ -241,10 +243,12 @@ func (n *mountNode) attr(a *fuse.Attr, raw Info) {
 		return
 	}
 	a.Size = uint64(raw.Size)
-	value := raw.fileTime()
+	value := raw.Modified
 	if n.manifest != nil {
 		a.Size = uint64(n.file.Bytes)
 		value = n.file.Mtime
+	} else if n.m.timeMode == "original" {
+		value = raw.fileTime()
 	}
 	if t, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		a.SetTimes(nil, &t, nil)
@@ -277,7 +281,7 @@ func (n *mountNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.Att
 			raw = h.raw
 		} else {
 			// The inode can outlive both kernel and userspace attribute TTLs.
-			fresh, err := n.m.object(c, n.p)
+			fresh, _, err := n.m.attributes(c, n.p)
 			if err != nil {
 				return mountErr(err)
 			}
@@ -349,9 +353,9 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 		}
 		v.dir = true
 	default:
-		i, e := n.m.object(c, p)
+		i, listed, e := n.m.attributes(c, p)
 		if e == nil {
-			v.raw = i
+			v.raw, v.listed = i, listed
 			break
 		}
 		if !isCode(e, "not_found") {
@@ -379,12 +383,23 @@ func (n *mountNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut)
 	v.attr(&out.Attr, v.raw)
 	if prev := n.GetChild(name); prev != nil {
 		old := prev.Operations().(*mountNode)
-		if old.uid == v.uid && old.gid == v.gid && old.group == v.group && old.dir == v.dir && old.root == v.root && ((v.manifest != nil && old.manifest != nil && v.manifest.Root == old.manifest.Root) || (v.manifest == nil && old.manifest == nil && (v.dir || sameMountObject(v.raw, old.raw)))) {
+		if old.sameLookup(v) {
 			return prev, 0
 		}
 	}
 	return n.NewInode(ctx, v, fs.StableAttr{Mode: v.mode() & syscall.S_IFMT}), 0
 }
+func (n *mountNode) sameLookup(v *mountNode) bool {
+	if n.uid != v.uid || n.gid != v.gid || n.group != v.group || n.dir != v.dir || n.root != v.root {
+		return false
+	}
+	if n.manifest != nil || v.manifest != nil {
+		return n.manifest != nil && v.manifest != nil && n.manifest.Root == v.manifest.Root
+	}
+	// A LIST-only inode must still obtain a full identity at open.
+	return n.dir || n.listed == v.listed && sameMountObject(n.raw, v.raw)
+}
+
 func (n *mountNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	c, ec := n.auth(ctx)
 	if ec != 0 {
@@ -516,7 +531,7 @@ func (n *mountNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 		if err != nil {
 			return nil, 0, mountErr(err)
 		}
-		if !sameMountObject(i, fresh) {
+		if n.listed && !matchesListing(i, fresh) || !n.listed && !sameMountObject(i, fresh) {
 			return nil, 0, syscall.ESTALE
 		}
 		i = fresh
@@ -652,6 +667,7 @@ func (m *dsMount) hint(conn *net.UnixConn) {
 		s := m.cache.stats()
 		result.Stats = &s
 		result.Mountpoint = m.mountpoint
+		result.TimeMode = m.timeMode
 		return
 	}
 	count := len(h.Paths) + len(h.Ranges) + len(h.Directories)
@@ -942,6 +958,7 @@ func serveMount(args []string, o options, rec *mountRecord, remote *Client, repo
 		return fail("mount point must be empty")
 	}
 	m := &dsMount{mountpoint: filepath.Clean(args[0]), aheadSlots: make(chan struct{}, min(8, workers)), prefetchSlots: make(chan struct{}, workers), cache: newDatasetCache(int64(mb) << 20), pages: newPageCache(min(512<<20, max(8<<20, mb<<16))), users: map[uint32]*Client{}, hints: map[uint32]int{}, jobs: make(chan func(), 64)}
+	m.timeMode = mountTime(o)
 	r := &mountNode{m: m, p: "/", dir: true}
 	name := "bucketport"
 	if rec == nil {

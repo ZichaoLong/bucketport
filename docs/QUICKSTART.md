@@ -33,7 +33,7 @@ tar -caf obs:project.tar.zst local:./project
 tar -xf obs:project.tar.zst -C local:./unpacked
 ```
 
-第一条命令压缩上传，第二条下载并解到新目录 `unpacked/project/`。两次都传压缩后的数据，本地无需另存压缩包。v7.1 保留普通文件的修改时间。只打包里面的内容用 `tar -caf obs:contents.tar.gz -C local:./project .`。
+第一条命令压缩上传，第二条下载并解到新目录 `unpacked/project/`。两次都传压缩后的数据，本地无需另存压缩包。打包和解包保留普通文件的修改时间。只打包里面的内容用 `tar -caf obs:contents.tar.gz -C local:./project .`。
 
 `-caf` 支持 `.tar`、`.tar.zst`、`.tar.gz`、`.tar.xz` 和 `.tar.bz2`。`-xf` 自动识别。目标要用新路径。解包中断可能留下部分文件，保持两端不变后重跑原命令。解包预演也会读完整个归档。详见 `help tar`。
 
@@ -45,7 +45,7 @@ tar -xf obs:project.tar.zst -C local:./unpacked
 
 ## 在个人电脑上使用
 
-从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v7.1.0)。根据操作系统和处理器选择 Linux、macOS 或 Windows 安装包。
+从 [GitHub 官方仓库](https://github.com/ZichaoLong/bucketport) 查看安装说明，或[下载与本手册配套的客户端](https://github.com/ZichaoLong/bucketport/releases/tag/v7.2.0)。根据操作系统和处理器选择 Linux、Intel Mac 或 Windows 安装包。
 
 安装后，在电脑终端把 `my-server` 换成平时登录服务器的 SSH 别名。
 
@@ -67,7 +67,9 @@ bucketport config default --host my-server
 
 ## 直接读取文件
 
-站点提供只读挂载时，程序可以直接通过文件路径读取。个人目录只对本人开放，`/public` 提供公共数据。组共享目录由站点配置，有写权限的成员可以覆盖或删除其他成员的文件。写入和整理文件请使用 Bucketport。普通文件优先显示原始时间，缺失时显示 OBS 时间。逐个查看属性可能较慢。
+站点提供只读挂载时，程序可以直接通过文件路径读取。个人目录只对本人开放，`/public` 提供公共数据。组共享目录由站点配置，有写权限的成员可以覆盖或删除其他成员的文件。浏览、同步和备份推荐直接使用 Bucketport 命令。
+
+从 v7.2 起，普通文件默认显示 OBS 最后修改时间。系统 `cp -p` 和 `rsync -a` 保留挂载显示的时间。程序需要原始时间时，在创建个人挂载的命令后加 `--time original`。逐个查询普通对象的元数据会让大目录扫描变慢。bundle 文件沿用索引时间。
 
 ### 在 Linux 客户端自行挂载
 

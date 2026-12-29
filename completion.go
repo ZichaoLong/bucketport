@@ -320,6 +320,8 @@ func completeResult(c *Client, before []string, word string) ([]string, bool) {
 		}
 	case value == "time" && cmd == "ls":
 		choices = "obs original both"
+	case value == "time" && cmd == "mount":
+		choices = "obs original"
 	case value == "credential":
 		cfg, _ := loadConfig()
 		for v := range cfg.Credentials {

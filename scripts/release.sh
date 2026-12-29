@@ -32,7 +32,9 @@ wheel="bucketport-${release#v}-py3-none-any.whl"
 cp "$scratch/extra/wheels/$wheel" "$output/"
 packages=("$wheel")
 for platform in linux darwin windows; do
-    for arch in amd64 arm64; do
+    architectures=(amd64)
+    if [[ $platform != darwin ]]; then architectures+=(arm64); fi
+    for arch in "${architectures[@]}"; do
         name="bucketport-$release-$platform-$arch"
         dir="$scratch/$name"
         bin=bucketport

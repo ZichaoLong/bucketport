@@ -40,7 +40,7 @@ exit
 
 时间采用 UTC，末尾的 `Z` 表示零时区。今天上传昨天编辑的文件，`ORIGINAL` 可以是昨天，`OBS` 是今天。重新上传、复制或更换对象元数据也可能更新 OBS 的时间。目录、bundle 逻辑成员和本地文件不一定有独立的 OBS 时间。缺失的列显示 `-`，不借用另一列。bundle 中的原始时间来自索引。列表与最新属性不一致时用 `--refresh` 重新查询。
 
-在只读挂载中，Linux 程序读到的普通文件修改时间优先取原始时间，未记录或记录无效时才取 OBS 时间。需要保留时间时用系统 `cp -p`、`cp -a` 或 `rsync -a`。普通 `cp` 通常会把新文件的修改时间设为复制时刻。按时间同步仍可能漏过同大小同时间的改写。只列名称开销较小，`ls -l`、带颜色的列表和递归扫描可能逐文件查询属性。短时间内可能看到缓存的旧属性，确认刚发生的更改请用 Bucketport 的 `stat`。
+日常浏览、管理、同步和备份推荐直接使用 Bucketport 命令。需要保留原始时间时，从 `obs:` 路径执行 `bucketport cp`、`sync` 或 `tar`。程序需要 Linux 文件路径时，再选择[只读挂载与时间模式](#挂载到自己的目录)。
 
 ## local 和 obs
 
@@ -80,11 +80,23 @@ bucketport --host obs-site mount obs:/ ~/obs
 bucketport --host obs-site mount obs:. ~/my-files
 bucketport --host obs-site mount obs:/public/datasets ~/datasets
 bucketport --profile east mount obs:. ~/east
+bucketport --profile east mount obs:. ~/east-original --time original
 ```
+
+**选择文件时间**　从 v7.2 起，新挂载默认使用 `--time obs`。程序依赖原始修改时间时，在挂载命令中显式选择 `--time original`。已运行的挂载不会改变，切换模式需先卸载再挂载。无参数的 `bucketport mount` 会列出个人挂载及其时间模式。
+
+| 挂载模式 | 普通文件的修改时间 | 列目录后查看属性的开销 |
+| --- | --- | --- |
+| `obs`（默认） | OBS 对象最后修改时间 | 有效目录页可直接提供属性。单独查路径、缓存未命中或打开文件仍可能发 HEAD |
+| `original` | 原始修改时间，缺失或无效时回退到 OBS 时间 | 逐文件查询 HEAD。大目录的 `ls -l`、时间排序和递归扫描可能显著变慢 |
+
+bundle 文件始终使用索引中的时间。目录不从子项推算时间。一个挂载只提供一种 mtime，比较两种时间请用 `bucketport ls --time both`。内核和挂载进程都可能缓存属性，确认最新状态请用 `bucketport stat obs:路径`。
+
+**复制时间的区别**　系统 `cp -p`、`cp -a`、`rsync -a` 以及从挂载目录打包的系统 tar 使用当前挂载提供的时间。把挂载路径作为 Bucketport 的 `local:` 输入也一样。普通 `cp` 通常把新文件时间设为复制时刻。按时间同步可能漏过同大小同时间的改写。从 v7.1 升级或切换时间模式后，请先预演依赖时间的同步任务。
 
 - `obs:/` 展示站点的 `home/`、`public/` 和获准访问的组共享目录。`home/` 可以看到已绑定成员的名字，只有自己的目录可进入。`obs:.` 从个人目录开始。也可单独挂载一个 bundle 或其中的子目录。
 - 个人挂载默认只有发起者能用。文件可用 `ls`、`cat`、`cp` 读到本地。写入、删除和移动请用 `bucketport shell`。`stat local:/实际路径` 能帮助判断路径属于哪个 bundle。
-- 执行 `bucketport mount` 查看个人挂载。用完先退出该目录，关闭打开的文件，再执行 `bucketport unmount ~/obs`。替换客户端前请先卸载，升级后重新挂载。重启后按需重新挂载。
+- 用完先退出该目录，关闭打开的文件，再执行 `bucketport unmount ~/obs`。替换客户端前请先卸载，升级后重新挂载。重启后按需重新挂载。
 - 使用 SSH 入口需预先完成主机身份确认和免交互登录。SSH 传递请求、元数据与短期票据，文件正文走客户机到 OBS 的 HTTPS。断线后读取会尝试重连，身份或授权空间变化时需要重新挂载。
 - 每个个人挂载默认使用 256 MiB 数据缓存、4 个预取线程。通过 `--cache-mib` 和 `--prefetch-jobs` 调整。索引、在途缓冲和内核缓存另计。不在磁盘保存整份文件。挂载不需要安装 Python。
 

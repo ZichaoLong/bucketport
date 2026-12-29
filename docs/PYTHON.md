@@ -58,8 +58,8 @@ for batch in bp.lookahead(batches, root, hints, ahead=3):
 | `data_gets`、`downloaded_bytes`、`data_errors` | 数据区间加载次数、成功下载字节与失败次数。单个区间内部的传输重试不单列 |
 | `demand_bytes`、`resident_read_bytes`、`joined_bytes` | 前台请求的字节，其中已驻留、等待在途请求的字节 |
 | `prefetched_bytes`、`prefetch_used_blocks`、`prefetch_unused_evicted_bytes` | 自动与显式预取下载量，至少被前台使用过一次的预取块数，以及完全未用就淘汰的字节。命中一个字节也算使用该块 |
-| `head_requests`、`list_requests` | v7.1 挂载在查询普通路径身份和列目录时分别发起的 stat 和目录页请求，含未命中的路径探测。bundle 内部读取和底层重试另计 |
-| `metadata_requests`、`metadata_hits`、`metadata_joined` | 文件身份、目录页与 bundle 描述的查询、命中和合并数。一次查询可能触发多个 OBS 操作，无法直接据此计费 |
+| `head_requests`、`list_requests` | v7.1 起，挂载在查询普通路径身份和列目录时分别发起的 stat 和目录页请求，含未命中的路径探测。bundle 内部读取和底层重试另计 |
+| `metadata_requests`、`metadata_hits`、`metadata_joined` | 文件身份、目录页与 bundle 描述的查询、命中和合并数。v7.2 的 obs 模式从目录页读取文件属性时也计入命中。一次查询可能触发多个 OBS 操作，无法直接据此计费 |
 
 ### 常见接法
 

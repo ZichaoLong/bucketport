@@ -1,4 +1,4 @@
-# CLI v7.1 与控制协议 v4
+# CLI v7.2 与控制协议 v4
 
 脚本和应用可通过子进程调用已安装的 `bucketport`，将命令、路径、标志分别作为参数传递。推荐显式选择 `--host SSH_ALIAS` 或 `--profile ALIAS`，加 `--json` 并检查退出码。路径默认相对于本次会话的虚拟家目录。下例的 `obs-site` 是用户在 OpenSSH 中配置的主机别名。仅当标准输入、输出、错误均为终端时，裸命令或只选入口会进入 shell。其他场景无命令时显示帮助。每个非交互命令独立运行。`shell` 在一个进程内维护 `cd` 的状态。
 
@@ -23,7 +23,7 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | `cp [-r]`、`mv` 普通文件或目录 | 操作摘要。`--overwrite` 授权替换已有文件。脚本冲突时不询问 |
 | `cp --exec obs:FILE -- PROGRAM [ARG...]` 或 `cp --stdin --sha256 HASH obs:FILE` | `route` 为 `command-to-obs` 或 `stdin-to-obs`，返回 `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`verified` 和传输计数。`previous_stream: true` 表示本次核对了先前提交的流，未再次生成 |
 | `pending`、`pending show ID` | 本机及当前站点身份的任务数组。含 `id`、`kind`、`target`、`busy`、`next`，可有 `completed_bytes`（断点已确认的字节数）和 `progress`（运行中的展示文本，可能省略，不适合解析或判断成功）。`discard ID` 只清理匹配代号的临时数据并返回说明字符串 |
-| `mount`、`mount obs:ROOT DIR` | Linux 个人挂载数组。每项含 `dir`、`root`、`target`、`realm`、`name`、`socket`。`unmount DIR` 只卸载匹配的个人挂载 |
+| `mount`、`mount obs:ROOT DIR [--time MODE]` | Linux 个人挂载数组。每项含 `dir`、`root`、`target`、`realm`、`name`、`socket`。v7.2 创建的挂载另含 `time`，旧记录省略。`unmount DIR` 只卸载匹配的个人挂载 |
 | `sync SOURCE DESTINATION [--dry-run] [--ignore-existing 或 --size-only] [--delete] [--jobs N]` | 目录差异和执行摘要，见下文 |
 | `fetch URL obs:FILE` 或 `fetch --url-stdin obs:FILE` | `path`、`bytes`、`sha256`、`etag`、可用的 `version`、`route`、`verified`、`downloaded_bytes`、`uploaded_bytes`、`reused_bytes` |
 | `fetch --dry-run` | `dry_run`、`path`、`bytes`（未知为 -1）、`range`、`strong_etag`、`part_bytes`、`max_buffer_bytes` |
@@ -56,6 +56,8 @@ bucketport --profile east cp local:./output.bin obs:runs/output.bin --json
 | 其他无专用回执的配置、安装、服务变更、传输中止 | `{"ok":true}` |
 
 `ls --time` 接受 `obs`、`original` 和 `both`。JSON 沿用 `modified`（OBS Last-Modified）和 `mtime`（原始修改时间）两个 UTC RFC 3339 字段。终端列选择不会过滤 JSON 中已有的字段。未知字段值省略，终端相应列显示 `-`。默认和 `obs` 无需单独查询每个普通文件，`original` 和 `both` 对当前页至多并发 8 个元数据请求。目录上的 bundle 检查仍会执行。并发改写造成可见身份冲突会报错，刷新后重试。继续分页时带上同样的模式和 `--cursor`。
+
+`mount --time` 在创建 Linux 挂载时接受 `obs`（默认）和 `original`。指定 `original` 时，文本模式在启动前向标准错误提示逐文件 HEAD 的开销，JSON 模式不打印提示。无参数的 `mount` 列出个人挂载，不能用 `--time` 改变已有挂载。`prefetch ROOT --json` 不带子路径时由 v7.2 挂载返回顶层字段 `time`。普通对象的 mtime 由挂载模式决定，bundle 成员沿用索引时间。[具体时间与复制行为](USER.md#挂载到自己的目录)
 
 退出 `0` 表示成功，`3` 表示站点虚拟权限拒绝，其他操作错误返回 `1`。`--json` 时，命令结果写标准输出，失败对象写标准错误，例如 `{"error":{"code":"denied","message":"public space is read-only"}}`。ssh 与 systemd 的外部诊断也可能出现在标准错误。程序应以退出码决定成败，并允许诊断文本出现在 JSON 错误之前。`--help` 输出供人阅读的用法。`shell` 内逐条加 `--json` 可获得逐行结果。
 

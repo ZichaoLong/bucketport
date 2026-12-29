@@ -37,6 +37,13 @@ func ownMounts() mountList {
 	}
 	return out
 }
+func mountTime(o options) string {
+	if o.v["time"] == "original" {
+		return "original"
+	}
+	return "obs"
+}
+
 func mountCommand(a []string, o options, raw []string) error {
 	if a[0] == "unmount" {
 		if len(a) != 2 {
@@ -61,11 +68,15 @@ func mountCommand(a []string, o options, raw []string) error {
 	if len(a) == 1 {
 		return emit(ownMounts(), o.b["json"])
 	}
-	if len(a) == 2 && o.v["host"] == "" && o.v["profile"] == "" && os.Geteuid() == 0 {
-		return runDatasetMount(a[1:], o)
-	}
-	if len(a) != 3 || !strings.HasPrefix(a[1], "obs:") || o.v["socket"] != "" {
+	system := len(a) == 2 && o.v["host"] == "" && o.v["profile"] == "" && os.Geteuid() == 0
+	if !system && (len(a) != 3 || !strings.HasPrefix(a[1], "obs:") || o.v["socket"] != "") {
 		return fail("用法 bucketport [--host 别名 | --profile 名称] mount obs:目录 本地空目录")
+	}
+	if mountTime(o) == "original" && !o.b["json"] {
+		fmt.Fprintln(os.Stderr, "注意：原始修改时间需要逐个查询普通对象的元数据（HEAD）。大目录的 ls -l、时间排序和递归扫描可能显著变慢，并增加 OBS 请求次数。优先考虑浏览性能时，请使用默认的 --time obs。")
+	}
+	if system {
+		return runDatasetMount(a[1:], o)
 	}
 	exe, e := os.Executable()
 	if e != nil {
@@ -179,7 +190,7 @@ func mountWorker(raw []string) (err error) {
 		return fail("无权挂载此目录")
 	}
 	name := "bucketport-" + hexID()[:16]
-	m := mountRecord{Name: name, Dir: p, Root: root, Target: target, Realm: c.h.Realm, Socket: filepath.Join(d, name+".sock")}
+	m := mountRecord{Name: name, Dir: p, Root: root, Target: target, Realm: c.h.Realm, Socket: filepath.Join(d, name+".sock"), TimeMode: mountTime(o)}
 	record := filepath.Join(d, name+".json")
 	defer os.Remove(record)
 	defer os.Remove(m.Socket)

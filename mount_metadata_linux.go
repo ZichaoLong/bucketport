@@ -1,8 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"container/list"
 	"path"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -104,6 +107,63 @@ func metadataKey(c *Client, p string) string { return mountScope(c, p) + "\x00" 
 
 const mountHeadLimit = 16384
 
+// readPage sorts each page. Search only the existing 64-page cache, without
+// retaining a second pathname index or extending the lifetime of a LIST row.
+// The caller holds dirs.mu. A LIST row is never a pinned read identity.
+func (m *dsMount) listedLocked(c *Client, p string) (*metaEntry[Page], Info) {
+	prefix := metadataKey(c, path.Dir(p)) + "\x00"
+	name, now := path.Base(p), time.Now()
+	for e := m.dirs.lru.Front(); e != nil; e = e.Next() {
+		page := e.Value.(*metaEntry[Page])
+		if !now.Before(page.expires) || !strings.HasPrefix(page.key, prefix) {
+			continue
+		}
+		rows := page.value.Entries
+		idx, ok := slices.BinarySearchFunc(rows, name, func(row Info, key string) int { return cmp.Compare(row.Key, key) })
+		if !ok {
+			continue
+		}
+		row := rows[idx]
+		if row.Dir || row.Size < 0 || !etagRE.MatchString(row.ETag) || canonicalTime(row.Modified) == "" ||
+			idx+1 < len(rows) && rows[idx+1].Key == name {
+			break
+		}
+		return page, row
+	}
+	return nil, Info{}
+}
+
+func (m *dsMount) attributes(c *Client, p string) (Info, bool, error) {
+	if m.timeMode != "original" && mountAllowed(c, p) && !hiddenDatasetPath(p) && safeName(path.Base(p)) {
+		m.dirs.mu.Lock()
+		page, row := m.listedLocked(c, p)
+		if page != nil {
+			m.dirs.lru.MoveToFront(page.recent)
+		}
+		m.dirs.mu.Unlock()
+		if page != nil {
+			m.cache.mu.Lock()
+			m.cache.MetadataHits++
+			m.cache.mu.Unlock()
+			return row, true, nil
+		}
+	}
+	i, err := m.object(c, p)
+	return i, false, err
+}
+
+// Evict the whole stale page so a new readdir can refresh it as well.
+func (m *dsMount) discardListing(c *Client, p string, stale func(Info) bool) {
+	if m.timeMode == "original" {
+		return
+	}
+	m.dirs.mu.Lock()
+	defer m.dirs.mu.Unlock()
+	if page, row := m.listedLocked(c, p); page != nil && stale(row) {
+		m.dirs.remove(page)
+	}
+}
+
 func (m *dsMount) object(c *Client, p string) (Info, error) {
 	if !mountAllowed(c, p) || hiddenDatasetPath(p) {
 		return Info{}, fault("denied", "access denied")
@@ -112,13 +172,16 @@ func (m *dsMount) object(c *Client, p string) (Info, error) {
 		m.cache.mu.Lock()
 		m.cache.HeadRequests++
 		m.cache.mu.Unlock()
-		return c.stat(p)
+		i, err := c.stat(p)
+		m.discardListing(c, p, func(row Info) bool { return err != nil || !matchesListing(row, i) })
+		return i, err
 	})
 }
 
 // A failed conditional read can indicate a replacement. Do not evict
 // a more recent identity that another reader has already obtained.
 func (m *dsMount) invalidateRead(c *Client, p string, i Info) {
+	m.discardListing(c, p, func(row Info) bool { return matchesListing(row, i) })
 	m.heads.mu.Lock()
 	defer m.heads.mu.Unlock()
 	v := m.heads.items[metadataKey(c, p)]
@@ -128,7 +191,7 @@ func (m *dsMount) invalidateRead(c *Client, p string, i Info) {
 }
 
 // LIST has neither the original time nor a reliable version ID. It can
-// invalidate a contrary HEAD, but cannot supply ordinary file attributes.
+// invalidate a contrary HEAD, but must never populate the HEAD cache.
 func (m *dsMount) observeListing(c *Client, p string, rows []Info) {
 	m.heads.mu.Lock()
 	defer m.heads.mu.Unlock()
@@ -158,9 +221,7 @@ func (m *dsMount) listing(c *Client, p, cursor string) (Page, error) {
 		m.cache.mu.Lock()
 		m.cache.ListRequests++
 		m.cache.mu.Unlock()
-		worker := *c
-		worker.pages = make(map[string]cachedPage)
-		page, err := worker.list(p, cursor, 1000, true)
+		page, err := c.readPage(p, cursor, 1000)
 		if err != nil {
 			return Page{}, err
 		}

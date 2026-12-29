@@ -26,6 +26,7 @@ type dsHint struct {
 }
 type dsHintResult struct {
 	Mountpoint string           `json:"mountpoint,omitempty"`
+	TimeMode   string           `json:"time,omitempty"`
 	Accepted   int              `json:"accepted"`
 	Complete   bool             `json:"complete"`
 	Error      string           `json:"error,omitempty"`
@@ -40,12 +41,13 @@ func hintSocket() string {
 }
 
 type mountRecord struct {
-	Name   string `json:"name"`
-	Dir    string `json:"dir"`
-	Target entry  `json:"target"`
-	Realm  string `json:"realm"`
-	Root   string `json:"root"`
-	Socket string `json:"socket"`
+	TimeMode string `json:"time,omitempty"`
+	Name     string `json:"name"`
+	Dir      string `json:"dir"`
+	Target   entry  `json:"target"`
+	Realm    string `json:"realm"`
+	Root     string `json:"root"`
+	Socket   string `json:"socket"`
 }
 type mountList []mountRecord
 
@@ -54,7 +56,11 @@ func (l mountList) print() {
 		fmt.Println("没有个人挂载。示例  bucketport --host my-site mount obs:/ ~/obs")
 	}
 	for _, r := range l {
-		fmt.Printf("%s   obs:%s  →  %s  (只读)\n", r.Target.label(), r.Root, r.Dir)
+		mode := r.TimeMode
+		if mode == "" {
+			mode = "未知"
+		}
+		fmt.Printf("%s   obs:%s  →  %s  (只读，时间 %s)\n", r.Target.label(), r.Root, r.Dir, mode)
 	}
 }
 func covers(root, p string) bool { return root == "/" || within(p, root) }
@@ -78,7 +84,7 @@ func (c *Client) matchMount(v, local string) (mountRecord, error) {
 	if c.target.Profile == "system" && c.target.Host == "" {
 		s, e := mountRequest("/public", nil, false)
 		if e == nil && visibleDatasetMount(s.Mountpoint) {
-			return mountRecord{Dir: s.Mountpoint, Root: "/", Socket: hintSocket()}, nil
+			return mountRecord{Dir: s.Mountpoint, Root: "/", Socket: hintSocket(), TimeMode: s.TimeMode}, nil
 		}
 	}
 	return best, fail("没有匹配当前入口和路径的挂载，请用 bucketport mount 查看")

@@ -45,3 +45,37 @@ func TestEmptyDirectoryGuard(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestMountTimeFlags(t *testing.T) {
+	for _, path := range [][]string{{"obs:/", "/tmp/example"}, {"/mnt/example"}} {
+		for _, mode := range []string{"default", "obs", "original", "both", "", "other"} {
+			args := append([]string{"mount"}, path...)
+			if mode != "default" {
+				args = append(args, "--time="+mode)
+			}
+			o, a, e := parse(args)
+			if e == nil {
+				e = validateFlags(a, o, true)
+			}
+			supported := mode == "default" || mode == "obs" || mode == "original"
+			if supported != (e == nil) {
+				t.Fatal(args, e)
+			}
+			if supported && (mountTime(o) == "original") != (mode == "original") {
+				t.Fatal(args)
+			}
+		}
+	}
+	for _, args := range [][]string{{"mount", "--time", "obs"}, {"unmount", "/f", "--time", "obs"}} {
+		o, a, e := parse(args)
+		if e == nil && validateFlags(a, o, true) == nil {
+			t.Fatal(args)
+		}
+	}
+	if got := completions(nil, []string{"mount", "--time"}, ""); strings.Join(got, " ") != "obs original" {
+		t.Fatal(got)
+	}
+	if h := optionHint("mount", "time"); !strings.Contains(h, "HEAD") || strings.Contains(h, "both") {
+		t.Fatal(h)
+	}
+}

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -149,7 +152,8 @@ func TestMountTimeAndRevalidation(t *testing.T) {
 		}
 		return Answer{Info: &info}, nil
 	}}}
-	var n mountNode
+	m.timeMode = "original"
+	n := mountNode{m: &m}
 	check := func(expected string) {
 		t.Helper()
 		v, err := m.object(c, "/public/f")
@@ -252,4 +256,125 @@ func TestMountMetadataCapacity(t *testing.T) {
 	}
 	t.Logf("synthetic paths, %d HEAD entries, heap delta %.2f MiB", len(cache.items), float64(int64(after.HeapAlloc)-int64(before.HeapAlloc))/(1<<20))
 	runtime.KeepAlive(&cache)
+}
+
+func TestMountListAttributesAndOpen(t *testing.T) {
+	const dir = "/public/samples"
+	const file = dir + "/f"
+	raw := Info{Key: "f", Size: 9, ETag: strings.Repeat("a", 32), Modified: sampleModified}
+	head := raw
+	head.Mtime, head.Version = sampleOriginal, "v1"
+	c := &Client{h: Hello{Site: true, Realm: "test", Home: "/home/test"}, s: packIntercept{call: func(r Request) (Answer, error) {
+		switch r.Op {
+		case "ls":
+			rows := []Info{{Key: "a", Dir: true}}
+			if r.Marker == "next" {
+				rows = []Info{{Key: "z", Dir: true}, raw, {Key: "b", Size: -1}}
+			}
+			return Answer{Page: &Page{Entries: rows}}, nil
+		case "stat":
+			if r.Path != file {
+				return Answer{}, fault("not_found", "absent")
+			}
+			return Answer{Info: &head}, nil
+		}
+		return Answer{}, fail("unexpected operation")
+	}}}
+	ctx := fuse.NewContext(context.Background(), &fuse.Caller{Owner: fuse.Owner{Uid: uint32(os.Getuid())}})
+	for _, mode := range []string{"obs", "original"} {
+		m := &dsMount{session: c, personal: &mountRecord{Root: dir}, timeMode: mode, cache: newDatasetCache(16)}
+		if _, e := m.listing(c, dir, ""); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := m.listing(c, dir, "next"); e != nil {
+			t.Fatal(e)
+		}
+		i, listed, e := m.attributes(c, file)
+		if e != nil || listed != (mode == "obs") || (m.cache.stats().HeadRequests == 0) != listed {
+			t.Fatal(mode, i, listed, e, m.cache.stats())
+		}
+		n := &mountNode{m: m, p: file, raw: i, listed: listed}
+		expected := sampleModified
+		if mode == "original" {
+			expected = sampleOriginal
+		}
+		var attr fuse.AttrOut
+		if ec := n.Getattr(ctx, nil, &attr); ec != 0 || stamp(attr.ModTime()) != expected {
+			t.Fatal(mode, ec, attr.ModTime())
+		}
+		fh, _, ec := n.Open(ctx, syscall.O_RDONLY)
+		if ec != 0 || fh.(*mountHandle).raw.Version != "v1" || m.cache.stats().HeadRequests != 1 {
+			t.Fatal(mode, ec, m.cache.stats())
+		}
+		var opened fuse.AttrOut
+		if ec := n.Getattr(ctx, fh, &opened); ec != 0 || stamp(opened.ModTime()) != expected {
+			t.Fatal(mode, ec, opened.ModTime())
+		}
+		if _, _, ec := n.Open(ctx, syscall.O_WRONLY); ec != syscall.EROFS {
+			t.Fatal(ec)
+		}
+		if _, row, e := m.attributes(c, dir+"/b"); row || !isCode(e, "not_found") {
+			t.Fatal("invalid LIST entry reused", row, e)
+		}
+		if _, row, e := m.attributes(c, dir+"/a"); row || !isCode(e, "not_found") {
+			t.Fatal("directory treated as a file", row, e)
+		}
+		m.invalidateRead(c, file, head)
+		head.ETag = strings.Repeat("b", 32)
+		if _, _, ec := n.Open(ctx, 0); ec != syscall.ESTALE {
+			t.Fatal("opened replacement", ec)
+		}
+		newInfo, fromPage, err := m.attributes(c, file)
+		if err != nil || fromPage || newInfo.ETag != head.ETag {
+			t.Fatal("failed read left stale LIST data", newInfo, fromPage, err)
+		}
+		head.ETag = raw.ETag
+	}
+}
+
+func TestMountListCacheScopesAndExpiration(t *testing.T) {
+	const dir = "/group/set"
+	raw := Info{Key: "f", Size: 2, Modified: sampleModified, ETag: strings.Repeat("d", 32)}
+	client := func(gid uint32) *Client {
+		return &Client{h: Hello{Site: true, Realm: fmt.Sprint(gid), Home: "/home/test", Shares: map[string]shareGrant{"/group": {GID: gid}}}, s: packIntercept{call: func(r Request) (Answer, error) {
+			if r.Op == "ls" {
+				return Answer{Page: &Page{Entries: []Info{raw}}}, nil
+			}
+			fresh := raw
+			fresh.Size++
+			return Answer{Info: &fresh}, nil
+		}}}
+	}
+	a, b := client(1), client(2)
+	m := dsMount{cache: newDatasetCache(16)}
+	if _, err := m.listing(a, dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	key := metadataKey(a, dir) + "\x00"
+	entry := m.dirs.items[key]
+	until := entry.expires
+	for _, c := range []*Client{a, client(1), b} {
+		_, listed, err := m.attributes(c, dir+"/f")
+		if err != nil || listed != (c != b) {
+			t.Fatal(c.h.Realm, listed, err)
+		}
+	}
+	if entry.expires != until {
+		t.Fatal("LIST hit renewed TTL")
+	}
+	a.h.Shares = nil
+	if _, _, err := m.attributes(a, dir+"/f"); !isCode(err, "denied") {
+		t.Fatal("revoked group access", err)
+	}
+	a = client(1)
+	if _, err := m.object(a, dir+"/f"); err != nil || m.dirs.items[key] != nil {
+		t.Fatal("conflicting HEAD did not evict directory page", err)
+	}
+	if _, err := m.listing(a, dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.dirs.items[key].expires = time.Now().Add(-time.Second)
+	if i, listed, err := m.attributes(a, dir+"/f"); err != nil || listed || i.Size != 3 {
+		t.Fatal("expired LIST entry", i, listed, err)
+	}
 }

@@ -1,6 +1,37 @@
 # 兼容性与传输验收
 
+## v7.2.0 只读挂载时间模式
+
+在 Linux 上用 FUSE 3、GNU tar、rsync 和已授权的个人 OBS 入口测试。脚本会上传临时对象，按模式依次挂载，结束时卸载并清理随机前缀。可省略旧版对照。隔离写满的家目录需要 bubblewrap 和无特权用户命名空间，可去掉 `--full-home` 单测其余项目。
+
+```sh
+python3 tests/mount_time_live.py ./bucketport --profile PROFILE --count 32 --baseline /path/to/v7.1.0/bucketport --full-home
+python3 tests/mount_time_live.py ./bucketport --profile PROFILE --count 1000 --baseline /path/to/v7.1.0/bucketport --full-home
+go test -race -count=1 -run 'TestMount|TestListTime' .
+```
+
+Linux AMD64 个人入口的两组单次实测，每个普通对象 8 字节。各模式先用 `os.listdir` 列名，再用 `ls -ln`（uutils 0.10.0）取属性并立即重复。各列仅计相应命令期间的耗时和挂载进程新增 HEAD 次数，两次取属性都没有正文 GET。
+
+| 文件数 | 版本和模式 | 首次毫秒 | 首次 HEAD | 重复毫秒 | 重复 HEAD |
+|---:|---|---:|---:|---:|---:|
+| 32 | v7.1 默认 | 632 | 33 | 14 | 0 |
+| 32 | v7.2 默认 | 15 | 0 | 13 | 0 |
+| 32 | v7.2 obs | 13 | 0 | 12 | 0 |
+| 32 | v7.2 original | 698 | 32 | 15 | 0 |
+| 1,000 | v7.1 默认 | 70,445 | 3,000 | 59,539 | 3,000 |
+| 1,000 | v7.2 默认 | 99 | 0 | 53 | 0 |
+| 1,000 | v7.2 obs | 92 | 0 | 57 | 0 |
+| 1,000 | v7.2 original | 55,443 | 3,000 | 62,779 | 3,000 |
+
+1,000 个文件的 v7.2 默认挂载列名另用 152 毫秒，含 2 次 LIST 和 1 次 HEAD。随后首次打开并读取一个文件增加 1 次 HEAD 和 1 次 GET，立即重复读取无新增请求。目录页和普通对象属性各缓存 2 秒。工具多轮取属性、扫描时间超过有效期时，一个文件可能产生多次 HEAD。逐路径访问、页被淘汰或已过期时，默认模式也可能发 HEAD。结果受工具、内核缓存、目录布局和网络影响。
+
+另在同一目录下实测普通文件、未记录原始时间的标准输入对象和 bundle。两种模式下，标准输入对象都回退到 OBS 时间，bundle 都保留索引中的纳秒时间，文件正文一致。
+
+两种模式均核对挂载记录、缓存统计、`cp -p`、`cp -a`、`rsync -a`、GNU PAX、只改时间的覆盖和满家目录下读取。另在隔离的 1 MiB tmpfs 家目录耗尽后保留独立可写的断点与索引空间，运行 `TestSpaceFullFilesystem` 和 `TestLiveOBSPack/compressed_interruption_and_lost_publication`。真实 OBS 压缩上传续传和本地导出恢复各复用 8 MiB。测试涵盖 ENOSPC，未耗尽真实账户配额。
+
 ## v7.1.0 修改时间与只读挂载
+
+复现下表时，用 `git show v7.1.0:tests/mount_time_live.py` 取当时的脚本。
 
 - `go test -count=1 -v -run 'TestMount|TestListTime|TestTarTime|TestTarRevision'` 覆盖列表分页、请求数、两列时间、归档精度、断点保护。Linux 还检查挂载权限隔离、合并、失效、过期和 LRU。Linux AMD64 的一次合成测试写入 32,768 个不同键，保留 16,384 个，Go 堆增加约 10.8 MiB。路径、元数据长度及并发数会影响占用，这个样本不能代表进程内存上限。
 - 按下节运行三组归档实测。五种格式各六个方向与 GNU tar 互读，使用含 123456789 纳秒小数部分的时间。另验普通对象与 bundle 混合树、断点重试和重复写保护。
